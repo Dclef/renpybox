@@ -8,7 +8,9 @@ import pytest
 
 import module.Extract.GlossaryCandidateService as service_module
 from module.Extract.GlossaryCandidateService import (
+    ExtractionProgress,
     GlossaryCandidateService,
+    REASONING_MAX_CHARS,
     extract_character_candidates,
     extract_glossary_candidates,
 )
@@ -43,16 +45,21 @@ class FakeRequester:
     responses: list = []
     instances: list = []
 
-    def __init__(self, config, platform):
+    def __init__(self, config, platform, *, thinking_level=None):
         self.config = config
         self.platform = platform
+        self.thinking_level = thinking_level
         self.closed = 0
         self.cancelled = 0
         self.prompts: list[str] = []
         FakeRequester.instances.append(self)
 
-    def request_text(self, messages, on_text_delta=None):
+    def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
         self.prompts.append(messages[0]["content"])
+        self.on_reasoning_delta = on_reasoning_delta
+        if callable(on_reasoning_delta):
+            for delta in getattr(self, "reasoning_deltas", ()) or ():
+                on_reasoning_delta(delta)
         response = FakeRequester.responses.pop(0) if FakeRequester.responses else None
         if response is None:
             return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
@@ -206,7 +213,7 @@ def test_malformed_response_is_a_failure():
 def test_agent_failure_keeps_code_and_message():
     service = make_service()
     requester = FakeRequester(None, PLATFORM)
-    requester.request_text = lambda messages, on_text_delta=None: SimpleNamespace(
+    requester.request_text = lambda messages, on_text_delta=None, on_reasoning_delta=None: SimpleNamespace(
         success=False, text="", error_code="RATE_LIMITED", error_message="限流"
     )
 
@@ -306,11 +313,11 @@ def test_cancel_raises_and_closes_requester(monkeypatch):
     class SlowRequester(FakeRequester):
         instances = []
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             SlowRequester.instances.append(self)
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             raise InterruptedError("stopped")
 
     monkeypatch.setattr(service_module, "AgentRequester", SlowRequester)
@@ -461,11 +468,11 @@ def test_cancel_stops_active_requester(monkeypatch):
     class BlockingRequester(FakeRequester):
         instances = []
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             BlockingRequester.instances.append(self)
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             entered.set()
             deadline = time_module.monotonic() + 3
             while time_module.monotonic() < deadline:
@@ -508,11 +515,11 @@ def test_slow_chunk_times_out_after_starting(monkeypatch):
     class SlowRequester(FakeRequester):
         instances = []
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             SlowRequester.instances.append(self)
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             time_module.sleep(1.5)
             return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
 
@@ -540,11 +547,11 @@ def test_all_chunks_settled_returns_without_waiting_forever(monkeypatch):
     class StuckRequester(FakeRequester):
         instances = []
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             StuckRequester.instances.append(self)
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             threading.Event().wait(30)
             return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
 
@@ -573,11 +580,11 @@ def test_all_workers_stuck_returns_within_deadline_two_chunks(monkeypatch):
     class StuckRequester(FakeRequester):
         instances = []
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             StuckRequester.instances.append(self)
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             threading.Event().wait(60)
             return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
 
@@ -611,11 +618,11 @@ def test_all_workers_stuck_returns_within_deadline_five_chunks(monkeypatch):
     class StuckRequester(FakeRequester):
         instances = []
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             StuckRequester.instances.append(self)
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             threading.Event().wait(60)
             return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
 
@@ -837,13 +844,13 @@ def test_healthy_chunks_run_after_one_timeout(monkeypatch):
         instances = []
         order = 0
 
-        def __init__(self, config, platform):
-            super().__init__(config, platform)
+        def __init__(self, config, platform, *, thinking_level=None):
+            super().__init__(config, platform, thinking_level=thinking_level)
             MixedRequester.instances.append(self)
             self.index = MixedRequester.order
             MixedRequester.order += 1
 
-        def request_text(self, messages, on_text_delta=None):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
             if self.index == 0:
                 time_module.sleep(1.2)
                 return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
@@ -895,3 +902,148 @@ def test_coverage_limit_marks_result_incomplete(monkeypatch):
     assert result["llm_chunks_total"] == 2
     assert result["coverage_complete"] is False
     assert any("未分析部分不算完成" in warning for warning in result["warnings"])
+
+
+def test_definitions_without_display_text_stay_out_of_corpus(tmp_path):
+    game = tmp_path / "game"
+    game.mkdir()
+    lines = [
+        "default tall_in = 0",
+        "define gui.text_size = 33",
+        "init python:",
+        "define stats = (",
+        "    0",
+        ")",
+        "define h = Character('History')",
+        'default hero_name = "Luma"',
+        "define luna = Character(",
+        '    "Astrid"',
+        ")",
+    ]
+    (game / "script.rpy").write_text("\n".join(lines), encoding="utf-8")
+
+    items, _warnings = make_service(target_path=str(game))._collect_corpus()
+    texts = [item["text"] for item in items]
+
+    assert not any("tall_in" in text or "text_size" in text or "init python" in text for text in texts)
+    assert not any(text.strip() in {"0", "define stats = (", ")"} for text in texts)
+    assert "define h = Character('History')" in texts
+    assert 'default hero_name = "Luma"' in texts
+    assert any("Astrid" in text for text in texts)
+
+
+def test_context_noise_drops_code_tokens_and_keeps_plain_names():
+    normalize = GlossaryCandidateService._normalize_context
+    for noise in ("my_style", "K_ESCAPE", "mouseup_3", "quick_save", "clarissa_school01_breath1", "breath2"):
+        assert normalize(noise) == ""
+    for name in ("Astrid", "Park", "Ox", "Luma", "Eastwatch"):
+        assert normalize(name) == name
+    assert normalize("Park walked home") == "Park walked home"
+    assert GlossaryCandidateService._normalize_definition('define h = Character("History")').startswith("define h")
+
+
+def test_extraction_uses_config_thinking_level(monkeypatch):
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+    monkeypatch.setattr(service_module, "AgentRequester", FakeRequester)
+    FakeRequester.responses = ["[]"]
+    config = SimpleNamespace(agent_thinking_level="LOW")
+
+    make_service(config=config).run()
+
+    assert FakeRequester.instances
+    assert FakeRequester.instances[-1].thinking_level == "LOW"
+
+
+def test_reasoning_buffer_keeps_the_tail_and_only_active_chunks():
+    progress = ExtractionProgress()
+    progress.append_reasoning(0, "ab")
+    progress.append_reasoning(0, "cd")
+    progress.append_reasoning(1, "other")
+    progress.chunk_started(0)
+    visible = progress.snapshot()["active_chunks"]
+    assert len(visible) == 1
+    assert visible[0]["reasoning"] == "abcd"
+    progress.append_reasoning(0, "x" * (REASONING_MAX_CHARS + 50))
+    tail = progress.snapshot()["active_chunks"][0]["reasoning"]
+    assert tail == "x" * REASONING_MAX_CHARS
+    progress.clear_reasoning(0)
+    assert progress.snapshot()["active_chunks"][0]["reasoning"] == ""
+    assert 0 not in progress._reasoning
+
+
+def test_request_chunk_feeds_reasoning_into_the_active_snapshot():
+    service = make_service()
+    requester = FakeRequester(None, PLATFORM)
+    requester.reasoning_deltas = ["think ", "about Luma"]
+    FakeRequester.responses = ["[]"]
+    service.progress.chunk_started(0)
+
+    success, payload = service._request_chunk(0, [make_item(0, "LUMA waved.")], requester)
+
+    assert success is True and payload == []
+    assert requester.on_reasoning_delta is not None
+    assert service.progress.snapshot()["active_chunks"][0]["reasoning"] == "think about Luma"
+
+
+def test_reasoning_is_not_stored_on_entries(monkeypatch):
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+    monkeypatch.setattr(service_module, "AgentRequester", FakeRequester)
+    FakeRequester.responses = ['{"src": "LUMA", "type": "角色", "line": 0}']
+    original = FakeRequester.request_text
+
+    def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
+        self.reasoning_deltas = ["hidden thought"]
+        return original(self, messages, on_text_delta, on_reasoning_delta)
+
+    monkeypatch.setattr(FakeRequester, "request_text", request_text)
+    service = make_service()
+    result = service.run()
+
+    assert {entry["src"] for entry in result["entries"]} == {"LUMA"}
+    assert all("reasoning" not in entry for entry in result["entries"])
+    assert "reasoning" not in result
+    assert "extraction_progress" not in result
+    assert service.progress._reasoning == {}
+
+
+def test_agent_failure_message_keeps_reason_and_redacts_key(monkeypatch):
+    from base.Base import Base
+    from module.Agent.AgentRequester import AgentRequester
+    from module.Config import Config
+
+    requester = AgentRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid/v1",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+        },
+    )
+
+    class Boom(RuntimeError):
+        status_code = 503
+
+    def raise_boom(*_args, **_kwargs):
+        raise Boom("read timeout sk-abcDEF123456\nbody " + ("x" * 400))
+
+    monkeypatch.setattr(requester, "_request_openai", raise_boom)
+    result = requester.request_tools([{"role": "user", "content": "hi"}], [])
+
+    assert result.success is False
+    assert result.error_code == "REQUEST_FAILED"
+    assert "Boom" in result.error_message
+    assert "503" in result.error_message
+    assert "read timeout" in result.error_message
+    assert "sk-abcDEF123456" not in result.error_message
+    assert "sk-***" in result.error_message
+    assert "\n" not in result.error_message
+    assert len(result.error_message) < 220

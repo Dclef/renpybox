@@ -119,6 +119,7 @@ class TranslateBody(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
     engine: Literal["bing", "google"] = "bing"
     confirm: bool = False
+    use_context: bool = True
     project_key: str = ""
     output_folder: str | None = None
 
@@ -214,9 +215,30 @@ def _fresh_names(rows: Any, state: Any, names: list[str]) -> list[str]:
     return fresh
 
 
+class _ErrorSummary(str):
+    """短摘要。warnings 挂在字符串上，随异常参数进入 job.result，不拼进文案。"""
+
+
 def _agent_error(payload: dict[str, Any], fallback: str) -> str:
     warnings = [str(item) for item in payload.get("warnings", []) if str(item).strip()]
-    return "；".join(warnings) if warnings else fallback
+    if not warnings:
+        return fallback
+    more = Localizer.get().agent_error_more.format(count=len(warnings) - 1) if len(warnings) > 1 else ""
+    # job.error 会再加「异常类名: 」前缀，摘要本身压到 183，两处都短于 200。
+    room = 183 - len(more)
+    first = warnings[0]
+    if len(first) > 160:
+        first = first[:160] + "…"
+    if room < 1:
+        text = more[:183]
+    elif len(first) > room:
+        text = (first[:room - 1] + "…") if room > 1 else first[:room]
+        text += more
+    else:
+        text = first + more
+    summary = _ErrorSummary(text)
+    summary.warnings = warnings
+    return summary
 
 
 def _repository(config: Any) -> ProjectAssetsRepository:
@@ -424,6 +446,10 @@ async def _run_lexicon_job(
                 raise asyncio.CancelledError() from exc
             if isinstance(job.result, dict):
                 job.result["message"] = str(exc)
+                carried = exc.args[0] if getattr(exc, "args", None) else None
+                carried_warnings = getattr(carried, "warnings", None)
+                if isinstance(carried_warnings, list):
+                    job.result["warnings"] = list(carried_warnings)
             raise
         finally:
             if isinstance(job.result, dict):
@@ -681,6 +707,20 @@ async def translate_glossary(request: Request, body: TranslateBody) -> dict:
         raise HTTPException(status_code=400, detail="没有需要翻译的条目")
     platform = copy.deepcopy(config.get_platform(config.activate_platform))
     rows = copy.deepcopy(body.rows)
+    contexts: dict[str, str] = {}
+    if body.use_context:
+        for row in body.rows:
+            if not isinstance(row, dict):
+                continue
+            src = str(row.get("src", "") or "").strip()
+            if not src or src in contexts:
+                continue
+            info = row.get("info", "")
+            if not str(info or "").strip():
+                info = row.get("comment", "")
+            context = LexiconOps.extract_context_from_info(str(info or ""))
+            if context:
+                contexts[src] = context
     def compute(check_cancel, progress):
         results = []
         warnings = []
@@ -694,7 +734,7 @@ async def translate_glossary(request: Request, body: TranslateBody) -> dict:
                     target = LexiconOps.map_language_to_fasttranslator_code(config.target_language, is_target=True, traditional_chinese_enable=config.traditional_chinese_enable)
                     translated = LexiconOps.translate_glossary_fast(batch, source_lang=source, target_lang=target, engine=body.engine)
                 else:
-                    translated = LexiconOps.translate_glossary_llm(batch, config, platform or {}, batch_size=30)
+                    translated = LexiconOps.translate_glossary_llm(batch, config, platform or {}, batch_size=30, use_context=body.use_context, contexts=contexts)
                 results.extend(translated)
         except asyncio.CancelledError:
             warnings.append("已请求取消；保留本次已完成批次的译文草稿")
