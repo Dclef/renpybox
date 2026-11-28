@@ -13,6 +13,8 @@ from module.Tool.LexiconOps import (
     categorize_term,
     collect_glossary_translate_tasks,
     decode_llm_jsonline,
+    extract_context_from_info,
+    translate_glossary_llm,
     dedupe_glossary_entries,
     dedupe_preserve_entries,
     export_glossary_excel_bytes,
@@ -205,3 +207,64 @@ def test_decode_llm_jsonline_empty_or_prose():
 def test_decode_llm_jsonline_single_record():
     payload = '{\n  "request_index": 0,\n  "text": "甲"\n}'
     assert decode_llm_jsonline(payload, 1) == ["甲"]
+
+
+def test_extract_context_from_info_strips_location_and_caps_length():
+    assert extract_context_from_info("script.rpy:2079\nMeow-Meow Supreme™. Open happiness.") == "Meow-Meow Supreme™. Open happiness."
+    assert extract_context_from_info("script.rpy:2079") == ""
+    assert extract_context_from_info("script.rpy:2079\n") == ""
+    assert extract_context_from_info("Open happiness.") == "Open happiness."
+    assert extract_context_from_info("") == ""
+    long = "句" * 250
+    assert extract_context_from_info(long) == "句" * 200
+
+
+def test_translate_glossary_llm_appends_context_without_changing_srcs(monkeypatch):
+    from module.Config import Config
+
+    seen: dict = {}
+
+    class Builder:
+        def __init__(self, config):
+            seen["config"] = config
+
+        def generate_prompt(self, srcs, samples, precedings, local_flag):
+            seen["srcs"] = list(srcs)
+            lines = "\n".join('{"request_index":%d,"text":"%s"}' % (index, src) for index, src in enumerate(srcs))
+            return [{"role": "system", "content": "sys"}, {"role": "user", "content": lines}], []
+
+        def generate_prompt_sakura(self, srcs, items=None):
+            return self.generate_prompt(srcs, [], [], False)
+
+    class Requester:
+        def __init__(self, config, platform, batch_index):
+            pass
+
+        def request(self, messages, response_shape="none"):
+            seen["messages"] = messages
+            body = "\n".join('{"request_index":%d,"text":"译%d"}' % (index, index) for index in range(len(seen["srcs"])))
+            return False, "", body, 0, 0
+
+    monkeypatch.setattr("module.PromptBuilder.PromptBuilder", Builder)
+    monkeypatch.setattr("module.Engine.TaskRequester.TaskRequester", Requester)
+    tasks = [(4, "Shi Fu"), (9, "Luma")]
+    contexts = {"Shi Fu": "Shi Fu bowed.", "Other": "nope"}
+    result = translate_glossary_llm(tasks, Config(), {"api_format": "openai"}, use_context=True, contexts=contexts)
+    assert seen["srcs"] == ["Shi Fu", "Luma"]
+    user = seen["messages"][1]["content"]
+    assert "以下词条的原始出处语境，仅供判断含义，不要翻译这些句子：" in user
+    assert "- Shi Fu :: Shi Fu bowed." in user
+    assert "nope" not in user
+    assert user.count("request_index") == 2
+    assert result == [(4, "译0"), (9, "译1")]
+
+    translate_glossary_llm(tasks, Config(), {"api_format": "openai"}, use_context=False, contexts=contexts)
+    assert "bowed" not in seen["messages"][1]["content"]
+    assert seen["srcs"] == ["Shi Fu", "Luma"]
+
+    translate_glossary_llm(tasks, Config(), {"api_format": "openai"}, use_context=True, contexts={"Luma": "Luma waved."})
+    user = seen["messages"][1]["content"]
+    assert "Shi Fu bowed" not in user
+    assert "- Luma :: Luma waved." in user
+    assert seen["srcs"] == ["Shi Fu", "Luma"]
+    assert user.count("request_index") == 2

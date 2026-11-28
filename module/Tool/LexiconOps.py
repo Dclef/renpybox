@@ -1428,6 +1428,51 @@ def translate_glossary_fast(
     return results
 
 
+_INFO_LOCATION_LINE = re.compile(r"^(?:[^\n]*\.rpy:\d+|\S+:\d+)$")
+_GLOSSARY_CONTEXT_INTRO = "以下词条的原始出处语境，仅供判断含义，不要翻译这些句子："
+_GLOSSARY_CONTEXT_LIMIT = 30
+_GLOSSARY_CONTEXT_CHARS = 200
+
+
+def extract_context_from_info(info: str) -> str:
+    """丢掉 info 首行的「文件:行号」，留下出处原句。"""
+    text = str(info or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    first, _, rest = text.partition("\n")
+    if _INFO_LOCATION_LINE.match(first.strip()):
+        text = rest.strip()
+    return text[:_GLOSSARY_CONTEXT_CHARS]
+
+
+def _glossary_context_block(srcs: Sequence[str], contexts: Mapping[str, str] | None) -> str:
+    if not contexts:
+        return ""
+    lines: list[str] = []
+    for src in srcs:
+        if len(lines) >= _GLOSSARY_CONTEXT_LIMIT:
+            break
+        context = str(contexts.get(src, "") or "").strip()[:_GLOSSARY_CONTEXT_CHARS]
+        if not context:
+            continue
+        lines.append(f"- {src} :: {context}")
+    if not lines:
+        return ""
+    return _GLOSSARY_CONTEXT_INTRO + "\n" + "\n".join(lines)
+
+
+def _attach_glossary_context(messages: list[dict[str, Any]], block: str) -> list[dict[str, Any]]:
+    if not block:
+        return messages
+    copied = [dict(item) for item in messages]
+    for item in reversed(copied):
+        if item.get("role") == "user":
+            content = str(item.get("content") or "")
+            item["content"] = f"{content}\n\n{block}" if content else block
+            break
+    return copied
+
+
 def _convert_chinese_form(config: Config, text: str) -> str:
     try:
         from base.BaseLanguage import BaseLanguage
@@ -1445,6 +1490,8 @@ def translate_glossary_llm(
     platform: Mapping[str, Any],
     batch_size: int = 30,
     cancel_callback: Callable[[], bool] | None = None,
+    use_context: bool = True,
+    contexts: Mapping[str, str] | None = None,
 ) -> list[tuple[int, str]]:
     """LLM 批量翻译术语；失败/跳过时保留原文，不伪造成功译文。"""
     from base.Base import Base
@@ -1479,6 +1526,10 @@ def translate_glossary_llm(
             messages, _ = prompt_builder.generate_prompt(srcs, [], [], False)
         else:
             messages, _ = prompt_builder.generate_prompt_sakura(srcs)
+        if use_context:
+            block = _glossary_context_block(srcs, contexts)
+            if block:
+                messages = _attach_glossary_context(messages, block)
 
         requester = TaskRequester(config_for_prompt, dict(platform), batch_index)
         response_shape = (

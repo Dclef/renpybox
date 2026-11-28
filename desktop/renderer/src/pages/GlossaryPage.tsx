@@ -15,6 +15,7 @@ import { mergeImportedRows, normalizeImportRows } from '../glossaryImport.mjs';
 import type { ImportedTerm } from '../glossaryImport.mjs';
 import type { PreviewContext } from '../glossaryPreview.mjs';
 import { ExtractionScanDialog } from './ExtractionScanDialog';
+import { GlossaryTranslateDialog } from './GlossaryTranslateDialog';
 import { useT } from '../i18n';
 import type { JobSnapshot } from '../types';
 import type { AppState } from '../useAppState';
@@ -200,6 +201,7 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
   const [pendingImport, setPendingImport] = useState<PendingImport>(null);
   const [importStrategy, setImportStrategy] = useState<ImportStrategy>('keep');
   const [pendingJob, setPendingJob] = useState<{ path: string; body: Record<string, unknown>; title: string; message: string } | null>(null);
+  const [pendingTranslate, setPendingTranslate] = useState<{ mode: 'llm' | 'fast'; engine?: 'bing'; rows: TermRow[]; indices: number[]; title: string } | null>(null);
   const [editRequest, setEditRequest] = useState<DataSheetEditTarget | null>(null);
   const [job, setJob] = useState<LexiconJob | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -843,22 +845,11 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
           }, previewText.title, previewText.confirm)}>{previewText.extract}</Button>
           <Button disabled={editLocked || !rows.length || translateTargets().rows.length === 0} onClick={() => {
             const targets = translateTargets();
-            pendingTranslateIndices.current = targets.indices;
-            askJob('/api/lexicon/glossary/translate', {
-              mode: 'llm',
-              rows: targets.rows.map(toApiRow),
-              confirm: true,
-            }, t('lexicon_translate_llm_title'), t('lexicon_translate_llm_confirm').replace('{count}', String(targets.rows.length)));
+            setPendingTranslate({ mode: 'llm', rows: targets.rows.map(toApiRow), indices: targets.indices, title: t('lexicon_translate_llm_title') });
           }}>{t('lexicon_translate_llm')}</Button>
           <Button disabled={editLocked || !rows.length || translateTargets().rows.length === 0} onClick={() => {
             const targets = translateTargets();
-            pendingTranslateIndices.current = targets.indices;
-            askJob('/api/lexicon/glossary/translate', {
-              mode: 'fast',
-              engine: 'bing',
-              rows: targets.rows.map(toApiRow),
-              confirm: true,
-            }, t('lexicon_translate_fast_title'), t('lexicon_translate_fast_confirm').replace('{count}', String(targets.rows.length)));
+            setPendingTranslate({ mode: 'fast', engine: 'bing', rows: targets.rows.map(toApiRow), indices: targets.indices, title: t('lexicon_translate_fast_title') });
           }}>{t('lexicon_translate_fast')}</Button>
           <Dropdown
             menu={{
@@ -979,6 +970,22 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
             </div>
           </div>
         </Dialog>
+      ) : null}
+      {pendingTranslate ? (
+        <GlossaryTranslateDialog title={pendingTranslate.title} count={pendingTranslate.rows.length} mode={pendingTranslate.mode} t={t}
+          onCancel={() => setPendingTranslate(null)} onConfirm={(useContext) => {
+            const next = pendingTranslate;
+            if (!next) return;
+            setPendingTranslate(null);
+            pendingTranslateIndices.current = next.indices;
+            askJob('/api/lexicon/glossary/translate', {
+              mode: next.mode,
+              ...(next.engine ? { engine: next.engine } : {}),
+              rows: next.rows,
+              confirm: true,
+              use_context: useContext,
+            }, next.title, t('lexicon_translate_dialog_summary').replace('{count}', String(next.rows.length)));
+          }} />
       ) : null}
       {pendingJob ? (
         <ExtractionScanDialog path={pendingJob.path} body={pendingJob.body} title={pendingJob.title} message={pendingJob.message}

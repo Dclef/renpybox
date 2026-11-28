@@ -268,10 +268,12 @@ test('clear-dst button and translate buttons use the shared selection without to
     const at = pageSource.indexOf(marker);
     return pageSource.slice(pageSource.lastIndexOf('<Button', at), pageSource.indexOf('</Button>', at));
   };
-  for (const segment of [buttonAt("mode: 'llm'"), buttonAt("mode: 'fast'")]) {
+  for (const segment of [buttonAt("setPendingTranslate({ mode: 'llm'"), buttonAt("setPendingTranslate({ mode: 'fast'")]) {
     assert.match(segment, /translateTargets\(\)\.rows\.length === 0/);
+    assert.match(segment, /setPendingTranslate\(/);
     assert.match(segment, /targets\.rows\.map\(toApiRow\)/);
-    assert.match(segment, /pendingTranslateIndices\.current = targets\.indices/);
+    assert.doesNotMatch(segment, /askJob\(/);
+    assert.doesNotMatch(segment, /pendingTranslateIndices/);
     assert.doesNotMatch(segment, /rowsRef\.current\.map\(toApiRow\)/);
   }
   assert.match(variable('translateTargets'), /readRowSelection\(selected, rowsRef\.current\.length, selectionContext\)/);

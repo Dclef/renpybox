@@ -119,6 +119,7 @@ class TranslateBody(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
     engine: Literal["bing", "google"] = "bing"
     confirm: bool = False
+    use_context: bool = True
     project_key: str = ""
     output_folder: str | None = None
 
@@ -706,6 +707,20 @@ async def translate_glossary(request: Request, body: TranslateBody) -> dict:
         raise HTTPException(status_code=400, detail="没有需要翻译的条目")
     platform = copy.deepcopy(config.get_platform(config.activate_platform))
     rows = copy.deepcopy(body.rows)
+    contexts: dict[str, str] = {}
+    if body.use_context:
+        for row in body.rows:
+            if not isinstance(row, dict):
+                continue
+            src = str(row.get("src", "") or "").strip()
+            if not src or src in contexts:
+                continue
+            info = row.get("info", "")
+            if not str(info or "").strip():
+                info = row.get("comment", "")
+            context = LexiconOps.extract_context_from_info(str(info or ""))
+            if context:
+                contexts[src] = context
     def compute(check_cancel, progress):
         results = []
         warnings = []
@@ -719,7 +734,7 @@ async def translate_glossary(request: Request, body: TranslateBody) -> dict:
                     target = LexiconOps.map_language_to_fasttranslator_code(config.target_language, is_target=True, traditional_chinese_enable=config.traditional_chinese_enable)
                     translated = LexiconOps.translate_glossary_fast(batch, source_lang=source, target_lang=target, engine=body.engine)
                 else:
-                    translated = LexiconOps.translate_glossary_llm(batch, config, platform or {}, batch_size=30)
+                    translated = LexiconOps.translate_glossary_llm(batch, config, platform or {}, batch_size=30, use_context=body.use_context, contexts=contexts)
                 results.extend(translated)
         except asyncio.CancelledError:
             warnings.append("已请求取消；保留本次已完成批次的译文草稿")
