@@ -22,6 +22,8 @@ class ToolResult:
     # 该结果是否说明「长任务仍在推进」。为真时本回合不计入普通轮次上限，
     # 让逐批翻译这类天然多轮的任务跑完，同时普通对话仍受 max_iterations 约束。
     continues: bool = False
+    # 看图工具附带的图片。只在会话里另起一条 user 消息注入，不能进模型文本或 UI 字典。
+    images: list[Any] = field(default_factory=list)
 
     def model_message(self, limit: int = 2000) -> str:
         """返回限制长度的模型摘要，避免把完整扫描结果塞进上下文。"""

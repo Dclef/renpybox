@@ -18,12 +18,21 @@ export interface AgentToolEntry {
   };
 }
 
+export interface AgentImageRef {
+  name: string;
+  width: number;
+  height: number;
+  src: string;
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   reasoning?: string;
   tools?: AgentToolEntry[];
+  images?: AgentImageRef[];
+  tool_images?: AgentImageRef[];
   status?: 'running' | 'done' | 'failed' | 'cancelled';
   error?: string;
 }

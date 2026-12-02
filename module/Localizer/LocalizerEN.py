@@ -867,6 +867,51 @@ class LocalizerEN(LocalizerZH):
     agent_inspection_action_refresh_replace_fallback: str = "regenerate the replace_text fallback"
     agent_inspection_action_review_translation: str = "review and apply the translation results"
     agent_inspection_action_check_project_files: str = "check the project for processable scripts"
+    agent_tool_list_project_images_description: str = (
+        "List interface images under the current project's game folder (gui by default). "
+        "Return relative paths, sizes, and whether the background is transparent. Does not modify files."
+    )
+    agent_tool_list_project_images_folder_description: str = (
+        "Subfolder relative to game. Defaults to gui. Absolute paths and .. are rejected."
+    )
+    agent_tool_view_image_description: str = (
+        "View one project image at full size, without scaling. The image is attached to the next "
+        "message. Call this only when you need to see an image, at most two at a time."
+    )
+    agent_tool_view_image_path_description: str = (
+        "Image path relative to the game folder, for example gui/button/start.png."
+    )
+    agent_tool_view_scene_description: str = (
+        "Restore the static stage for a source line, including the background and sprites, and "
+        "attach the background. Static restoration only; do not start the game."
+    )
+    agent_tool_view_scene_text_description: str = "The source line to restore."
+    agent_tool_view_scene_label_description: str = (
+        "Optional. Disambiguates when the same source line appears more than once."
+    )
+    agent_tool_view_scene_file_description: str = (
+        "Source script path relative to the game folder. The translation index cannot look up a "
+        "file from the line, so this is required."
+    )
+    agent_tool_image_attached: str = "An image is attached. Answer using what is in the image."
+    agent_tool_image_whole_view_note: str = (
+        "Full-page view, not scaled. For a local detail, ask the user to describe the position and send a screenshot."
+    )
+    agent_tool_vision_required: str = (
+        "This Agent API does not have image input enabled, so images cannot be viewed. "
+        "Turn on image input for this API in API management."
+    )
+    agent_tool_image_invalid_path: str = "The image path is outside the current project's game folder."
+    agent_tool_image_unsupported: str = "Only png, jpg, jpeg, webp, bmp, and gif are supported."
+    agent_tool_image_not_found: str = "That image could not be found."
+    agent_tool_image_text_required: str = "The source line is required."
+    agent_tool_image_file_required: str = (
+        "The source script path is required. The index cannot look up a file from the line."
+    )
+    agent_tool_image_line_not_found: str = "That line was not found in the source script."
+    agent_tool_image_listed: str = "Folder {folder} has {total} images."
+    agent_tool_image_viewed: str = "{path} ({width}x{height})"
+    agent_tool_image_scene_restored: str = "Restored the stage for {file} line {line}."
     agent_system_prompt: str = (
         "You are the RenpyBox project assistant. Use only the tools currently provided.\n"
         "Only call set_project(path) when the user explicitly provides a path. Other tools have no path "
@@ -928,7 +973,12 @@ class LocalizerEN(LocalizerZH):
         "The glossary and do_not_translate fields returned by read_translation_batch are binding for "
         "this batch: always use the given term translations, and keep do-not-translate items verbatim. "
         "If entries are rolled back because they did not follow the glossary, fix them using the "
-        "returned glossary_failures list and write them again instead of retrying unchanged."
+        "returned glossary_failures list and write them again instead of retrying unchanged.\n"
+        "Image rules: list_project_images only lists files and does not view them. Images returned by "
+        "view_image and view_scene are attached to the next message. After looking, describe the "
+        "conclusion in text and do not call the same image again. View at most two images at a time. "
+        "Do not request crops or zoom; ask the user to screenshot local details. The same applies to "
+        "images the user sends."
     )
 
     # Agent runtime

@@ -12,6 +12,7 @@ from base.LogManager import LogManager
 from module.Config import Config
 from module.Localizer.Localizer import Localizer
 from module.Renpy.ProjectPaths import RenpyProjectPaths
+from .AgentImage import IMAGE_CHARS_FOR_BUDGET, MAX_IMAGES_PER_MESSAGE, AgentImage
 from .AgentPromptBuilder import AgentPromptBuilder
 from .ToolDispatcher import ToolDispatcher
 from .types import AgentRunResult, ToolResult
@@ -22,6 +23,69 @@ if TYPE_CHECKING:
 
 EventCallback = Callable[[str, dict[str, Any]], None]
 ConfirmationCallback = Callable[[str, dict[str, Any]], bool | None]
+
+
+def _user_content(text: str, images: list[AgentImage] | None) -> str | list[dict[str, Any]]:
+    """无图片时保持字符串。旧测试断言 user content 是 str，不能统一成 list。"""
+
+    if not images:
+        return text
+    return [
+        {"type": "text", "text": text},
+        *[
+            {"type": "agent_image", "image": image}
+            for image in images[:MAX_IMAGES_PER_MESSAGE]
+        ],
+    ]
+
+
+def _message_chars(message: Any) -> int:
+    """单条消息的字符数。list content 里的图片按固定预算计，其余字段仍走 json。"""
+
+    if not isinstance(message, dict):
+        return _json_chars(message)
+    content = message.get("content")
+    if not isinstance(content, list):
+        return _json_chars(message)
+    chars = _json_chars({key: value for key, value in message.items() if key != "content"})
+    for part in content:
+        if not isinstance(part, dict):
+            chars += len(str(part))
+            continue
+        if part.get("type") == "agent_image":
+            chars += IMAGE_CHARS_FOR_BUDGET
+            continue
+        if part.get("type") == "text":
+            chars += len(str(part.get("text") or ""))
+            continue
+        chars += _json_chars(part)
+    return chars
+
+
+def _json_chars(value: Any) -> int:
+    try:
+        return len(json.dumps(value, ensure_ascii=False, default=str))
+    except (TypeError, ValueError):
+        return len(str(value))
+
+
+def _summary_chunk(chunk: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """给摘要请求准备副本：图片换成 ``[image]``，不改原会话。"""
+
+    cleaned: list[dict[str, Any]] = []
+    for message in chunk:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            cleaned.append(message)
+            continue
+        replaced: list[Any] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "agent_image":
+                replaced.append({"type": "text", "text": "[image]"})
+            else:
+                replaced.append(part)
+        cleaned.append({**message, "content": replaced})
+    return cleaned
 
 
 class AgentService:
@@ -463,11 +527,8 @@ class AgentService:
         self._project_key = key
 
     def _context_size(self) -> int:
-        """估算当前会话占用的上下文字符数。"""
-        try:
-            return len(json.dumps(self.messages, ensure_ascii=False, default=str))
-        except (TypeError, ValueError):
-            return sum(len(str(message)) for message in self.messages)
+        """估算当前会话占用的上下文字符数。图片按固定字符数计，不把 base64 算进去。"""
+        return sum(_message_chars(message) for message in self.messages)
 
     def _apply_model_budget(self, platform: dict[str, Any]) -> None:
         """按本轮模型的容量推导上下文与消息预算。
@@ -510,10 +571,7 @@ class AgentService:
         from module.Agent.ModelBudget import CHARS_PER_TOKEN
 
         target = self.messages if messages is None else messages
-        try:
-            chars = len(json.dumps(target, ensure_ascii = False, default = str))
-        except (TypeError, ValueError):
-            chars = sum(len(str(message)) for message in target)
+        chars = sum(_message_chars(message) for message in target)
         return int(chars / CHARS_PER_TOKEN) if CHARS_PER_TOKEN > 0 else chars
 
     def _usable_tokens(self) -> int:
@@ -548,7 +606,8 @@ class AgentService:
         payload: list[dict[str, Any]] = [
             {"role": "system", "content": Localizer.get().agent_summary_prompt}
         ]
-        payload.extend(chunk)
+        # 摘要只看文字。替换发生在副本上，不改已经发给模型的原消息。
+        payload.extend(_summary_chunk(chunk))
         try:
             result = self._requester.request_text(payload)
         except Exception as exc:  # noqa: BLE001 - 摘要失败必须可降级
@@ -711,6 +770,7 @@ class AgentService:
         confirmation_callback: ConfirmationCallback | None = None,
         thinking_level: str | None = None,
         cancel_event: threading.Event | None = None,
+        images: list[AgentImage] | None = None,
     ) -> AgentRunResult:
         self._close_requester()
         with self._run_state_lock:
@@ -723,6 +783,7 @@ class AgentService:
                 confirmation_callback=confirmation_callback,
                 thinking_level=thinking_level,
                 cancel_event=cancel_event,
+                images=images,
             )
         finally:
             self._run_cancel_event = None
@@ -736,6 +797,7 @@ class AgentService:
         confirmation_callback: ConfirmationCallback | None = None,
         thinking_level: str | None = None,
         cancel_event: threading.Event | None = None,
+        images: list[AgentImage] | None = None,
     ) -> AgentRunResult:
         text = str(user_text or "").strip()
         if not text:
@@ -770,7 +832,7 @@ class AgentService:
                 "role": "system",
                 "content": AgentPromptBuilder.build_system_prompt(config),
             })
-        self.messages.append({"role": "user", "content": text})
+        self.messages.append({"role": "user", "content": _user_content(text, images)})
         self._trim_history()
         # Agent 的思考等级是本次 Agent 请求的覆盖项，不写回平台配置，
         # 这样平台页面保持 OFF 时，助手也不会悄悄替用户打开思考模式。
@@ -975,6 +1037,26 @@ class AgentService:
                     "name": call.name,
                     "content": summary,
                 })
+                if tool_result.images:
+                    self.messages.append({
+                        "role": "user",
+                        "content": _user_content(
+                            f"[{call.name}] {Localizer.get().agent_tool_image_attached}",
+                            tool_result.images,
+                        ),
+                    })
+                    self._emit(callback, "tool_images", {
+                        "name": call.name,
+                        "images": [
+                            {
+                                "name": image.name,
+                                "width": image.width,
+                                "height": image.height,
+                                "data_url": image.data_url,
+                            }
+                            for image in tool_result.images
+                        ],
+                    })
                 iteration_results.append(tool_result)
                 # 一批译文顺利写完说明当前上限够用，逐步放宽，避免被一次截断永久压小。
                 if (

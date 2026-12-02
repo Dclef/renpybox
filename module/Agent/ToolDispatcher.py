@@ -462,6 +462,79 @@ class ToolDispatcher:
                 requires_confirmation=False,
                 requires_idle_engine=True,
             ),
+            "list_project_images": ToolDef(
+                name="list_project_images",
+                description=localizer.agent_tool_list_project_images_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "folder": {
+                            "type": "string",
+                            "description": localizer.agent_tool_list_project_images_folder_description,
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler(
+                    "image_tools",
+                    "list_project_images",
+                    self.config_loader,
+                ),
+                requires_confirmation=False,
+                requires_idle_engine=False,
+            ),
+            "view_image": ToolDef(
+                name="view_image",
+                description=localizer.agent_tool_view_image_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": localizer.agent_tool_view_image_path_description,
+                        },
+                    },
+                    "required": ["path"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler(
+                    "image_tools",
+                    "view_image",
+                    self.config_loader,
+                ),
+                requires_confirmation=False,
+                requires_idle_engine=False,
+            ),
+            "view_scene": ToolDef(
+                name="view_scene",
+                description=localizer.agent_tool_view_scene_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "text": {
+                            "type": "string",
+                            "description": localizer.agent_tool_view_scene_text_description,
+                        },
+                        "label": {
+                            "type": "string",
+                            "description": localizer.agent_tool_view_scene_label_description,
+                        },
+                        "file": {
+                            "type": "string",
+                            "description": localizer.agent_tool_view_scene_file_description,
+                        },
+                    },
+                    "required": ["text", "file"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler(
+                    "image_tools",
+                    "view_scene",
+                    self.config_loader,
+                ),
+                requires_confirmation=False,
+                requires_idle_engine=False,
+            ),
         }
 
     @property

@@ -121,11 +121,36 @@ export function getAgentSession(): Promise<AgentSnapshot> {
   return request<AgentSnapshot>('/api/agent');
 }
 
-export function sendAgentMessage(message: string, thinkingLevel: AgentThinkingLevel): Promise<AgentSnapshot> {
+export function sendAgentMessage(
+  message: string,
+  thinkingLevel: AgentThinkingLevel,
+  attachments?: string[],
+): Promise<AgentSnapshot> {
   return request<AgentSnapshot>('/api/agent/message', {
     method: 'POST',
-    body: JSON.stringify({ message, thinking_level: thinkingLevel }),
+    body: JSON.stringify({
+      message,
+      thinking_level: thinkingLevel,
+      ...(attachments && attachments.length ? { attachments } : {}),
+    }),
   });
+}
+
+export interface AgentUploadResult {
+  path: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
+/** 拖拽 / 粘贴走渲染端字节，不经过主进程。不要走 request()，否则会带上 JSON Content-Type。 */
+export async function uploadAgentImage(sessionId: string, file: Blob, filename = 'image.png'): Promise<AgentUploadResult> {
+  const body = new FormData();
+  body.append('session_id', sessionId);
+  body.append('file', file, filename);
+  const res = await fetch(`${apiBase()}/api/agent/upload`, { method: 'POST', body });
+  if (!res.ok) throw new ApiError(res.status, await readErrorDetail(res));
+  return (await res.json()) as AgentUploadResult;
 }
 
 export function stopAgent(): Promise<AgentSnapshot> {

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 class AgentMessageRequest(BaseModel):
     message: str = Field(min_length=1, max_length=16000)
     thinking_level: Literal["OFF", "LOW", "MEDIUM", "HIGH", "MAX"] = "OFF"
+    attachments: list[str] = Field(default_factory=list, max_length=4)
 
 
 class AgentConfirmationRequest(BaseModel):

@@ -57,6 +57,9 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
         "read_skill",
         "read_translation_batch",
         "write_translation_batch",
+        "list_project_images",
+        "view_image",
+        "view_scene",
     ]
     assert "path" in dispatcher.tools["set_project"].parameters_schema["properties"]
     for name in (
@@ -154,6 +157,9 @@ def test_agent_system_prompt_follows_localizer() -> None:
     assert "Do not use Emoji" in en
     assert "确认/取消按钮" in zh
     assert "Confirm and Cancel buttons" in en
+    assert "看图规则" in zh
+    assert "一次最多看两张" in zh
+    assert "View at most two images at a time" in en
 
 
 def test_unpack_tool_cannot_run_without_confirmation(tmp_path, monkeypatch) -> None:
@@ -662,3 +668,71 @@ def test_set_project_is_rejected_when_engine_is_busy(tmp_path) -> None:
 
     assert result.success is False
     assert result.code == "ENGINE_BUSY"
+
+
+def test_image_tools_are_read_only_and_hide_extra_arguments() -> None:
+    dispatcher = ToolDispatcher()
+    for name in ("list_project_images", "view_image", "view_scene"):
+        tool = dispatcher.tools[name]
+        assert tool.requires_confirmation is False
+        assert tool.requires_idle_engine is False
+        assert tool.parameters_schema["additionalProperties"] is False
+    assert dispatcher.tools["view_image"].parameters_schema["required"] == ["path"]
+    assert dispatcher.tools["view_scene"].parameters_schema["required"] == ["text", "file"]
+    assert "path" not in dispatcher.tools["list_project_images"].parameters_schema["properties"]
+    assert "game_dir" not in dispatcher.tools["view_scene"].parameters_schema["properties"]
+
+
+def test_view_image_rejects_unsafe_paths_and_view_scene_requires_both_inputs(tmp_path: Path) -> None:
+    root = tmp_path / "Game"
+    game = root / "game"
+    (game / "tl" / "chinese").mkdir(parents=True)
+    (game / "script.rpy").write_text('label start:\n    "Hello there"\n', encoding="utf-8")
+    config = _config_for(root)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+
+    assert dispatcher.execute("view_image", {"path": "../secret.png"}).code == "INVALID_PATH"
+    assert dispatcher.execute("view_image", {"path": str(tmp_path / "abs.png")}).code == "INVALID_PATH"
+    assert dispatcher.execute("view_image", {"path": "gui/notes.txt"}).code == "UNSUPPORTED_IMAGE"
+    assert ToolDispatcher(config_loader=lambda: Config()).execute(
+        "view_image",
+        {"path": "gui/a.png"},
+    ).code == "PROJECT_NOT_SET"
+    assert dispatcher.execute("list_project_images", {"folder": ".."}).code == "INVALID_PATH"
+    # 索引不能按原文反查文件，所以 text 与 file 缺一不可，不是只填其中一个。
+    assert dispatcher.execute("view_scene", {"text": "Hello there", "file": ""}).code == "FILE_REQUIRED"
+    assert dispatcher.execute("view_scene", {"text": "", "file": "script.rpy"}).code == "TEXT_REQUIRED"
+    assert dispatcher.execute("view_scene", {"text": "Hello there", "file": "../x.rpy"}).code == "INVALID_PATH"
+    staged = dispatcher.execute("view_scene", {"text": "Hello there", "file": "script.rpy"})
+    assert staged.code == "STAGE_UNAVAILABLE"
+    assert staged.data["source"]["line"] > 0
+    assert "stage" in staged.data
+
+
+def test_list_project_images_reports_alpha_and_truncates(tmp_path: Path) -> None:
+    from PIL import Image
+
+    root = tmp_path / "Game"
+    gui = root / "game" / "gui"
+    (root / "game" / "tl" / "chinese").mkdir(parents=True)
+    gui.mkdir(parents=True)
+    rgba = Image.new("RGBA", (2, 3), (1, 2, 3, 0))
+    rgb = Image.new("RGB", (4, 5), (9, 9, 9))
+    rgba.save(gui / "a_rgba.png")
+    rgb.save(gui / "b_rgb.png")
+    rgb_bytes = (gui / "b_rgb.png").read_bytes()
+    for index in range(199):
+        (gui / f"z_{index:03d}.png").write_bytes(rgb_bytes)
+    dispatcher = ToolDispatcher(config_loader=lambda: _config_for(root))
+
+    result = dispatcher.execute("list_project_images", {})
+
+    assert result.success is True
+    assert result.data["folder"] == "gui"
+    assert result.data["total"] == 201
+    assert result.data["truncated"] is True
+    assert len(result.data["images"]) == 200
+    listed = {item["path"]: item for item in result.data["images"]}
+    assert listed["gui/a_rgba.png"] == {"path": "gui/a_rgba.png", "width": 2, "height": 3, "alpha": True}
+    assert listed["gui/b_rgb.png"]["alpha"] is False
+    assert ToolDispatcher(config_loader=lambda: Config()).execute("list_project_images", {}).code == "PROJECT_NOT_SET"

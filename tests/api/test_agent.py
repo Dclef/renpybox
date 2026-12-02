@@ -1,18 +1,26 @@
 """真实 AgentService 的 API 桥接，模型请求和写入工具均用受控替身。"""
 
+import io
 import threading
 import time
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
+
+from PIL import Image
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.agent import AgentSession
+from api.agent import AgentSession, _serializable_context
 from api.hub import ConnectionHub
+from base.AppPaths import AppPaths
 from api.jobs import JobManager
 from api.routes import agent, ws
+from module.Agent.AgentImage import prepare_image
 from module.Agent.AgentService import AgentService
+from module.Agent.AgentSessionStore import AgentSessionStore
 from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
 from module.Engine.TaskRequester import TaskRequester
@@ -196,3 +204,150 @@ def test_websocket_updates_and_reconnected_snapshot(agent_app, monkeypatch):
     with client.websocket_connect("/ws") as socket:
         assert socket.receive_json()["type"] == "hello"
         assert client.get("/api/agent").json() == completed
+
+
+def _app_root(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("api.routes.agent.AppPaths.detect", lambda: AppPaths.from_root(tmp_path))
+
+
+def _jpeg_bytes() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (200, 10, 10)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def test_attachment_outside_the_upload_dir_is_rejected(agent_app, tmp_path, monkeypatch):
+    _app_root(monkeypatch, tmp_path)
+    outside = tmp_path / "evil.png"
+    outside.write_bytes(_jpeg_bytes())
+
+    response = agent_app.client.post("/api/agent/message", json={
+        "message": "看",
+        "attachments": [str(outside)],
+    })
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "附件路径不在允许范围内"
+
+
+def test_vision_disabled_rejects_attachments(agent_app, tmp_path, monkeypatch):
+    _app_root(monkeypatch, tmp_path)
+    agent_app.config.platforms[0]["vision"] = False
+    folder = tmp_path / "storage" / "agent_uploads" / agent_app.session.session_id
+    folder.mkdir(parents=True)
+    target = folder / "inside.png"
+    target.write_bytes(_jpeg_bytes())
+
+    response = agent_app.client.post("/api/agent/message", json={
+        "message": "看",
+        "attachments": [str(target)],
+    })
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "当前接口未开启图片输入"
+
+
+def test_upload_extension_follows_magic_and_illegal_names_are_rejected(agent_app, tmp_path, monkeypatch):
+    _app_root(monkeypatch, tmp_path)
+    session_id = agent_app.session.session_id
+
+    response = agent_app.client.post(
+        "/api/agent/upload",
+        data={"session_id": session_id},
+        files={"file": ("x.png", _jpeg_bytes(), "image/png")},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "x.png"
+    assert body["width"] == 2
+    assert body["height"] == 2
+    assert body["path"].endswith(".jpeg")
+    assert Path(body["path"]).read_bytes().startswith(b"\xff\xd8\xff")
+    rejected = agent_app.client.get("/api/agent/uploads", params={
+        "session_id": session_id,
+        "filename": "../x.png",
+    })
+    assert rejected.status_code == 400
+    assert rejected.json()["detail"] == "文件名不合法"
+    stored = agent_app.client.get("/api/agent/uploads", params={
+        "session_id": session_id,
+        "filename": Path(body["path"]).name,
+    })
+    assert stored.status_code == 200
+    assert stored.content.startswith(b"\xff\xd8\xff")
+
+
+def test_tool_images_event_copies_data_url_into_src():
+    service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
+    session = AgentSession(service, lambda _payload: None)
+    message = {"id": "1-assistant", "role": "assistant", "content": "", "tools": []}
+    session._event(message, "tool_images", {
+        "name": "view_image",
+        "images": [
+            {"name": "a.webp", "width": 4, "height": 4, "data_url": "data:image/webp;base64,AAAA"},
+            {"name": "old.png", "width": 1, "height": 1},
+        ],
+    })
+
+    assert message["tool_images"][0]["src"].startswith("data:")
+    assert message["tool_images"][0]["name"] == "a.webp"
+    assert "data_url" not in message["tool_images"][0]
+    assert message["tool_images"][1] == {"name": "old.png", "width": 1, "height": 1}
+
+
+def test_context_images_round_trip_and_expire_oldest(tmp_path: Path):
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(buffer, format="PNG")
+    image = prepare_image(buffer.getvalue(), name="tiny.png")
+    fat = "data:image/webp;base64," + ("A" * 1_200_000)
+    messages = []
+    originals = []
+    for index in range(4):
+        stored = replace(image, data_url=fat, data="A", name=f"{index}.webp")
+        originals.append(stored)
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"n{index}"},
+                {"type": "agent_image", "image": stored},
+            ],
+        })
+
+    converted = _serializable_context(messages)
+
+    assert converted[0]["content"][1] == {"type": "text", "text": "[image expired]"}
+    assert converted[1]["content"][1]["type"] == "agent_image"
+    assert converted[1]["content"][1]["data_url"] == fat
+    assert messages[0]["content"][1]["image"] is originals[0]
+
+    store = AgentSessionStore(tmp_path)
+    service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
+    session = AgentSession(service, lambda _payload: None, store=store)
+    session.service.messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "看这张"},
+            {"type": "agent_image", "image": image},
+        ]},
+    ]
+    session._messages = [{"id": "1-user", "role": "user", "content": "看这张"}]
+    session._persist()
+    loaded = store.load(session.session_id)
+    stored_part = loaded["context"][1]["content"][1]
+    assert stored_part["data_url"] == image.data_url
+    assert stored_part["width"] == image.width
+    assert "image" not in stored_part
+    assert session.service.messages[1]["content"][1]["image"] is image
+
+    other = AgentSession(
+        AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher()),
+        lambda _payload: None,
+        store=store,
+    )
+    other.open_session(session.session_id)
+    restored = other.service.messages[1]["content"][1]["image"]
+    assert restored.data_url == image.data_url
+    assert restored.width == image.width
+    assert restored.original_width == image.original_width
+    assert restored.name == image.name

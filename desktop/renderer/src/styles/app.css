@@ -4820,3 +4820,70 @@
   border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
 }
 .rb-checkup-next { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--rb-text-tertiary); }
+
+/* agent image */
+.agent-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 12px 0;
+}
+.agent-attachment {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  overflow: hidden;
+  border: 1px solid var(--rb-divider);
+  border-radius: 8px;
+  background: var(--rb-surface-subtle);
+}
+.agent-attachment img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.agent-attachment button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--rb-surface);
+  color: var(--rb-text-secondary);
+  line-height: 18px;
+  cursor: pointer;
+}
+.agent-message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.agent-message-images img,
+.agent-message-images span {
+  max-width: 160px;
+  border: 1px solid var(--rb-divider);
+  border-radius: 8px;
+  background: var(--rb-surface-subtle);
+  color: var(--rb-text-secondary);
+}
+.agent-message-images img {
+  width: 120px;
+  height: 80px;
+  object-fit: cover;
+}
+.agent-message-images span {
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.agent-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}

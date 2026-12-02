@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('renpy', {
    */
   pickFolder: (defaultPath) => ipcRenderer.invoke('dialog:pick-folder', defaultPath),
   pickFile: (options) => ipcRenderer.invoke('dialog:pick-file', options),
+  agentUploadByPath: (sessionId, filePath) => ipcRenderer.invoke('agent:upload-path', { session_id: sessionId, path: filePath }),
   saveFile: (options) => ipcRenderer.invoke('dialog:save-file', options),
   openPath: (target) => ipcRenderer.invoke('shell:open-path', target),
   /** 并发测速更新镜像（主进程代理感知 fetch） */

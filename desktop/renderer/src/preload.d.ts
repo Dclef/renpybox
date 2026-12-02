@@ -77,6 +77,8 @@ interface RenpyBridge {
   /** 目录选择（原生 dialog）与「打开目录」；取消返回 null */
   pickFolder: (defaultPath?: string) => Promise<string | null>;
   pickFile: (options?: FileDialogOptions) => Promise<string | null>;
+  /** 主进程读本机图片并转发到 POST /api/agent/upload。 */
+  agentUploadByPath: (sessionId: string, path: string) => Promise<{ path: string; name: string; width: number; height: number }>;
   saveFile: (options?: FileDialogOptions) => Promise<string | null>;
   openPath: (target: string) => Promise<boolean>;
   /** 主进程并发测速；空字符串前缀表示直连 */

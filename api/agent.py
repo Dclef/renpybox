@@ -8,9 +8,148 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Callable
 
+from module.Agent.AgentImage import AgentImage
 from module.Agent.AgentService import AgentService
 from module.Agent.types import AgentRunResult
 from base.LogManager import LogManager
+
+# 一张 webp 上限 1MB，base64 后约 1.37MB。会话文件上限 8MB，
+# 所以落盘前把 data_url 总长压到 4MB，避免历史文件被图片撑爆。
+_PERSISTED_IMAGE_BUDGET = 4 * 1024 * 1024
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _serialize_part(part: Any) -> Any:
+    if not isinstance(part, dict) or part.get("type") != "agent_image":
+        return part
+    image = part.get("image")
+    if not isinstance(image, AgentImage):
+        return part
+    return {
+        "type": "agent_image",
+        "ref": image.ref,
+        "data_url": image.data_url,
+        "width": image.width,
+        "height": image.height,
+        "original_width": image.original_width,
+        "original_height": image.original_height,
+        "name": image.name,
+        "mime_type": image.mime_type,
+    }
+
+
+def _serialize_message(message: Any) -> Any:
+    if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+        return message
+    parts = [_serialize_part(part) for part in message["content"]]
+    if parts == list(message["content"]):
+        return message
+    return {**message, "content": parts}
+
+
+def _drop_oldest_images(messages: list[Any]) -> list[Any]:
+    located: list[tuple[int, int, str]] = []
+    for message_index, message in enumerate(messages):
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part_index, part in enumerate(content):
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "agent_image"
+                and isinstance(part.get("data_url"), str)
+            ):
+                located.append((message_index, part_index, part["data_url"]))
+    total = sum(len(url) for _message_index, _part_index, url in located)
+    if total <= _PERSISTED_IMAGE_BUDGET:
+        return messages
+    expired: set[tuple[int, int]] = set()
+    for message_index, part_index, url in located:
+        if total <= _PERSISTED_IMAGE_BUDGET:
+            break
+        expired.add((message_index, part_index))
+        total -= len(url)
+    converted: list[Any] = []
+    for message_index, message in enumerate(messages):
+        if not any(index == message_index for index, _part_index in expired):
+            converted.append(message)
+            continue
+        content = list(message["content"])
+        for part_index in range(len(content)):
+            if (message_index, part_index) in expired:
+                content[part_index] = {"type": "text", "text": "[image expired]"}
+        converted.append({**message, "content": content})
+    return converted
+
+
+def _serializable_context(messages: list[Any]) -> list[Any]:
+    """复制一份可 JSON 的上下文。不改 service.messages 里的 AgentImage。"""
+
+    return _drop_oldest_images([_serialize_message(message) for message in messages])
+
+
+def _agent_image_from_part(part: Any) -> AgentImage | None:
+    if not isinstance(part, dict) or part.get("type") != "agent_image":
+        return None
+    image = part.get("image")
+    if isinstance(image, AgentImage):
+        return image
+    data_url = part.get("data_url")
+    if not isinstance(data_url, str) or not data_url:
+        return None
+    payload = data_url.split(",", 1)[1] if "," in data_url else ""
+    return AgentImage(
+        data_url=data_url,
+        mime_type=str(part.get("mime_type") or "image/webp"),
+        data=payload,
+        width=_as_int(part.get("width")),
+        height=_as_int(part.get("height")),
+        original_width=_as_int(part.get("original_width")),
+        original_height=_as_int(part.get("original_height")),
+        name=str(part.get("name") or ""),
+        ref=str(part.get("ref") or ""),
+    )
+
+
+def _restore_context(messages: list[Any]) -> list[Any]:
+    restored: list[Any] = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            restored.append(message)
+            continue
+        parts: list[Any] = []
+        changed = False
+        for part in content:
+            image = _agent_image_from_part(part)
+            if image is None:
+                parts.append(part)
+                continue
+            parts.append({"type": "agent_image", "image": image})
+            changed = True
+        restored.append({**message, "content": parts} if changed else message)
+    return restored
+
+
+def _ui_images(images: list[AgentImage] | None, session_id: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for image in images or []:
+        src = ""
+        if image.ref:
+            src = f"/api/agent/uploads?session_id={session_id}&filename={image.ref}"
+        items.append({
+            "name": image.name,
+            "width": image.width,
+            "height": image.height,
+            "src": src,
+        })
+    return items
 
 if TYPE_CHECKING:
     from module.Agent.AgentSessionStore import AgentSessionStore
@@ -66,7 +205,7 @@ class AgentSession:
             data = {"session_id": self.session_id, "revision": self._revision}
         self.notify({"type": "event", "event": "AGENT_UPDATE", "data": data})
 
-    def start(self, text: str, thinking_level: str) -> dict[str, Any]:
+    def start(self, text: str, thinking_level: str, images: list[AgentImage] | None = None) -> dict[str, Any]:
         text = text.strip()
         if not text:
             raise ValueError("消息不能为空")
@@ -86,15 +225,19 @@ class AgentSession:
                 "status": "running",
                 "error": "",
             }
-            self._messages.extend([
-                {"id": f"{self._run_id}-user", "role": "user", "content": text},
-                message,
-            ])
+            user_message: dict[str, Any] = {
+                "id": f"{self._run_id}-user",
+                "role": "user",
+                "content": text,
+            }
+            if images:
+                user_message["images"] = _ui_images(images, self.session_id)
+            self._messages.extend([user_message, message])
             self._messages = self._messages[-100:]
             self._revision += 1
             self._thread = threading.Thread(
                 target=self._run,
-                args=(text, thinking_level, message, self._cancel_event),
+                args=(text, thinking_level, message, self._cancel_event, images),
                 name="renpybox-agent",
                 daemon=True,
             )
@@ -130,6 +273,20 @@ class AgentSession:
                 self._stage = str(payload.get("stage") or "")
             elif event == "budget":
                 self._budget = dict(payload or {})
+            elif event == "tool_images":
+                images = []
+                for item in payload.get("images") or []:
+                    data_url = item.get("data_url") if isinstance(item, dict) else None
+                    if data_url:
+                        images.append({
+                            "name": item.get("name") or "",
+                            "width": item.get("width") or 0,
+                            "height": item.get("height") or 0,
+                            "src": data_url,
+                        })
+                    else:
+                        images.append(item)
+                message.setdefault("tool_images", []).extend(images)
             elif event == "tool_progress":
                 self._stage = str(payload.get("stage") or "")
                 tools = message.get("tools") or []
@@ -187,7 +344,7 @@ class AgentSession:
             self.store.save(
                 session_id=self.session_id,
                 messages=self._messages,
-                context=self.service.messages,
+                context=_serializable_context(self.service.messages),
                 created_at=self._created_at,
                 metrics=self.service.metrics_summary(),
                 stage=str(self._stage or ""),
@@ -197,7 +354,14 @@ class AgentSession:
             # 历史落盘失败不该影响正在进行的对话。
             LogManager.get().warning(f"Agent 会话保存失败：{exc}")
 
-    def _run(self, text: str, thinking_level: str, message: dict[str, Any], cancel_event: threading.Event) -> None:
+    def _run(
+        self,
+        text: str,
+        thinking_level: str,
+        message: dict[str, Any],
+        cancel_event: threading.Event,
+        images: list[AgentImage] | None = None,
+    ) -> None:
         try:
             result = self.service.run(
                 text,
@@ -205,6 +369,7 @@ class AgentSession:
                 confirmation_callback=self._request_confirmation,
                 thinking_level=thinking_level,
                 cancel_event=cancel_event,
+                images=images,
             )
         except Exception as exc:
             LogManager.get().error("Agent 执行失败", exc)
@@ -278,7 +443,8 @@ class AgentSession:
             messages = payload.get("messages")
             self._messages = copy.deepcopy(messages) if isinstance(messages, list) else []
             context = payload.get("context")
-            self.service.messages = copy.deepcopy(context) if isinstance(context, list) else []
+            raw_context = copy.deepcopy(context) if isinstance(context, list) else []
+            self.service.messages = _restore_context(raw_context)
             self._run_id = max(
                 [int(self._run_id)] + [
                     int(str(item.get("id", "")).split("-", 1)[0])

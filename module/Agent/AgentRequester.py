@@ -17,12 +17,64 @@ from base.Base import Base
 from base.LogManager import LogManager
 from module.Secret.SecretStore import SecretStore
 from base.VersionManager import VersionManager
+from module.Agent.AgentImage import AgentImage
 from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
 from module.Localizer.Localizer import Localizer
 
 
 TextDeltaCallback = Callable[[str], None]
+
+
+def _content_parts(content: Any) -> tuple[str, list[AgentImage]]:
+    """把内部 content 拆成文本和图片。字符串保持原样，其它形态按 str() 兜底。"""
+
+    if isinstance(content, str):
+        return content, []
+    if isinstance(content, list):
+        texts: list[str] = []
+        images: list[AgentImage] = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text":
+                texts.append(str(part.get("text") or ""))
+            elif part.get("type") == "agent_image" and isinstance(part.get("image"), AgentImage):
+                images.append(part["image"])
+        return "".join(texts), images
+    return str(content), []
+
+
+def _with_images(text: str, images: list[AgentImage], vendor: str) -> Any:
+    """没有图片时返回原文本；有图片时返回该供应商的 content parts。"""
+
+    if not images:
+        return text
+    if vendor == "anthropic":
+        return [{"type": "text", "text": text}, *[image.anthropic_part() for image in images]]
+    if vendor == "google":
+        return [
+            AgentRequester._google_text_part(text),
+            *[image.google_part() for image in images],
+        ]
+    if vendor == "openai":
+        return [{"type": "text", "text": text}, *[image.openai_part() for image in images]]
+    return text
+
+
+def _openai_message(message: dict[str, Any]) -> dict[str, Any]:
+    """字符串 content 原样透传；list content 转成端点认识的 image_url parts。"""
+
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    text, images = _content_parts(content)
+    converted = dict(message)
+    if images:
+        converted["content"] = _with_images(text, images, "openai")
+    else:
+        converted["content"] = [{"type": "text", "text": text}]
+    return converted
 
 
 THINKING_LEVELS = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"}
@@ -702,6 +754,7 @@ class AgentRequester:
         on_reasoning_delta: TextDeltaCallback | None = None,
     ) -> AgentRequestResult:
         client = self._get_client()
+        messages = [_openai_message(item) for item in messages]
         payload: dict[str, Any] = {
             "model": self.platform.get("model"),
             "messages": messages,
@@ -863,8 +916,14 @@ class AgentRequester:
                 continue
             if role == "assistant" and item.get("tool_calls"):
                 content: list[dict[str, Any]] = []
-                if item.get("content"):
-                    content.append({"type": "text", "text": str(item["content"])})
+                raw_content = item.get("content")
+                if raw_content:
+                    if isinstance(raw_content, list):
+                        text, _images = _content_parts(raw_content)
+                        if text:
+                            content.append({"type": "text", "text": text})
+                    else:
+                        content.append({"type": "text", "text": str(raw_content)})
                 for call in item["tool_calls"]:
                     function = call.get("function", {})
                     content.append({
@@ -883,6 +942,13 @@ class AgentRequester:
                         "tool_use_id": item.get("tool_call_id", ""),
                         "content": str(item.get("content", "")),
                     }],
+                })
+                continue
+            if role == "user" and isinstance(item.get("content"), list):
+                text, images = _content_parts(item["content"])
+                converted.append({
+                    "role": "user",
+                    "content": _with_images(text, images, "anthropic"),
                 })
                 continue
             converted.append({"role": role or "user", "content": item.get("content", "")})
@@ -1013,8 +1079,14 @@ class AgentRequester:
                 continue
             if role == "assistant" and item.get("tool_calls"):
                 parts: list[Any] = []
-                if item.get("content"):
-                    parts.append(self._google_text_part(str(item["content"])))
+                raw_content = item.get("content")
+                if raw_content:
+                    if isinstance(raw_content, list):
+                        text, _images = _content_parts(raw_content)
+                        if text:
+                            parts.append(self._google_text_part(text))
+                    else:
+                        parts.append(self._google_text_part(str(raw_content)))
                 for call in item["tool_calls"]:
                     function = call.get("function", {})
                     parts.append(self._google_function_call_part(
@@ -1029,6 +1101,16 @@ class AgentRequester:
                     "user",
                     [self._google_function_response_part(name, str(item.get("content", "")))],
                 ))
+                continue
+            if role == "user" and isinstance(item.get("content"), list):
+                text, images = _content_parts(item["content"])
+                rendered = _with_images(text, images, "google")
+                google_parts = (
+                    [self._google_text_part(rendered)]
+                    if isinstance(rendered, str)
+                    else rendered
+                )
+                contents.append(self._google_content("user", google_parts))
                 continue
             contents.append(self._google_content(
                 "user" if role != "assistant" else "model",

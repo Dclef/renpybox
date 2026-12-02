@@ -828,6 +828,38 @@ class LocalizerZH():
     agent_inspection_action_refresh_replace_fallback: str = "重新生成 replace_text 兜底补丁"
     agent_inspection_action_review_translation: str = "检查并应用翻译结果"
     agent_inspection_action_check_project_files: str = "检查项目目录中是否有可处理脚本"
+    agent_tool_list_project_images_description: str = (
+        "列出当前项目 game 目录下的界面贴图（默认 gui 目录），返回相对路径、尺寸与是否透明底。不改文件。"
+    )
+    agent_tool_list_project_images_folder_description: str = (
+        "相对 game 目录的子目录，省略时为 gui。不允许绝对路径或 ..。"
+    )
+    agent_tool_view_image_description: str = (
+        "查看工程内一张图片（整页，不缩放）。图片会附在下一条消息里；只在需要看图时调用，一次最多两张。"
+    )
+    agent_tool_view_image_path_description: str = "相对 game 目录的图片路径，例如 gui/button/start.png。"
+    agent_tool_view_scene_description: str = (
+        "按台词原文还原这句话出现时的静态画面（背景与立绘），并附上背景图。只做静态还原，不启动游戏。"
+    )
+    agent_tool_view_scene_text_description: str = "要还原的台词原文。"
+    agent_tool_view_scene_label_description: str = "可选。同一句原文多次出现时，用 label 消歧。"
+    agent_tool_view_scene_file_description: str = (
+        "源脚本相对 game 目录的路径。翻译索引不能按原文反查文件，所以必须给出。"
+    )
+    agent_tool_image_attached: str = "已附上图片，请结合图片内容回答。"
+    agent_tool_image_whole_view_note: str = "整页视图，未缩放；需要局部细节请用文字描述位置让用户截图。"
+    agent_tool_vision_required: str = (
+        "当前 Agent 接口未开启图片输入，无法看图。请到接口管理为该接口打开「图片输入」。"
+    )
+    agent_tool_image_invalid_path: str = "图片路径不在当前项目 game 目录内。"
+    agent_tool_image_unsupported: str = "只支持 png、jpg、jpeg、webp、bmp、gif。"
+    agent_tool_image_not_found: str = "找不到这张图片。"
+    agent_tool_image_text_required: str = "需要台词原文。"
+    agent_tool_image_file_required: str = "需要源脚本相对路径。当前索引不能按原文反查文件。"
+    agent_tool_image_line_not_found: str = "源脚本里找不到这句台词。"
+    agent_tool_image_listed: str = "目录 {folder} 共 {total} 张图片。"
+    agent_tool_image_viewed: str = "{path}（{width}×{height}）"
+    agent_tool_image_scene_restored: str = "已还原 {file} 第 {line} 行的画面。"
     agent_system_prompt: str = (
         "你是 RenpyBox 的项目助手。只使用当前提供的工具完成任务。\n"
         "安全规则：只有用户明确提供路径时才能调用 set_project(path)；其他工具没有路径参数，"
@@ -878,7 +910,8 @@ class LocalizerZH():
         "不要自动回填。用户点停止后不要在同一轮重启翻译。"
         "read_translation_batch 返回的 glossary 与 do_not_translate 是本批必须遵守的约束："
         "术语一律按给定译法，禁翻项逐字符原样保留。若写回时条目因术语不符被退回，"
-        "按返回的 glossary_failures 清单修正后重新写回，不要原样重试。"
+        "按返回的 glossary_failures 清单修正后重新写回，不要原样重试。\n"
+        "看图规则：list_project_images 只列清单不看图；view_image / view_scene 返回的图片附在下一条消息里，看完后用文字描述结论，不要反复调用同一张图；一次最多看两张，不要求切片或放大，局部细节让用户截图。用户发来的图片同理。"
     )
 
     # Agent 运行时
