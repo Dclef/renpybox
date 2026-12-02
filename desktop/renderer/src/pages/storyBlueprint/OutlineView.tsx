@@ -6,17 +6,16 @@
  * 的信息，全部操作退化成「滚动 + 点击」，不依赖指针精度。
  */
 import { useMemo, useState } from 'react';
-import { Tag, Tooltip } from 'antd';
-import { ChevronDown, ChevronRight, CornerDownRight, GitBranch } from 'lucide-react';
+import { Tag } from 'antd';
+import { ChevronDown, ChevronRight, CornerDownRight } from 'lucide-react';
 
 import { useT } from '../../i18n';
 import type {
   StoryBlueprintChapter,
   StoryBlueprintEdge,
   StoryBlueprintNode,
-  StoryBlueprintStatus,
 } from '../../types';
-import { formatPercent, labelName, nodeHeading } from './storyBlueprintView.mjs';
+import { labelName, nodeHeading } from './storyBlueprintView.mjs';
 
 interface Props {
   nodes: StoryBlueprintNode[];
@@ -27,18 +26,6 @@ interface Props {
   onSelect: (id: string) => void;
   onNavigate: (chapter: string, id: string) => void;
 }
-
-const STATUS_KEY: Record<StoryBlueprintStatus, 'story_blueprint_status_done' | 'story_blueprint_status_part' | 'story_blueprint_status_todo'> = {
-  done: 'story_blueprint_status_done',
-  part: 'story_blueprint_status_part',
-  todo: 'story_blueprint_status_todo',
-};
-
-const STATUS_COLOR: Record<StoryBlueprintStatus, string> = {
-  done: 'success',
-  part: 'warning',
-  todo: 'default',
-};
 
 export function OutlineView(props: Props) {
   const { nodes, allNodes, edges, chapters, selectedId, onSelect, onNavigate } = props;
@@ -105,18 +92,10 @@ export function OutlineView(props: Props) {
                 <span className="rb-outline-bar" data-status={node.status}>
                   <span style={{ width: `${percent}%` }} />
                 </span>
-                <span className="rb-outline-ratio">{node.progress}/{node.say}</span>
+                {/* 进度只留条和已译/总句，颜色表示全译/部分/未译 */}
+                <span className="rb-outline-ratio">{`${node.progress}/${node.say}`}</span>
               </span>
-              <Tag color={STATUS_COLOR[node.status]}>{t(STATUS_KEY[node.status])}</Tag>
               <span className="rb-outline-meta">{node.file}:{node.line}</span>
-              {branches.length > 0 ? (
-                <Tooltip title={t('story_blueprint_outline_branch_count').replace('{count}', String(branches.length))}>
-                  <span className="rb-outline-badge">
-                    <GitBranch size={11} />
-                    {branches.length}
-                  </span>
-                </Tooltip>
-              ) : null}
             </div>
 
             {isOpen ? (
@@ -143,11 +122,8 @@ export function OutlineView(props: Props) {
                         <span className="rb-outline-branch-target">
                           {targetOf(edge, target, node, chapter)}
                         </span>
-                        {target ? (
-                          <span className="rb-outline-branch-progress">
-                            {formatPercent(target.progress, target.say)}
-                          </span>
-                        ) : (
+                        {/* 子行不再重复进度，只标目标缺失 */}
+                        {target ? null : (
                           <Tag>{t('story_blueprint_outline_missing')}</Tag>
                         )}
                       </button>

@@ -4728,7 +4728,13 @@
 .rb-blueprint-drawer-summary { margin: 10px 0 6px; color: var(--rb-text-secondary); font-size: 12px; line-height: 1.6; }
 .rb-blueprint-drawer-summary .ant-tag { margin-right: 6px; }
 .rb-blueprint-drawer-tip { margin: 2px 0 8px; color: var(--rb-text-tertiary); font-size: 11px; line-height: 1.5; }
-.rb-outline-hint { margin: 0 0 6px; padding: 6px 9px; border-radius: 6px; background: var(--rb-surface-pressed); color: var(--rb-text-tertiary); font-size: 11px; line-height: 1.5; }
+.rb-outline-hint { display: flex; gap: 14px; align-items: center; margin: 0 0 6px; padding: 6px 9px; border-radius: 6px; background: var(--rb-surface-pressed); color: var(--rb-text-tertiary); font-size: 11px; line-height: 1.5; }
+.rb-outline-hint > span { display: inline-flex; align-items: center; gap: 5px; }
+.rb-outline-hint > span::before { content: ''; width: 10px; height: 4px; border-radius: 2px; background: var(--rb-text-disabled); }
+.rb-outline-hint > span[data-status='done']::before { background: var(--rb-success); }
+.rb-outline-hint > span[data-status='part']::before { background: var(--rb-warning); }
+.rb-outline-hint > span[data-status='todo']::before { background: var(--rb-text-disabled); }
+.rb-outline-hint > span[data-kind='jump']::before { height: 0; border-top: 2px dashed var(--rb-text-tertiary); background: none; border-radius: 0; }
 .rb-outline { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 2px 2px 12px; }
 .rb-outline-item { display: flex; flex-direction: column; }
 .rb-outline-row {
