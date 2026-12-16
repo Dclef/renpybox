@@ -42,6 +42,32 @@ def test_compiled_only_project_has_no_source_font_references(tmp_path, monkeypat
     assert FontReplacer().scan_fonts(str(game)) == []
 
 
+def test_summarize_script_sources_counts_compiled_only_without_reading(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    sub = game / "sub"
+    sub.mkdir(parents=True)
+    (game / "script.rpy").write_text("# source", encoding="utf-8")
+    (game / "script.rpyc").write_bytes(b"paired")
+    (game / "only.rpyc").write_bytes(b"orphan")
+    (sub / "mod.rpym").write_text("# module", encoding="utf-8")
+    (sub / "mod.rpymc").write_bytes(b"paired-module")
+    (sub / "only.rpymc").write_bytes(b"orphan-module")
+
+    def reject_read(*args, **kwargs):
+        raise AssertionError("源码统计不应读取脚本内容")
+
+    monkeypatch.setattr(Path, "read_bytes", reject_read)
+    monkeypatch.setattr(Path, "read_text", reject_read)
+
+    summary = FontReplacer().summarize_script_sources(str(game))
+
+    assert summary == {
+        "source_script_count": 2,
+        "compiled_script_count": 4,
+        "compiled_only_script_count": 2,
+    }
+
+
 @pytest.mark.parametrize("extension", [".rpy", ".rpym"])
 def test_unreadable_source_does_not_fall_back_to_compiled_script(tmp_path, monkeypatch, extension):
     game = tmp_path / "game"

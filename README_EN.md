@@ -110,6 +110,10 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-16 v0.9.17:
+  - Fixed missing glyphs on custom buttons and combat text. Run **One-click replace** under **Font Injection** > **Advanced** to update hard-coded `style` and `text` fonts.
+  - Font scans report the number of compiled scripts without sources. Decompile those `.rpyc` or `.rpymc` files before replacing their fonts.
+
 - 2026-11-29 v0.9.16:
   - Glossary import now merges: the dialog first shows how many entries are new or duplicated, then lets you keep existing translations, fill blanks only, or overwrite; JSON accepts both entry arrays and source-to-translation maps.
   - The glossary can translate only the rows you check, and clear the translations of checked rows in one click. LLM translation can include the recorded source sentences so names and places are judged in context.

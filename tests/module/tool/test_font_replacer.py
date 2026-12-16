@@ -30,6 +30,142 @@ def test_gui_font_hook_does_not_clear_cache_while_loading_fonts() -> None:
     assert template.count("renpy.text.font.free_memory()") == 1
 
 
+def test_replace_font_references_covers_attributes_assignments_groups_and_tags() -> None:
+    original = (
+        "style mytextbuttonr:\n"
+        '    font "Angelus Medieval.ttf"\n'
+        "screen combat():\n"
+        '    text "生命":\n'
+        "        font_name 'Angelus Medieval.ttf'\n"
+        'define gui.text_font = "Angelus Medieval.ttf"\n'
+        'define TITLE_FONT = "Angelus Medieval.ttf"\n'
+        "define some_font_name = 'Angelus Medieval.ttf'\n"
+        'style.foo["font"] = "Angelus Medieval.ttf"\n'
+        "style.bar['font_name'] = 'Angelus Medieval.ttf'\n"
+        'define font_list = ["Angelus Medieval.ttf"]\n'
+        "define file_group = FontGroup(\n"
+        '    "Angelus Medieval.ttf", # primary )\n'
+        "    0.0,\n"
+        '    "Angelus Medieval.ttf",\n'
+        "    1.0,\n"
+        ")\n"
+        "define legacy_group = FontGroup(\n"
+        '    "Legacy Serif",\n'
+        "    0.0,\n"
+        '    "Legacy Serif",\n'
+        "    1.0,\n"
+        ")\n"
+        "label start:\n"
+        '    "{font=Angelus Medieval.ttf}文本{/font}"\n'
+        '    "{font=\'Angelus Medieval.ttf\'}文本{/font}"\n'
+        'define untouched = "Other.ttf"\n'
+    )
+    target = "fonts/SourceHanSansLite.ttf"
+    replacer = FontReplacer()
+
+    replaced, count = replacer._replace_font_references(
+        original,
+        "Angelus Medieval.ttf",
+        target,
+    )
+
+    assert count == 12
+    assert "Angelus Medieval.ttf" not in replaced
+    assert replaced.count(target) == 12
+    assert replaced.count("Legacy Serif") == 2
+    assert '    font "fonts/SourceHanSansLite.ttf"\n' in replaced
+    assert "        font_name 'fonts/SourceHanSansLite.ttf'\n" in replaced
+    assert 'style.foo["font"] = "fonts/SourceHanSansLite.ttf"\n' in replaced
+    assert "style.bar['font_name'] = 'fonts/SourceHanSansLite.ttf'\n" in replaced
+    assert "{font=fonts/SourceHanSansLite.ttf}文本{/font}" in replaced
+    assert "{font='fonts/SourceHanSansLite.ttf'}文本{/font}" in replaced
+    assert 'define untouched = "Other.ttf"' in replaced
+
+    replaced, legacy_count = replacer._replace_font_references(
+        replaced,
+        "Legacy Serif",
+        target,
+    )
+    assert legacy_count == 2
+    assert "Legacy Serif" not in replaced
+    assert replaced.count(target) == 14
+
+
+def test_replace_ignores_comments_dialogue_and_nested_non_font_values() -> None:
+    untouched = (
+        '# font "Comment.ttf"\n'
+        '    e "Old.ttf"\n'
+        '    "Old.ttf"\n'
+        '    text "Old.ttf"\n'
+        '    "Use font \'Old.ttf\'"\n'
+        '    "{{font=Old.ttf}escaped"\n'
+        '    # FontGroup("Old.ttf")\n'
+    )
+    source = (
+        '    font "OLD.ttf" # font "Old.ttf"\n'
+        '    "{font=old.ttf}Hello{/font}"\n'
+        'define group = FontGroup("Old.ttf", fn("unrelated"), # )\n'
+        '    "old.TTF")\n'
+    )
+    replacer = FontReplacer()
+    assert replacer._extract_font_references(untouched) == []
+    assert replacer._extract_font_references(source) == ["OLD.ttf", "old.ttf", "Old.ttf", "old.TTF"]
+    result, changes = replacer._replace_font_references(untouched + source, "old.ttf", "new.ttf")
+    assert result.startswith(untouched)
+    assert '# font "Old.ttf"' in result
+    assert changes == result.count("new.ttf") == 4
+
+
+def test_replace_escapes_apostrophe_in_single_quoted_font() -> None:
+    result, changes = FontReplacer()._replace_font_references(
+        "font 'Old.ttf'", "Old.ttf", "fonts/Alice's.ttf",
+    )
+    assert changes == 1
+    assert result == r"font 'fonts/Alice\'s.ttf'"
+
+
+def test_extract_font_references_keeps_spaces_in_unquoted_inline_font() -> None:
+    refs = FontReplacer()._extract_font_references(
+        'style title:\n'
+        '    font "Extensionless Font"\n'
+        'label start:\n'
+        '    "{font=Angelus Medieval.ttf}文本{/font}"'
+    )
+
+    assert "Extensionless Font" in refs
+    assert "Angelus Medieval.ttf" in refs
+    assert "Angelus" not in refs
+
+
+def test_safe_replace_replaces_style_and_text_font_attributes(tmp_path) -> None:
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    script = game_dir / "script.rpy"
+    script.write_text(
+        "style mytextbuttonr:\n"
+        '    font "Angelus Medieval.ttf"\n'
+        "screen combat():\n"
+        '    text "HP":\n'
+        '        font "BLKCHCRY.ttf"\n',
+        encoding="utf-8",
+    )
+    source = tmp_path / "SourceHanSansLite.ttf"
+    source.write_bytes(b"new-font")
+
+    success, message, details = FontReplacer().safe_replace_font(
+        game_dir=str(game_dir),
+        source_font_path=str(source),
+        original_fonts=["Angelus Medieval.ttf", "BLKCHCRY.ttf"],
+        create_backup=False,
+    )
+
+    assert success is True
+    assert "2 处" in message
+    assert details["replaced_files"] == 1
+    assert details["replaced_count"] == 2
+    assert script.read_text(encoding="utf-8").count("fonts/SourceHanSansLite.ttf") == 2
+
+
 def test_safe_replace_font_backs_up_scripts_and_skips_backup_directory(tmp_path) -> None:
     game_dir = tmp_path / "game"
     fonts_dir = game_dir / "fonts"
