@@ -388,6 +388,9 @@ class ToolDispatcher:
                 ),
                 requires_confirmation=False,
                 requires_idle_engine=False,
+                # 正文上限是 skill_tools.MAX_SKILL_CHARS（12000）；结果要 JSON 转义，
+                # 换行和引号会变长，按两倍留量。走默认 2000 时规则结尾会被截掉。
+                result_limit=24_000,
             ),
             "read_translation_batch": ToolDef(
                 name="read_translation_batch",
@@ -534,6 +537,369 @@ class ToolDispatcher:
                 ),
                 requires_confirmation=False,
                 requires_idle_engine=False,
+            ),
+            # --- 角色卡与世界观全量操作 ---
+            "list_character_cards": ToolDef(
+                name="list_character_cards",
+                description=localizer.agent_tool_list_character_cards_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "include_drafts": {"type": "boolean", "default": True},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "list_character_cards", self.config_loader),
+                result_limit=12000,
+            ),
+            "get_character_card": ToolDef(
+                name="get_character_card",
+                description=localizer.agent_tool_get_character_card_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "identifier": {"type": "string", "description": "角色 ID、原名或别名"},
+                    },
+                    "required": ["identifier"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "get_character_card", self.config_loader),
+                result_limit=12000,
+            ),
+            "upsert_character_card": ToolDef(
+                name="upsert_character_card",
+                description=localizer.agent_tool_upsert_character_card_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "card": {"type": "object", "description": "单张角色卡对象（需包含 name）"},
+                        "cards": {"type": "array", "items": {"type": "object"}, "description": "多张角色卡数组"},
+                        "strategy": {"type": "string", "enum": ["merge", "skip", "overwrite"], "default": "overwrite"},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "upsert_character_card", self.config_loader),
+            ),
+            "delete_character_card": ToolDef(
+                name="delete_character_card",
+                description=localizer.agent_tool_delete_character_card_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "identifier": {"type": "string", "description": "要删除的角色 ID 或名称"},
+                    },
+                    "required": ["identifier"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "delete_character_card", self.config_loader),
+            ),
+            "extract_characters_from_worldbook": ToolDef(
+                name="extract_characters_from_worldbook",
+                description=localizer.agent_tool_extract_characters_from_worldbook_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "preview": {"type": "boolean", "default": False},
+                        "strategy": {"type": "string", "enum": ["merge", "skip", "overwrite"], "default": "merge"},
+                        "refine": {"type": "boolean", "default": False},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "extract_characters_from_worldbook", self.config_loader),
+                result_limit=12000,
+            ),
+            "import_characters_from_glossary": ToolDef(
+                name="import_characters_from_glossary",
+                description=localizer.agent_tool_import_characters_from_glossary_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "selected_srcs": {"type": "array", "items": {"type": "string"}},
+                        "preview": {"type": "boolean", "default": False},
+                        "strategy": {"type": "string", "enum": ["merge", "skip", "overwrite"], "default": "merge"},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "import_characters_from_glossary", self.config_loader),
+                result_limit=12000,
+            ),
+            "get_worldbook": ToolDef(
+                name="get_worldbook",
+                description=localizer.agent_tool_get_worldbook_description,
+                parameters_schema=deepcopy(empty_schema),
+                handler=_lazy_tool_handler("character_tools", "get_worldbook", self.config_loader),
+                result_limit=12000,
+            ),
+            "update_worldbook": ToolDef(
+                name="update_worldbook",
+                description=localizer.agent_tool_update_worldbook_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "fields": {"type": "object", "description": "要更新的世界观字段映射"},
+                        "enabled": {"type": "boolean"},
+                    },
+                    "required": ["fields"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("character_tools", "update_worldbook", self.config_loader),
+            ),
+            # --- 项目源码只读探索 ---
+            "list_project_files": ToolDef(
+                name="list_project_files",
+                description=localizer.agent_tool_list_project_files_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "subdir": {"type": "string", "default": ""},
+                        "pattern": {"type": "string", "default": "*"},
+                        "limit": {"type": "integer", "default": 100},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "list_project_files", self.config_loader),
+                result_limit=12000,
+            ),
+            "read_project_file": ToolDef(
+                name="read_project_file",
+                description=localizer.agent_tool_read_project_file_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "相对项目根的文件路径"},
+                        "start_line": {"type": "integer", "default": 1},
+                        "line_count": {"type": "integer", "default": 120},
+                    },
+                    "required": ["path"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "read_project_file", self.config_loader),
+                result_limit=16000,
+            ),
+            "grep_project_files": ToolDef(
+                name="grep_project_files",
+                description=localizer.agent_tool_grep_project_files_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string", "description": "正则或字面关键词"},
+                        "subdir": {"type": "string", "default": ""},
+                        "max_matches": {"type": "integer", "default": 50},
+                        "case_sensitive": {"type": "boolean", "default": False},
+                    },
+                    "required": ["pattern"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "grep_project_files", self.config_loader),
+                result_limit=12000,
+            ),
+            # --- 受自动快照保护的 tl 编辑与回档 ---
+            "edit_tl_file": ToolDef(
+                name="edit_tl_file",
+                description=localizer.agent_tool_edit_tl_file_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "相对项目根的 game/tl/<语言>/... 译文文件路径"},
+                        "old_text": {"type": "string", "description": "原文本（需在文件中唯一匹配，除非 replace_all=true）"},
+                        "new_text": {"type": "string", "description": "替换后的新文本"},
+                        "replace_all": {"type": "boolean", "default": False},
+                    },
+                    "required": ["path", "old_text", "new_text"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "edit_tl_file", self.config_loader),
+                requires_idle_engine=True,
+            ),
+            "list_tl_snapshots": ToolDef(
+                name="list_tl_snapshots",
+                description=localizer.agent_tool_list_tl_snapshots_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "language": {"type": "string", "default": ""},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "list_tl_snapshots", self.config_loader),
+                result_limit=8000,
+            ),
+            "restore_tl_snapshot": ToolDef(
+                name="restore_tl_snapshot",
+                description=localizer.agent_tool_restore_tl_snapshot_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "snapshot_id": {"type": "string", "description": "快照 ID"},
+                        "language": {"type": "string", "default": ""},
+                    },
+                    "required": ["snapshot_id"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "restore_tl_snapshot", self.config_loader),
+                requires_confirmation=True,
+                requires_idle_engine=True,
+            ),
+            # --- 词库直接读写 ---
+            "list_glossary": ToolDef(
+                name="list_glossary",
+                description=localizer.agent_tool_list_glossary_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "default": ""},
+                        "limit": {"type": "integer", "default": 100},
+                        "offset": {"type": "integer", "default": 0},
+                        "include_candidates": {"type": "boolean", "default": True},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "list_glossary", self.config_loader),
+                result_limit=12000,
+            ),
+            "upsert_glossary_entries": ToolDef(
+                name="upsert_glossary_entries",
+                description=localizer.agent_tool_upsert_glossary_entries_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "entries": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["entries"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "upsert_glossary_entries", self.config_loader),
+            ),
+            "delete_glossary_entries": ToolDef(
+                name="delete_glossary_entries",
+                description=localizer.agent_tool_delete_glossary_entries_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "srcs": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["srcs"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "delete_glossary_entries", self.config_loader),
+            ),
+            "list_preserve": ToolDef(
+                name="list_preserve",
+                description=localizer.agent_tool_list_preserve_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "default": ""},
+                        "limit": {"type": "integer", "default": 100},
+                        "offset": {"type": "integer", "default": 0},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "list_preserve", self.config_loader),
+                result_limit=12000,
+            ),
+            "upsert_preserve_entries": ToolDef(
+                name="upsert_preserve_entries",
+                description=localizer.agent_tool_upsert_preserve_entries_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "entries": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["entries"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "upsert_preserve_entries", self.config_loader),
+            ),
+            "delete_preserve_entries": ToolDef(
+                name="delete_preserve_entries",
+                description=localizer.agent_tool_delete_preserve_entries_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "srcs": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["srcs"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "delete_preserve_entries", self.config_loader),
+            ),
+            "scan_preserve_variables": ToolDef(
+                name="scan_preserve_variables",
+                description=localizer.agent_tool_scan_preserve_variables_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "merge": {"type": "boolean", "default": True},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "scan_preserve_variables", self.config_loader),
+            ),
+            # --- 软件状态与 LLM 思考日志观测 ---
+            "get_app_workspace_state": ToolDef(
+                name="get_app_workspace_state",
+                description=localizer.agent_tool_get_app_workspace_state_description,
+                parameters_schema=deepcopy(empty_schema),
+                handler=_lazy_tool_handler("harness_tools", "get_app_workspace_state", self.config_loader),
+                result_limit=12000,
+            ),
+            "read_recent_logs": ToolDef(
+                name="read_recent_logs",
+                description=localizer.agent_tool_read_recent_logs_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "lines": {"type": "integer", "default": 100},
+                        "level": {"type": "string", "default": "ALL"},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "read_recent_logs", self.config_loader),
+                result_limit=16000,
+            ),
+            "list_llm_traces": ToolDef(
+                name="list_llm_traces",
+                description=localizer.agent_tool_list_llm_traces_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "default": 20},
+                        "caller": {"type": "string", "default": ""},
+                        "status": {"type": "string", "default": ""},
+                    },
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "list_llm_traces", self.config_loader),
+                result_limit=12000,
+            ),
+            "get_llm_trace": ToolDef(
+                name="get_llm_trace",
+                description=localizer.agent_tool_get_llm_trace_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "trace_id": {"type": "string", "description": "从 list_llm_traces 或日志拿到的 trace_id"},
+                    },
+                    "required": ["trace_id"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "get_llm_trace", self.config_loader),
+                result_limit=20000,
+            ),
+            # --- 多步计划清单 ---
+            "update_agent_plan": ToolDef(
+                name="update_agent_plan",
+                description=localizer.agent_tool_update_agent_plan_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "steps": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["steps"],
+                    "additionalProperties": False,
+                },
+                handler=_lazy_tool_handler("harness_tools", "update_agent_plan", self.config_loader),
             ),
         }
 

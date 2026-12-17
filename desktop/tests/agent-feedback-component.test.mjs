@@ -220,3 +220,27 @@ test('provided reuse facts render without adding reused chunks twice or claiming
   assert.doesNotMatch(html, /可恢复|可续缓存/);
 });
 
+test('truncation banner, live open reasoning, and recent chunks trace trigger render cleanly', () => {
+  const longThink = '思考'.repeat(800);
+  const html = render({
+    active: true,
+    result: {
+      extraction_progress: {
+        ...progress,
+        planned_total: 3500,
+        total_chunks: 2000,
+        truncated_chunks: 1500,
+        active_chunks: [{ index: 4, sources: ['script.rpy:1-40'], elapsed_seconds: 3.2, reasoning: longThink }],
+        recent_chunks: [{ index: 1, trace_id: 'tr-abc123', status: 'warning', sources: ['script.rpy:1-40'], elapsed_seconds: 1.5, reasoning_excerpt: '前段思考' }],
+      },
+    },
+  });
+  assert.match(html, /data-testid="agent-feedback-truncated-banner"/);
+  assert.ok(html.includes('3500'));
+  assert.ok(html.includes('1500'));
+  assert.match(html, /data-testid="agent-feedback-live-think"/);
+  assert.match(html, /<details[^>]*open[^>]*class="rb-agent-feedback-reasoning"/);
+  assert.ok(html.includes(longThink.slice(0, 1200)));
+  assert.match(html, /data-testid="agent-feedback-recent-toggle"/);
+});
+

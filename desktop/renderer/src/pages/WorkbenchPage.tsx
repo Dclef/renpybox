@@ -1,6 +1,6 @@
 /** 项目资料工作台：手动编辑保存在项目资产仓库，提示词预览复用真实构造器。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Dropdown, Form, Input, Progress, Select, Spin, Tabs, Tag } from 'antd';
+import { Button, Checkbox, Dropdown, Form, Input, Progress, Select, Spin, Tabs, Tag } from 'antd';
 
 import { cancelJob, getStoryBlueprintReadiness, request } from '../api';
 import { useT, type TextKey } from '../i18n';
@@ -8,6 +8,8 @@ import type { PageKey } from '../nav';
 import type { JobSnapshot, StoryBlueprintReadiness } from '../types';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, Empty, PageHeader, SettingsGroup, Switch } from '../ui';
+import { LlmTraceModal } from './LlmTraceModal';
+import { CharacterImportModal, type CharacterImportSource } from './workbench/CharacterImportModal';
 import { RelationGraphTab } from './workbench/RelationGraphTab';
 import { isLikelyCharacter } from './workbench/relationGraph';
 import { countInferablePairs, resolveDraftNotice } from './workbench/workbenchDrafts.mjs';
@@ -69,6 +71,7 @@ interface CharacterCleanResult {
 interface AiActivity {
   active: boolean;
   label: string;
+  trace_id?: string;
   think: string;
   content: string;
   elapsed: number;
@@ -92,6 +95,8 @@ interface AnalysisResult {
   worker_active?: boolean;
   worldbook_fields?: number;
   character_count?: number;
+  trace_id?: string;
+  trace_ids?: string[];
 }
 
 function analysisResult(job: AnalysisJob | null): AnalysisResult | null {
@@ -149,6 +154,9 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
   const [aiThink, setAiThink] = useState('');
   /** 正在跑的模型请求的实时输出，等待期间每秒刷一次。 */
   const [activity, setActivity] = useState<AiActivity | null>(null);
+  const [traceModalId, setTraceModalId] = useState<string | null>(null);
+  const [importSource, setImportSource] = useState<CharacterImportSource>(null);
+  const [forceRescan, setForceRescan] = useState(false);
   const [snapshotProjectKey, setSnapshotProjectKey] = useState('');
   const [analysisAction, setAnalysisAction] = useState<Exclude<AnalysisAction, 'scan'>>('all');
   const [analysisScope, setAnalysisScope] = useState<AnalysisScope>('current');
@@ -357,7 +365,7 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
     setAnalysisError('');
     try {
       const { job } = await request<{ job: AnalysisJob }>('/api/workbench/analysis', {
-        method: 'POST', body: JSON.stringify({ storage_key: storageKey, revision: snapshot.revision, action, scope: analysisScope }),
+        method: 'POST', body: JSON.stringify({ storage_key: storageKey, revision: snapshot.revision, action, scope: analysisScope, force_rescan: forceRescan }),
       });
       if (current !== analysisSequence.current || key !== projectRef.current) return;
       analysisJobRef.current = job;
@@ -678,7 +686,14 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
             {analysisJob.status === 'done' && !analysisActive && draftNotice.visible ? <p role="status">{draftNotice.message}</p> : null}
             {cancellationRequested ? <p>{t('workbench_cancel_hint')}</p> : null}
           </div>
-          {analysisActive ? <Button type="default" size="small" disabled={cancellationRequested || state.link !== 'open'} onClick={() => void cancelAnalysis()}>{t('workbench_cancel_analysis')}</Button> : null}
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            {(jobResult?.trace_id || activity?.trace_id) ? (
+              <Button type="default" size="small" onClick={() => setTraceModalId(jobResult?.trace_id || activity?.trace_id || null)}>
+                {t('workbench_view_trace')}
+              </Button>
+            ) : null}
+            {analysisActive ? <Button type="default" size="small" disabled={cancellationRequested || state.link !== 'open'} onClick={() => void cancelAnalysis()}>{t('workbench_cancel_analysis')}</Button> : null}
+          </div>
         </div>
       ) : null}
       {analysisError || analysisPollError ? <Banner tone="error">{analysisError || analysisPollError}</Banner> : null}
@@ -716,6 +731,7 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
                     onChange={(value) => setAnalysisScope(value as AnalysisScope)}
                   />
                   <Button type="default" disabled={!canAnalyze} onClick={() => void startAnalysis('scan')}>{t('workbench_scan')}</Button>
+                  <Checkbox checked={forceRescan} disabled={busy || analysisActive} onChange={(e) => setForceRescan(e.target.checked)}>{t('workbench_force_rescan')}</Checkbox>
                 </div>
                 <div className="rb-workbench-analysis-row">
                   <span className="rb-workbench-analysis-label">{t('workbench_analysis_content')}</span>
@@ -811,6 +827,11 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
                 <strong>角色资料 {draft.characters.length}</strong>
                 <Button size="small" type="default" disabled={busy} onClick={addCharacter}>新增</Button>
                 <Button size="small" danger disabled={busy || !draft.characters.length} onClick={() => setConfirm('remove-all')}>{t('workbench_remove_all_characters')}</Button>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                <Button size="small" disabled={busy || loading || !snapshot} onClick={() => setImportSource('worldbook')}>{t('workbench_from_worldbook')}</Button>
+                <Button size="small" disabled={busy || loading || !snapshot} onClick={() => setImportSource('glossary')}>{t('workbench_from_glossary')}</Button>
+                <Button size="small" disabled={busy || loading || !snapshot} onClick={() => setImportSource('file')}>{t('workbench_import_file')}</Button>
               </div>
               <Input aria-label={t('workbench_search')} placeholder={t('workbench_search_placeholder')} value={search} onChange={(event) => setSearch(event.target.value)} />
               <div className="rb-workbench-roster-list">
@@ -965,6 +986,14 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
         <p>推断出的边会同时写到两个人的卡上，证据强度就是同场次数，备注里会写「AI 推断（同场 N 次）」。资料不足的人物对不会写进卡里。</p>
       </Dialog> : null}
       {confirm === 'apply' ? <Dialog title="应用已有草稿" confirmText="应用草稿" onCancel={() => setConfirm(null)} onConfirm={() => void applyDrafts()}>草稿将合并到正式世界观和角色资料中，并启用对应上下文。正式资料中的同名字段可能更新。</Dialog> : null}
+      <LlmTraceModal traceId={traceModalId} onClose={() => setTraceModalId(null)} t={t} />
+      <CharacterImportModal
+        source={importSource}
+        onClose={() => setImportSource(null)}
+        onImported={reload}
+        onToast={(tone, text) => state.pushToast(tone, text)}
+        t={t}
+      />
     </div>
   );
 }

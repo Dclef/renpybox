@@ -278,6 +278,34 @@ def test_upload_extension_follows_magic_and_illegal_names_are_rejected(agent_app
     assert stored.content.startswith(b"\xff\xd8\xff")
 
 
+def test_narration_before_tools_stays_in_order_and_final_reply_is_clean(agent_app, monkeypatch):
+    # 以前每轮旁白直接接在一起（「先看看项目。再提取」），结束时又被最终回复整段替换。
+    replies = iter([
+        ("先看看项目。", AgentRequestResult(True, text="先看看项目。", tool_calls=[
+            AgentToolCall("call-1", "get_project_info", {}),
+            AgentToolCall("call-2", "list_rpa_files", {}),
+        ])),
+        ("再检查脚本。", AgentRequestResult(True, text="再检查脚本。", tool_calls=[
+            AgentToolCall("call-3", "scan_script_errors", {}),
+        ])),
+        ("全部完成", AgentRequestResult(True, text="全部完成")),
+    ])
+
+    def request(_requester, _messages, _tools, **callbacks):
+        narration, result = next(replies)
+        callbacks["on_text_delta"](narration)
+        return result
+
+    monkeypatch.setattr(TaskRequester, "request_tools", request)
+    client = agent_app.client
+    client.post("/api/agent/message", json={"message": "检查一下"})
+    completed = wait_snapshot(client, lambda snapshot: snapshot["status"] == "idle")
+    message = completed["messages"][-1]
+
+    assert message["content"] == "全部完成"
+    assert [tool.get("note") for tool in message["tools"]] == ["先看看项目。", None, "再检查脚本。"]
+
+
 def test_tool_images_event_copies_data_url_into_src():
     service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
     session = AgentSession(service, lambda _payload: None)

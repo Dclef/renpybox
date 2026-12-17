@@ -7,6 +7,7 @@ from base.Base import Base
 from module.Agent import AgentRequester as AgentRequesterModule
 from module.Agent.AgentImage import prepare_image
 from module.Agent.AgentRequester import AgentRequester
+from module.Agent.AgentService import AgentService
 from module.Agent.ToolDispatcher import ToolDispatcher
 from module.Agent.types import AgentToolCall
 from module.Config import Config
@@ -584,3 +585,69 @@ def test_qwen3_no_think_skips_list_content() -> None:
     text_messages = [{"role": "user", "content": "你好"}]
     requester._apply_openai_thinking(payload, text_messages)
     assert text_messages[0]["content"].endswith("/no_think")
+
+
+def _claude_requester(thinking_level: str) -> AgentRequester:
+    platform = {
+        "api_key": ["test-key"],
+        "api_url": "https://example.invalid",
+        "api_format": Base.APIFormat.ANTHROPIC,
+        "model": "claude-sonnet-4-0",
+    }
+    return AgentRequester(Config(), platform, thinking_level=thinking_level)
+
+
+def test_claude_thinking_blocks_go_back_before_tool_use(monkeypatch) -> None:
+    # 开思考调工具后，下一次请求要把带签名的思考块原样放回 tool_use 前面，否则会被 400 拒绝。
+    requester = _claude_requester("HIGH")
+    response = SimpleNamespace(
+        content=[
+            SimpleNamespace(type="thinking", thinking="先看项目", signature="sig-1"),
+            SimpleNamespace(type="redacted_thinking", data="opaque"),
+            SimpleNamespace(type="tool_use", id="toolu_1", name="get_project_info", input={}),
+        ],
+        usage=SimpleNamespace(input_tokens=3, output_tokens=4),
+        stop_reason="tool_use",
+    )
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: response))
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "查看项目"}], [])
+    assistant = AgentService._assistant_message(result)
+    _system, converted = AgentRequester._anthropic_messages([
+        {"role": "user", "content": "查看项目"},
+        assistant,
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "ok"},
+    ])
+
+    assert result.reasoning == "先看项目"
+    assert [block["type"] for block in converted[1]["content"]] == ["thinking", "redacted_thinking", "tool_use"]
+    assert converted[1]["content"][0]["signature"] == "sig-1"
+    assert converted[1]["content"][1]["data"] == "opaque"
+
+
+def test_thinking_blocks_do_not_leak_to_openai_payload() -> None:
+    message = {"role": "assistant", "content": "", "tool_calls": [], "thinking_blocks": [{"type": "thinking"}]}
+
+    converted = AgentRequesterModule._openai_message(message)
+
+    assert "thinking_blocks" not in converted
+    assert "thinking_blocks" in message
+
+
+def test_claude_thinking_budget_meets_api_minimum(monkeypatch) -> None:
+    # Anthropic 要求 budget_tokens ≥ 1024 且小于 max_tokens；低档以前给 384 会直接 400。
+    for level in ("LOW", "MEDIUM", "HIGH", "MAX"):
+        requester = _claude_requester(level)
+        requester.platform["max_output_tokens"] = 1024
+        observed = {}
+        client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: (
+            observed.update(kwargs) or SimpleNamespace(content=[], usage=None, stop_reason="end_turn")
+        )))
+        monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+        requester.request_tools([{"role": "user", "content": "hi"}], [])
+
+        budget = observed["thinking"]["budget_tokens"]
+        assert budget >= 1024, level
+        assert observed["max_tokens"] > budget, level

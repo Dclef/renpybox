@@ -399,6 +399,15 @@ class AgentService:
             if paths is None or not paths.game_dir.is_dir():
                 return {}
             return {"game_dir": str(paths.game_dir.resolve())}
+        if name == "restore_tl_snapshot":
+            paths = RenpyProjectPaths.from_config(self.config_loader())
+            if paths is None:
+                return {}
+            return {
+                "project_root": str(paths.project_root.resolve()),
+                "language": paths.language,
+                "tl_dir": str(paths.tl_language_dir.resolve()),
+            }
         if name != "unpack_rpa_files":
             return {}
         paths = RenpyProjectPaths.from_config(self.config_loader())
@@ -746,7 +755,7 @@ class AgentService:
 
     @staticmethod
     def _assistant_message(result: Any) -> dict[str, Any]:
-        return {
+        message: dict[str, Any] = {
             "role": "assistant",
             "content": result.text or "",
             "tool_calls": [
@@ -761,6 +770,11 @@ class AgentService:
                 for call in result.tool_calls
             ],
         }
+        # Claude 开启思考时，下一次请求要原样带回这些块；其它供应商的转换会丢掉它。
+        thinking_blocks = getattr(result, "thinking_blocks", None)
+        if thinking_blocks:
+            message["thinking_blocks"] = [dict(block) for block in thinking_blocks]
+        return message
 
     def run(
         self,

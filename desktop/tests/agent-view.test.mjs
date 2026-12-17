@@ -1,16 +1,28 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 
 import { budgetParts, formatTokenCount, languageFromTlPath, metricsParts, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../renderer/src/agentView.mjs';
 
 test('工具卡片按状态与错误码区分取消、超时和失败', () => {
-  assert.deepEqual(toolStatusInfo({ status: 'running' }), { label: '执行中', tone: 'running' });
-  assert.deepEqual(toolStatusInfo({ status: 'done' }), { label: '已完成', tone: 'done' });
-  assert.deepEqual(toolStatusInfo({ status: 'cancelled' }), { label: '已取消', tone: 'cancelled' });
-  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'USER_CANCELLED' }), { label: '已取消', tone: 'cancelled' });
-  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'CONFIRMATION_TIMEOUT' }), { label: '确认超时', tone: 'cancelled' });
-  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'CONFIRMATION_STALE' }), { label: '项目已变化', tone: 'cancelled' });
-  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'RPA_UNPACK_FAILED' }), { label: '失败', tone: 'failed' });
+  assert.deepEqual(toolStatusInfo({ status: 'running' }), { key: 'agent_page_tool_status_running', tone: 'running' });
+  assert.deepEqual(toolStatusInfo({ status: 'done' }), { key: 'agent_page_tool_status_done', tone: 'done' });
+  assert.deepEqual(toolStatusInfo({ status: 'cancelled' }), { key: 'agent_page_tool_status_cancelled', tone: 'cancelled' });
+  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'USER_CANCELLED' }), { key: 'agent_page_tool_status_cancelled', tone: 'cancelled' });
+  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'CONFIRMATION_TIMEOUT' }), { key: 'agent_page_tool_status_timeout', tone: 'cancelled' });
+  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'CONFIRMATION_STALE' }), { key: 'agent_page_tool_status_stale', tone: 'cancelled' });
+  assert.deepEqual(toolStatusInfo({ status: 'failed', code: 'RPA_UNPACK_FAILED' }), { key: 'agent_page_tool_status_failed', tone: 'failed' });
+});
+
+test('工具卡片状态文案走 i18n，中英文都有', () => {
+  const zh = fs.readFileSync(new URL('../renderer/src/i18n/zh.ts', import.meta.url), 'utf8');
+  const en = fs.readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');
+  const tools = [{ status: 'running' }, { status: 'done' }, { status: 'cancelled' }, { code: 'CONFIRMATION_TIMEOUT' }, { code: 'CONFIRMATION_STALE' }, { code: 'X' }];
+  for (const tool of tools) {
+    const { key } = toolStatusInfo(tool);
+    assert.match(zh, new RegExp(`\\b${key}:`));
+    assert.match(en, new RegExp(`\\b${key}:`));
+  }
 });
 
 test('项目胶囊语言取 tl/<语言> 目录名', () => {

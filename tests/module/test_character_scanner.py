@@ -1,0 +1,241 @@
+"""CharacterScanner 动态角色/字面量说话人/强制重扫、世界观回流与多源导入单元测试。"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+from module.Config import Config
+from module.Engine.LlmTrace import get_llm_trace_store
+from module.Engine.TaskRequester import TaskRequester
+from module.Workbench.AnalysisService import WorkbenchAnalysisService
+from module.Workbench.CharacterImportService import (
+    apply_character_import,
+    build_cards_from_glossary,
+    build_cards_from_tabular,
+    parse_tabular_file,
+    preview_tabular_import,
+)
+from module.Workbench.CharacterScanner import CharacterScanner
+from module.Workbench.WorkbenchData import create_default_character_card
+
+
+def test_scanner_captures_dynamic_keyword_unresolved_and_literal_speakers(tmp_path):
+    project = tmp_path / "demo_vn"
+    game_dir = project / "game"
+    game_dir.mkdir(parents=True)
+
+    # 故意把 default mc 放在后一个文件，验证两遍解析不受文件顺序影响
+    (game_dir / "01_chars.rpy").write_text(
+        """
+define -1 a = Character("[mc]", color="#ffffff")
+define 10 e = Character(color="#ffaa00", name="Elena")
+default h = Character("[hero]")
+define d = DynamicCharacter("mentor_name")
+
+label start:
+    a "I am awake."
+    a "Where is everyone?"
+    a "Let's head out."
+    e "Good morning, [mc]!"
+    e "We should inspect the gate."
+    e "Stay close to me."
+    h "Hold on, let me check the map."
+    h "The road splits ahead."
+    h "We take the north path."
+    h "Watch your step."
+    h "Almost there."
+    d "Remember your training."
+    d "Keep your guard up."
+    d "Strike with precision."
+    "Guard Captain" "Stop right there!"
+    "Guard Captain" "State your business at the gate."
+    "Guard Captain" "Move along, citizen."
+    "Guard" "Generic guard should still be skipped."
+    return
+""",
+        encoding="utf-8",
+    )
+    (game_dir / "02_vars.rpy").write_text(
+        """
+default mc = "Alex"
+default mentor_name = "Soren"
+""",
+        encoding="utf-8",
+    )
+
+    scanner = CharacterScanner()
+    candidates = scanner.build_candidates(Config(), [], project, force_rescan=True)
+    by_name = {c.name: c for c in candidates}
+
+    # 1. default mc = "Alex" + define -1 a = Character("[mc]") -> Alex，带 [mc] 别名与保留词
+    assert "Alex" in by_name
+    assert "[mc]" in by_name["Alex"].aliases
+    assert "[mc]" in by_name["Alex"].match_keywords
+    assert by_name["Alex"].line_count == 3
+
+    # 2. 关键字参数 Character(name="Elena")
+    assert "Elena" in by_name
+    assert by_name["Elena"].line_count == 3
+
+    # 3. DynamicCharacter("mentor_name") -> Soren
+    assert "Soren" in by_name
+    assert "[mentor_name]" in by_name["Soren"].aliases
+
+    # 4. 无默认值但有台词的 Character("[hero]") -> 保留为低置信度候选并收集台词样本
+    assert "[hero]" in by_name
+    assert by_name["[hero]"].low_confidence is True
+    assert by_name["[hero]"].line_count == 5
+    assert any("map" in line for line in by_name["[hero]"].sample_lines)
+
+    # 5. 直接字面量说话人 "Guard Captain" "Stop right there!"
+    assert "Guard Captain" in by_name
+    assert by_name["Guard Captain"].line_count == 3
+    # 通用标签 "Guard" 仍被过滤
+    assert "Guard" not in by_name
+
+
+def test_scanner_force_rescan_bypasses_cache(tmp_path, monkeypatch):
+    project = tmp_path / "cache_test"
+    game_dir = project / "game"
+    game_dir.mkdir(parents=True)
+    script = game_dir / "script.rpy"
+    script.write_text(
+        'define a = Character("Aria")\nlabel start:\n    a "One"\n    a "Two"\n    a "Three"\n',
+        encoding="utf-8",
+    )
+
+    scanner = CharacterScanner()
+    first = scanner.scan_project(project)
+    assert "Aria" in first.names
+
+    read_calls = 0
+    orig_read = Path.read_text
+
+    def counted_read(self, *args, **kwargs):
+        nonlocal read_calls
+        if self.suffix == ".rpy":
+            read_calls += 1
+        return orig_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted_read)
+    scanner.scan_project(project, force_rescan=False)
+    assert read_calls == 0
+
+    scanner.scan_project(project, force_rescan=True)
+    assert read_calls == 1
+
+
+def test_extract_characters_from_worldbook_dedupes_and_records_trace(tmp_path, monkeypatch):
+    project = tmp_path / "wb_test"
+    game_dir = project / "game"
+    game_dir.mkdir(parents=True)
+    (game_dir / "story.rpy").write_text(
+        'label start:\n    "Kael" "The tower is falling!"\n    "Mira" "Hold the barrier!"\n',
+        encoding="utf-8",
+    )
+
+    config = Config()
+    config.renpy_project_path = str(project)
+    config.renpy_game_folder = str(game_dir)
+
+    fake_response = (
+        '{"characters": ['
+        '{"name": "Kael", "name_translation": "凯尔", "aliases": ["Commander"], "identity": "骑士团长", "personality": "冷静", "faction": "王城"},'
+        '{"name": "Mira", "name_translation": "米拉", "aliases": [], "identity": "宫廷法师", "personality": "果断", "summary": "擅长结界术"},'
+        '{"name": "Lyra", "name_translation": "莱拉", "aliases": ["影刃"], "identity": "刺客", "personality": "寡言"}'
+        "]}"
+    )
+
+    def fake_request(self, messages, *, response_shape="none"):
+        return False, "思考：世界观提到 Kael、Mira、Lyra 三位主要人物。", fake_response, 120, 80
+
+    monkeypatch.setattr(TaskRequester, "request", fake_request)
+
+    service = WorkbenchAnalysisService()
+    platform = {"api_format": "OpenAI", "api_url": "http://localhost", "model": "test-model", "api_key": "k"}
+    worldbook = {
+        "setting_summary": "王城骑士团长 Kael、宫廷法师 Mira 与刺客 Lyra 共同守护高塔。",
+    }
+
+    res_all = service.extract_characters_from_worldbook(config, platform, worldbook, [])
+    assert len(res_all["drafts"]) == 3
+    assert {c["name"] for c in res_all["drafts"]} == {"Kael", "Mira", "Lyra"}
+    assert res_all["trace_id"]
+    trace = get_llm_trace_store().get(res_all["trace_id"])
+    assert trace is not None and trace.caller == "workbench_character"
+    assert "Kael" in trace.think
+
+    existing = [create_default_character_card("Kael")]
+    res_dedup = service.extract_characters_from_worldbook(config, platform, worldbook, existing)
+    assert {c["name"] for c in res_dedup["drafts"]} == {"Mira", "Lyra"}
+    assert "Kael" in res_dedup["skipped_existing"]
+
+
+def test_tabular_xlsx_import_and_conflict_strategies():
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["角色名", "中文名", "别名", "身份", "阵营", "年龄"])
+    ws.append(["Alice", "爱丽丝", "小爱, Ali", "主角", "学院", "18"])
+    ws.append(["Bob", "鲍勃", "老鲍", "铁匠", "工坊", "35"])
+    ws.append(["Carol", "卡萝尔", "", "导师", "学院", "29"])
+    ws.append(["Dave", "戴夫", "", "商贩", "集市", "40"])
+    ws.append(["Eve", "伊芙", "夜莺", "侦探", "警局", "24"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    raw_xlsx = buf.getvalue()
+
+    preview = preview_tabular_import("chars.xlsx", raw_xlsx)
+    assert preview["total_rows"] == 5
+    assert preview["suggested_mapping"]["角色名"] == "name"
+    assert preview["suggested_mapping"]["中文名"] == "name_translation"
+    assert len(preview["cards_preview"]) == 5
+    assert "年龄: 18" in preview["cards_preview"][0]["prompt_notes"]
+
+    headers, rows = parse_tabular_file("chars.xlsx", raw_xlsx)
+    incoming = build_cards_from_tabular(headers, rows)
+    assert len(incoming) == 5
+
+    base_alice = create_default_character_card("Alice")
+    base_alice["identity"] = "已有身份"
+    base_alice["name_translation"] = ""
+
+    merged, m_stats = apply_character_import([base_alice], incoming, strategy="merge")
+    assert len(merged) == 5
+    assert m_stats == {"added": 4, "updated": 1, "skipped": 0}
+    alice_m = next(c for c in merged if c["name"] == "Alice")
+    assert alice_m["identity"] == "已有身份"
+    assert alice_m["name_translation"] == "爱丽丝"
+
+    skipped, s_stats = apply_character_import([base_alice], incoming, strategy="skip")
+    assert len(skipped) == 5
+    assert s_stats == {"added": 4, "updated": 0, "skipped": 1}
+    alice_s = next(c for c in skipped if c["name"] == "Alice")
+    assert alice_s["name_translation"] == ""
+
+    overwritten, o_stats = apply_character_import([base_alice], incoming, strategy="overwrite")
+    assert len(overwritten) == 5
+    assert o_stats == {"added": 4, "updated": 1, "skipped": 0}
+    alice_o = next(c for c in overwritten if c["name"] == "Alice")
+    assert alice_o["identity"] == "主角"
+    assert alice_o["name_translation"] == "爱丽丝"
+
+
+def test_build_cards_from_glossary_filters_and_backfills():
+    entries = [
+        {"src": "Eileen", "dst": "艾琳", "type": "角色", "info": "图书管理员"},
+        {"src": "Mana", "dst": "魔力", "type": "术语", "info": "设定词"},
+        {"src": "Soren", "dst": "索伦", "type": "角色", "comment": "老骑士"},
+    ]
+    res = build_cards_from_glossary(entries)
+    assert res["total"] == 2
+    assert {c["name"] for c in res["drafts"]} == {"Eileen", "Soren"}
+    eileen = next(c for c in res["drafts"] if c["name"] == "Eileen")
+    assert eileen["name_translation"] == "艾琳"
+    assert "图书管理员" in eileen["prompt_notes"]
+
+    res_sel = build_cards_from_glossary(entries, selected_srcs=["Mana"])
+    assert [c["name"] for c in res_sel["drafts"]] == ["Mana"]

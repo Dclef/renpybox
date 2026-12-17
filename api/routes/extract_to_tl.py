@@ -17,6 +17,11 @@ from module.Cache.CacheManager import CacheManager
 from module.Engine.Engine import Engine
 from module.Extract.RpyExtractionSettings import selection_for_path
 from module.Extract.UnifiedExtractor import UnifiedExtractor
+from module.OneKey.flow import (
+    incremental_in_place_enabled,
+    remove_incremental_work_dirs,
+    snapshot_tl_before_write,
+)
 from module.Project.ProjectStore import ProjectStore
 from module.Renpy.ProjectPaths import RenpyProjectPaths
 
@@ -69,6 +74,12 @@ class OpenPathBody(BaseModel):
     project_key: str = ""
     game_dir: str = ""
     path: str = Field(min_length=1)
+
+
+class SnapshotRestoreBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    snapshot_id: str = Field(min_length=1, max_length=180)
+    language: str = ""
 
 
 def current_paths(config: Any) -> RenpyProjectPaths | None:
@@ -708,19 +719,23 @@ def _run_extract(
     extractor.set_progress_callback(lambda message, percent: progress(str(message), int(percent)))
     extractor.set_cancel_callback(lambda: _cancel_flag(check_cancel))
 
+    in_place = bool(incremental and incremental_in_place_enabled(config_snapshot))
     try:
         if incremental:
             progress("增量抽取（保留已有译文）", 5)
+            if in_place:
+                snapshot_tl_before_write(project_root, language, "incremental_extract")
             result = extractor.extract_incremental(
                 project_root,
                 language,
                 exe_path=exe_path,
                 use_official=use_official,
-                output_to_separate_folder=True,
+                output_to_separate_folder=not in_place,
                 config_snapshot=config_snapshot,
             )
         else:
             progress("常规抽取", 5)
+            snapshot_tl_before_write(project_root, language, "full_extract")
             result = extractor.extract_regular(
                 project_root,
                 language,
@@ -757,9 +772,11 @@ def _run_extract(
 
     extract_message = getattr(result, "message", None) or "抽取完成"
     merge_payload = None
+    merge_snapshot = None
     if incremental and auto_merge_cleanup and getattr(result, "incremental_dir", None):
         if not _cancel_flag(check_cancel):
             progress("自动合并增量目录", 90)
+            merge_snapshot = snapshot_tl_before_write(project_root, language, "incremental_merge")
             merge_result = extractor.merge_incremental_folder(
                 project_root,
                 language,
@@ -768,12 +785,27 @@ def _run_extract(
                 config_snapshot=config_snapshot,
             )
             merge_payload = _result_payload(merge_result)
+            if merge_payload.get("success") and in_place:
+                remove_incremental_work_dirs(project_root, language, only_if_empty=False)
             if not merge_payload.get("success"):
-                # 合并失败保留抽取成功信息
+                # 合并失败保留抽取成功信息，也不删除尚未合并的 _new。
                 note = merge_payload.get("message") or "合并失败"
                 extract_message = f"{extract_message}；{note}"
+            elif merge_snapshot is not None:
+                merge_payload["snapshot"] = merge_snapshot
         else:
             extract_message = f"{extract_message}；合并已跳过（任务取消）"
+
+    merged_ok = bool(merge_payload and merge_payload.get("success"))
+    if (
+        incremental
+        and in_place
+        and getattr(result, "success", False)
+        and not merged_ok
+        and not _cancel_flag(check_cancel)
+    ):
+        # 抽取器已原地写回 tl/<lang> 时，只清掉空的残留 _new。
+        remove_incremental_work_dirs(project_root, language, only_if_empty=True)
 
     # 成功后刷新绑定目录（配置身份未切换时）
     with CacheManager.LOCK:
@@ -811,6 +843,8 @@ def _run_merge(
     progress: Callable[[str, int], None],
 ) -> dict:
     check_cancel()
+    in_place = incremental_in_place_enabled(config_snapshot)
+    snapshot = snapshot_tl_before_write(project_root, language, "incremental_merge")
     extractor = UnifiedExtractor()
     extractor.set_progress_callback(lambda message, percent: progress(str(message), int(percent)))
     extractor.set_cancel_callback(lambda: _cancel_flag(check_cancel))
@@ -836,7 +870,9 @@ def _run_merge(
         raise asyncio.CancelledError()
     if not getattr(result, "success", False):
         raise RuntimeError(getattr(result, "message", None) or "合并失败")
-    return {**payload, "written": True}
+    if in_place:
+        remove_incremental_work_dirs(project_root, language, only_if_empty=False)
+    return {**payload, "written": True, "snapshot": snapshot}
 
 
 def _run_restore(
@@ -848,6 +884,7 @@ def _run_restore(
     progress: Callable[[str, int], None],
 ) -> dict:
     check_cancel()
+    snapshot_tl_before_write(project_root, language, "restore_suspicious")
     extractor = UnifiedExtractor()
     extractor.set_progress_callback(lambda message, percent: progress(str(message), int(percent)))
     extractor.set_cancel_callback(lambda: _cancel_flag(check_cancel))
@@ -1040,3 +1077,42 @@ async def _start_job(
         engine.release_status(Engine.Status.TESTING)
         raise
     return {"job": job.snapshot()}
+
+
+snapshot_router = APIRouter(prefix="/api/extract", tags=["tl-snapshots"])
+
+
+@snapshot_router.get("/snapshots")
+def list_tl_snapshots(
+    request: Request,
+    language: str = Query(default=""),
+) -> dict:
+    """当前项目的 tl 快照，按创建时间倒序。"""
+    paths = _bound_paths(request.app.state.config)
+    selected = str(language or "").strip()
+    lang = _safe_language(selected) if selected else None
+    from module.Tool.TlBackupService import list_snapshots
+
+    return {
+        "project_root": str(paths.project_root),
+        "language": lang or "",
+        "snapshots": list_snapshots(paths.project_root, lang),
+    }
+
+
+@snapshot_router.post("/snapshots/restore")
+def restore_tl_snapshot(request: Request, body: SnapshotRestoreBody) -> dict:
+    """回档指定快照。回档前会自动再打一份 pre_restore。"""
+    paths = _bound_paths(request.app.state.config)
+    selected = str(body.language or "").strip()
+    language = _safe_language(selected) if selected else ""
+    from module.Tool.TlBackupService import TlBackupError, restore_snapshot
+
+    engine = _acquire_engine()
+    try:
+        try:
+            return restore_snapshot(paths.project_root, language, body.snapshot_id)
+        except TlBackupError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        engine.release_status(Engine.Status.TESTING)

@@ -21,6 +21,7 @@ from module.Engine.Translator.ProjectAssetsRepository import ProjectAssetsReposi
 from module.Localizer.Localizer import Localizer
 from module.Agent.AgentService import AgentService
 from module.Extract.GlossaryCandidateService import (
+    GlossaryCandidateService,
     extract_character_candidates,
     extract_glossary_candidates,
 )
@@ -70,6 +71,13 @@ class ProjectKeyBody(BaseModel):
 
 
 class ExtractionBody(ProjectKeyBody):
+    resume: bool = True
+    force: bool = False
+
+
+class GlossaryEstimateBody(ProjectKeyBody):
+    """提取前预估。confirm 不是必填：这一步只读，不改词库。"""
+    character_only: bool = False
     resume: bool = True
     force: bool = False
 
@@ -532,6 +540,29 @@ async def start_statistics(request: Request, body: StatisticsBody) -> dict:
     return await _run_lexicon_job(request, kind="lexicon_statistics", project_key=key, message="准备统计", compute=compute, config_snapshot=config)
 
 
+@router.post("/glossary/estimate-candidates")
+def estimate_glossary_candidates(request: Request, body: GlossaryEstimateBody) -> dict:
+    """同步预估分块与请求量，不发起模型请求，供前端确认后再扫描。"""
+    config, _key = _snapshot(request, body.project_key, body.output_folder)
+    source, _tl_root = LexiconOps.resolve_renpy_scan_paths(config)
+    if source is None:
+        raise HTTPException(status_code=400, detail="无法解析游戏目录，请先设置项目路径")
+    platform, _agent_reason = _agent_platform(config)
+    service = GlossaryCandidateService(
+        config=config,
+        target_path=str(source),
+        platform=platform,
+        character_only=body.character_only,
+        resume=body.resume,
+        force=body.force,
+        checkpoint_enabled=True,
+    )
+    try:
+        return service.estimate()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/glossary/scan-candidates")
 async def scan_glossary_candidates(request: Request, body: ExtractionBody) -> dict:
     if not body.confirm:
@@ -755,7 +786,7 @@ async def translate_glossary(request: Request, body: TranslateBody) -> dict:
 @router.post("/preserve/rescan-variables")
 async def rescan_preserve_variables(request: Request, body: ProjectKeyBody) -> dict:
     if not body.confirm:
-        raise HTTPException(status_code=400, detail="重扫会覆盖禁翻表，需要 confirm=true")
+        raise HTTPException(status_code=400, detail="重扫会将扫描到的变量合并进禁翻表并保存，需要 confirm=true")
     config, key = _snapshot(request, body.project_key, body.output_folder)
     def compute(check_cancel, progress):
         check_cancel()

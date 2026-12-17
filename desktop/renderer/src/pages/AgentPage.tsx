@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Popover, Select } from 'antd';
 import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, Settings, Square } from 'lucide-react';
 import * as api from '../api';
@@ -22,6 +22,22 @@ const TOOL_NAMES: Record<string, TextKey> = {
   run_onekey_pipeline: 'agent_page_tool_run_onekey_pipeline', set_stage: 'agent_page_tool_set_stage',
   list_project_images: 'agent_page_tool_list_project_images', view_image: 'agent_page_tool_view_image',
   view_scene: 'agent_page_tool_view_scene',
+  list_character_cards: 'agent_page_tool_list_character_cards', get_character_card: 'agent_page_tool_get_character_card',
+  upsert_character_card: 'agent_page_tool_upsert_character_card', delete_character_card: 'agent_page_tool_delete_character_card',
+  extract_characters_from_worldbook: 'agent_page_tool_extract_characters_from_worldbook',
+  import_characters_from_glossary: 'agent_page_tool_import_characters_from_glossary',
+  get_worldbook: 'agent_page_tool_get_worldbook', update_worldbook: 'agent_page_tool_update_worldbook',
+  list_project_files: 'agent_page_tool_list_project_files', read_project_file: 'agent_page_tool_read_project_file',
+  grep_project_files: 'agent_page_tool_grep_project_files',
+  edit_tl_file: 'agent_page_tool_edit_tl_file', list_tl_snapshots: 'agent_page_tool_list_tl_snapshots',
+  restore_tl_snapshot: 'agent_page_tool_restore_tl_snapshot',
+  list_glossary: 'agent_page_tool_list_glossary', upsert_glossary_entries: 'agent_page_tool_upsert_glossary_entries',
+  delete_glossary_entries: 'agent_page_tool_delete_glossary_entries',
+  list_preserve: 'agent_page_tool_list_preserve', upsert_preserve_entries: 'agent_page_tool_upsert_preserve_entries',
+  delete_preserve_entries: 'agent_page_tool_delete_preserve_entries', scan_preserve_variables: 'agent_page_tool_scan_preserve_variables',
+  get_app_workspace_state: 'agent_page_tool_get_app_workspace_state', read_recent_logs: 'agent_page_tool_read_recent_logs',
+  list_llm_traces: 'agent_page_tool_list_llm_traces', get_llm_trace: 'agent_page_tool_get_llm_trace',
+  update_agent_plan: 'agent_page_tool_update_agent_plan',
 };
 const MAX_ATTACHMENTS = 4;
 const IMAGE_FILE_NAME = /\.(png|jpe?g|webp|bmp|gif)$/i;
@@ -180,6 +196,18 @@ function confirmationSummary(t: (key: TextKey) => string, confirmation: AgentCon
       title: t('agent_page_fallback_confirmation_title'),
       facts: [[t('agent_page_tl_dir'), text('tl_dir')]],
       note: t('agent_page_fallback_note'),
+    };
+  }
+  if (confirmation.name === 'restore_tl_snapshot') {
+    const facts: [string, string][] = [
+      [t('agent_page_snapshot_id'), textValue(args.snapshot_id)],
+      [t('agent_page_language'), textValue(args.language) || text('language')],
+    ];
+    if (text('tl_dir')) facts.push([t('agent_page_tl_dir'), text('tl_dir')]);
+    return {
+      title: t('agent_page_restore_snapshot_confirmation_title'),
+      facts,
+      note: t('agent_page_restore_snapshot_note'),
     };
   }
   if (confirmation.name === 'start_translation') {
@@ -769,11 +797,14 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                   return tools.map((tool, index) => {
                   const info = toolStatusInfo(tool);
                   return (
-                    // 失败时默认展开，让错误原因直接可见；其余状态折叠，点击查看参数和结果。
-                    <details className="agent-detail agent-tool" key={index} data-status={info.tone} open={info.tone === 'failed'}>
+                    <Fragment key={index}>
+                    {/* 模型调这批工具前说的话放在卡片上方，和工具按时间顺序排列。 */}
+                    {tool.note ? <AgentMessageBody text={tool.note} /> : null}
+                    {/* 失败时默认展开，让错误原因直接可见；其余状态折叠，点击查看参数和结果。 */}
+                    <details className="agent-detail agent-tool" data-status={info.tone} open={info.tone === 'failed'}>
                       <summary>
                         <span className="agent-tool-name" title={tool.name}>{TOOL_NAMES[tool.name] ? t(TOOL_NAMES[tool.name]) : tool.name}</span>
-                        <span className="agent-tool-status">{info.label}</span>
+                        <span className="agent-tool-status">{t(info.key)}</span>
                       </summary>
                       {tool.message ? <p className="agent-tool-message">{tool.message}</p> : null}
                       {tool.status === 'running' && tool.progress ? (
@@ -800,6 +831,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                       ) : null}
                       {index === imageHost ? <MessageImages images={message.tool_images} direct /> : null}
                     </details>
+                    </Fragment>
                   );
                 });
                 })()}

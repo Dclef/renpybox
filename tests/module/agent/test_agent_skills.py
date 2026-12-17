@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from module.Agent.AgentPromptBuilder import _render_skills_catalog
+from module.Agent.ToolDispatcher import ToolDispatcher
 from module.Agent.tools import skill_tools
+from module.Agent.types import ToolResult
 
 
 def test_skill_catalog_lists_bundled_skills() -> None:
@@ -35,6 +38,29 @@ def test_read_skill_returns_body_without_front_matter() -> None:
     assert content.startswith("# Ren'Py 汉化流水线")
     assert "name: renpy-pipeline" not in content
     assert result.data["truncated"] is False
+
+
+def test_bundled_skills_reach_model_untruncated() -> None:
+    # 模型看到的是 model_message，不是 data；renpy-pipeline 曾因默认 2000 上限丢掉结尾规则。
+    tool = ToolDispatcher().tools["read_skill"]
+    for meta in skill_tools._iter_skill_metas():
+        result = skill_tools.read_skill(name = meta.name)
+
+        message = result.model_message(tool.result_limit or ToolDispatcher.MAX_RESULT_CHARS)
+
+        assert not message.endswith("[truncated]"), meta.name
+        tail = json.dumps(result.data["content"][-20:], ensure_ascii = False)[1:-1]
+        assert tail in message, meta.name
+
+
+def test_read_skill_result_limit_fits_longest_allowed_body() -> None:
+    tool = ToolDispatcher().tools["read_skill"]
+    body = "\n".join(f"第 {index} 条规则：保留 \"[name]\"" for index in range(600))[: skill_tools.MAX_SKILL_CHARS]
+    result = ToolResult(True, "loaded", data = {"name": "big", "content": body, "truncated": False})
+
+    message = result.model_message(tool.result_limit or ToolDispatcher.MAX_RESULT_CHARS)
+
+    assert not message.endswith("[truncated]")
 
 
 def test_read_skill_rejects_unknown_skill() -> None:

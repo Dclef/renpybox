@@ -15,8 +15,21 @@ export function glossaryScanOutcome(
   partialFallback?: string,
 ): GlossaryScanOutcome;
 
+export interface RecentChunkView {
+  index: number;
+  traceId: string;
+  status: string;
+  sources: string[];
+  elapsedSeconds: number;
+  reasoningExcerpt: string;
+  outputCount: number;
+  warningReason: string;
+}
+
 export interface ExtractionProgressView {
   phase: string;
+  plannedTotal: number;
+  truncatedChunks: number;
   totalChunks: number;
   completedChunks: number;
   successfulChunks: number;
@@ -24,6 +37,7 @@ export interface ExtractionProgressView {
   pendingChunks: number;
   elapsedSeconds: number;
   activeChunks: Array<{ index: number; sources: string[]; elapsedSeconds: number; reasoning: string }>;
+  recentChunks: RecentChunkView[];
   candidateCount: number;
   candidates: Array<{ src: string; type: string; evidence: string; source: string; line: number }>;
   candidatesTruncated: boolean;

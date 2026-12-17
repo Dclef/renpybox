@@ -60,6 +60,32 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
         "list_project_images",
         "view_image",
         "view_scene",
+        "list_character_cards",
+        "get_character_card",
+        "upsert_character_card",
+        "delete_character_card",
+        "extract_characters_from_worldbook",
+        "import_characters_from_glossary",
+        "get_worldbook",
+        "update_worldbook",
+        "list_project_files",
+        "read_project_file",
+        "grep_project_files",
+        "edit_tl_file",
+        "list_tl_snapshots",
+        "restore_tl_snapshot",
+        "list_glossary",
+        "upsert_glossary_entries",
+        "delete_glossary_entries",
+        "list_preserve",
+        "upsert_preserve_entries",
+        "delete_preserve_entries",
+        "scan_preserve_variables",
+        "get_app_workspace_state",
+        "read_recent_logs",
+        "list_llm_traces",
+        "get_llm_trace",
+        "update_agent_plan",
     ]
     assert "path" in dispatcher.tools["set_project"].parameters_schema["properties"]
     for name in (
@@ -125,6 +151,12 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
     inspect = dispatcher.tools["inspect_translation_project"]
     assert inspect.requires_confirmation is False
     assert inspect.requires_idle_engine is False
+    edit_tl = dispatcher.tools["edit_tl_file"]
+    assert edit_tl.requires_confirmation is False
+    assert edit_tl.requires_idle_engine is True
+    restore_snap = dispatcher.tools["restore_tl_snapshot"]
+    assert restore_snap.requires_confirmation is True
+    assert restore_snap.requires_idle_engine is True
 
 
 def test_dispatcher_tool_descriptions_follow_localizer() -> None:

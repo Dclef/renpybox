@@ -46,6 +46,8 @@ export function glossaryScanOutcome(result, status, partialFallback = '') {
 }
 
 const MAX_ACTIVE_CHUNKS = 8;
+const MAX_RECENT_CHUNKS = 30;
+const MAX_REASONING_CHARS = 4000;
 const MAX_PREVIEW_CANDIDATES = 20;
 const MAX_SOURCES = 3;
 const WARNING_PREVIEW_LIMIT = 3;
@@ -106,7 +108,22 @@ export function normalizeExtractionProgress(raw) {
       index: safeNonNegInt(item.index) || i + 1,
       sources: sourcesRaw.slice(0, MAX_SOURCES).map((s) => safeText(s, 160)).filter(Boolean),
       elapsedSeconds: safeNonNegNumber(item.elapsed_seconds),
-      reasoning: safeText(item.reasoning, 600),
+      reasoning: safeText(item.reasoning, MAX_REASONING_CHARS),
+    };
+  });
+  const recentRaw = Array.isArray(raw.recent_chunks) ? raw.recent_chunks : [];
+  const recentChunks = recentRaw.slice(0, MAX_RECENT_CHUNKS).map((chunk, i) => {
+    const item = chunk && typeof chunk === 'object' ? chunk : {};
+    const sourcesRaw = Array.isArray(item.sources) ? item.sources : [];
+    return {
+      index: safeNonNegInt(item.index) || i + 1,
+      traceId: safeText(item.trace_id, 64),
+      status: safeText(item.status, 24) || 'ok',
+      sources: sourcesRaw.slice(0, MAX_SOURCES).map((s) => safeText(s, 160)).filter(Boolean),
+      elapsedSeconds: safeNonNegNumber(item.elapsed_seconds),
+      reasoningExcerpt: safeText(item.reasoning_excerpt ?? item.reasoning, 600),
+      outputCount: safeNonNegInt(item.output_count),
+      warningReason: safeText(item.warning_reason, 200),
     };
   });
   const candidatesRaw = Array.isArray(raw.candidates) ? raw.candidates : [];
@@ -122,6 +139,8 @@ export function normalizeExtractionProgress(raw) {
   }).filter((item) => item.src);
   return {
     phase: safeText(raw.phase, 40) || 'extracting',
+    plannedTotal: safeNonNegInt(raw.planned_total),
+    truncatedChunks: safeNonNegInt(raw.truncated_chunks),
     totalChunks: safeNonNegInt(raw.total_chunks),
     completedChunks: safeNonNegInt(raw.completed_chunks),
     successfulChunks: safeNonNegInt(raw.successful_chunks),
@@ -129,6 +148,7 @@ export function normalizeExtractionProgress(raw) {
     pendingChunks: safeNonNegInt(raw.pending_chunks),
     elapsedSeconds: safeNonNegNumber(raw.elapsed_seconds),
     activeChunks,
+    recentChunks,
     candidateCount: safeNonNegInt(raw.candidate_count),
     candidates,
     candidatesTruncated: candidatesRaw.length > MAX_PREVIEW_CANDIDATES || safeNonNegInt(raw.candidate_count) > candidates.length,

@@ -259,7 +259,14 @@ class AgentSession:
             elif event == "error":
                 message["error"] = str(payload.get("message", ""))
             elif event == "tool_start":
-                message["tools"].append({**payload, "status": "running"})
+                entry = {**payload, "status": "running"}
+                # 模型调工具前说的话挂到本轮第一张工具卡上，按时间顺序显示；
+                # 否则多轮旁白会首尾相连，结束时又被最终回复整段替换掉。
+                narration = message["content"].strip()
+                if narration:
+                    entry["note"] = narration
+                    message["content"] = ""
+                message["tools"].append(entry)
             elif event == "tool_done":
                 tool = next((
                     entry for entry in reversed(message["tools"])

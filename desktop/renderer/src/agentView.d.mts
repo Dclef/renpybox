@@ -1,6 +1,14 @@
 export type AgentToolTone = 'running' | 'done' | 'cancelled' | 'failed';
 
-export function toolStatusInfo(tool: { status?: string; code?: string } | null | undefined): { label: string; tone: AgentToolTone };
+export type AgentToolStatusKey =
+  | 'agent_page_tool_status_running'
+  | 'agent_page_tool_status_done'
+  | 'agent_page_tool_status_cancelled'
+  | 'agent_page_tool_status_timeout'
+  | 'agent_page_tool_status_stale'
+  | 'agent_page_tool_status_failed';
+
+export function toolStatusInfo(tool: { status?: string; code?: string } | null | undefined): { key: AgentToolStatusKey; tone: AgentToolTone };
 
 export function languageFromTlPath(path: string | null | undefined): string;
 

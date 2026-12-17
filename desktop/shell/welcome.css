@@ -7,6 +7,12 @@
   --muted: #666666;
   --hover: #eeeeee;
   --error: #b42318;
+  --warn: #9a5b00;
+  --warn-bg: rgba(214, 148, 0, 0.16);
+  --think: #2c5166;
+  --think-bg: rgba(126, 168, 198, 0.2);
+  --think-line: #6d9bb8;
+  --llm: #1f4e79;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -17,6 +23,12 @@
     --muted: #aaaaaa;
     --hover: #353535;
     --error: #ff9990;
+    --warn: #ffcc80;
+    --warn-bg: rgba(255, 176, 32, 0.16);
+    --think: #d7e6f0;
+    --think-bg: rgba(150, 186, 210, 0.16);
+    --think-line: #8eb4cc;
+    --llm: #9ec9ef;
   }
 }
 * { box-sizing: border-box; }
@@ -36,6 +48,25 @@ h1 { margin: 0; font-size: 18px; font-weight: 600; }
 .toolbar-actions { flex-wrap: wrap; }
 .auto-refresh { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; }
 .auto-refresh input { margin: 0; }
+.log-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.filter-check { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
+.filter-check input { margin: 0; }
+.log-entry { white-space: pre-wrap; }
+.log-warning, .log-error, .log-think, .log-llm {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  border-radius: 3px;
+}
+.log-warning { color: var(--warn); background: var(--warn-bg); }
+.log-error { color: var(--error); background: rgba(180, 35, 24, 0.1); }
+.log-debug { color: var(--muted); }
+.log-llm { color: var(--llm); }
+.log-think {
+  color: var(--think);
+  background: var(--think-bg);
+  box-shadow: inset 3px 0 0 var(--think-line);
+  padding: 1px 6px;
+}
 .log-output {
   flex: 1;
   min-height: 0;
@@ -69,11 +100,12 @@ button, select {
 button { flex-shrink: 0; cursor: pointer; }
 select { max-width: 100%; cursor: pointer; }
 button:hover:not(:disabled) { background: var(--hover); }
-button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+button:disabled, select:disabled, input:disabled { opacity: 0.5; cursor: default; }
 button:focus-visible, select:focus-visible, input:focus-visible, .log-output:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
 @media (max-width: 520px) {
   .log-window { padding: 10px; gap: 10px; }
   .toolbar { align-items: flex-start; }
   .toolbar-actions { width: 100%; gap: 8px; }
   .auto-refresh { margin-right: auto; }
+  .log-filters { width: 100%; }
 }

@@ -712,3 +712,46 @@ def test_both_real_api_paths_resume_full_cached_results_with_fake_requester(app_
     expected_writes = [['Name0', 'Name1', 'Name2']] if failure == 'persist' else [['Name0', 'Name2'], ['Name1']]
     assert [[entry['src'] for entry in batch] for batch in writes] == expected_writes
 
+
+def test_estimate_candidates_returns_plan_without_starting_a_job(app_context, monkeypatch):
+    client, config, _, _ = app_context
+
+    def forbid(**_kwargs):
+        raise AssertionError("estimate must not start an extraction")
+
+    monkeypatch.setattr(lexicon, "extract_glossary_candidates", forbid)
+    monkeypatch.setattr(lexicon, "extract_character_candidates", forbid)
+
+    response = client.post("/api/lexicon/glossary/estimate-candidates", json=request_body(config))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "job" not in body
+    assert body["files_count"] >= 1
+    assert body["items_count"] >= 1
+    assert body["planned_chunks"] >= 1
+    assert body["reused_chunks"] == 0
+    assert body["to_request_chunks"] == body["planned_chunks"]
+    assert body["truncated_chunks"] == 0
+    assert body["estimated_input_chars"] > 0
+    assert body["estimated_input_tokens"] == body["estimated_input_chars"] // 3
+    assert body["sample_files"]
+    assert isinstance(body["warnings"], list)
+
+    character = client.post(
+        "/api/lexicon/glossary/estimate-candidates",
+        json={**request_body(config), "character_only": True},
+    )
+    assert character.status_code == 200, character.text
+    assert character.json()["planned_chunks"] >= 1
+    assert character.json()["estimated_input_tokens"] == character.json()["estimated_input_chars"] // 3
+
+
+def test_estimate_candidates_rejects_a_mistyped_flag(app_context):
+    client, config, _, _ = app_context
+    response = client.post(
+        "/api/lexicon/glossary/estimate-candidates",
+        json={**request_body(config), "character_only": "yes"},
+    )
+    assert response.status_code == 422
+

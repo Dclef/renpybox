@@ -118,6 +118,7 @@ def create_app() -> FastAPI:
     app.include_router(font_tools.router)
     app.include_router(rpy_extraction.router)
     app.include_router(extract_to_tl.router)
+    app.include_router(extract_to_tl.snapshot_router)
     app.include_router(extract_json.router)
     app.include_router(hook_translate.router)
     app.include_router(error_repair.router)

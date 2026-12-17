@@ -7,6 +7,8 @@ export type AgentThinkingLevel = 'OFF' | 'LOW' | 'MEDIUM' | 'HIGH' | 'MAX';
 export interface AgentToolEntry {
   name: string;
   status: 'running' | 'done' | 'failed' | 'cancelled';
+  // 模型调用这批工具前说的话，显示在卡片上方。
+  note?: string;
   arguments?: Record<string, unknown>;
   message?: string;
   code?: string;

@@ -101,6 +101,9 @@ class AgentRequestResult:
     usage: dict[str, int] = field(default_factory=dict)
     error_code: str = ""
     error_message: str = ""
+    # Anthropic 开启思考时返回的 thinking / redacted_thinking 原始块（含签名）。
+    # 工具结果之后的下一次请求必须原样带回，否则会被 400 拒绝；不进界面。
+    thinking_blocks: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def failure(cls, code: str, message: str) -> "AgentRequestResult":

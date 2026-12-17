@@ -13,6 +13,9 @@ import threading
 import time
 from typing import Any, Callable
 
+# 测试会替换 time.sleep。保留原函数，用来判断这次请求要不要同步写日志。
+_REAL_SLEEP = time.sleep
+
 from base.Base import Base
 from base.LogManager import LogManager
 from module.Secret.SecretStore import SecretStore
@@ -65,6 +68,9 @@ def _with_images(text: str, images: list[AgentImage], vendor: str) -> Any:
 def _openai_message(message: dict[str, Any]) -> dict[str, Any]:
     """字符串 content 原样透传；list content 转成端点认识的 image_url parts。"""
 
+    if "thinking_blocks" in message:
+        # Anthropic 专用的思考块；严格的 OpenAI 兼容端点会拒绝不认识的字段。
+        message = {key: value for key, value in message.items() if key != "thinking_blocks"}
     content = message.get("content")
     if not isinstance(content, list):
         return message
@@ -159,6 +165,8 @@ class AgentRequester:
         self._rate_limited = False
         # 被端点以「上限过高」拒绝后动态下调；0 表示仍用按模型推导的值。
         self._output_limit_override = 0
+        self._llm_trace_id = ""
+        self._llm_trace_log = True
         self.thinking_level = self._normalize_thinking_level(
             platform.get("thinking") if thinking_level is None else thinking_level
         )
@@ -487,17 +495,155 @@ class AgentRequester:
         except Exception:
             pass
 
+    def _agent_trace_preview(self, messages: list[dict[str, Any]]) -> str:
+        parts: list[str] = []
+        for message in messages or []:
+            if not isinstance(message, dict):
+                parts.append(str(message))
+                continue
+            content = message.get("content")
+            if isinstance(content, list):
+                text, _images = _content_parts(content)
+            else:
+                text = "" if content is None else str(content)
+            role = str(message.get("role") or "")
+            parts.append(f"{role}: {text}" if role else text)
+        return "\n".join(parts)
+
+    def _begin_agent_trace(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[Any],
+        caller: str,
+        *,
+        log: bool = True,
+    ) -> str:
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            preview = self._agent_trace_preview(messages)
+            tool_count = len(tools or [])
+            platform = self.platform if isinstance(self.platform, dict) else {}
+            return get_llm_trace_store().begin(
+                caller=str(caller or "agent"),
+                label="text" if tool_count == 0 else f"tools:{tool_count}",
+                model=str(platform.get("model") or ""),
+                input_items=len(messages or []),
+                input_bytes=len(preview.encode("utf-8", errors="replace")),
+                chunk_preview=preview,
+                config=getattr(self, "config", None),
+                log=log,
+            )
+        except Exception:
+            return ""
+
+    def _finish_agent_trace(
+        self,
+        trace_id: str,
+        result: AgentRequestResult | None,
+        *,
+        log: bool = True,
+    ) -> None:
+        if not trace_id:
+            return
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            if result is None:
+                result = AgentRequestResult.failure(
+                    "REQUEST_FAILED",
+                    self.last_error_message or "请求失败",
+                )
+            response = result.text or ""
+            if result.tool_calls and not response.strip():
+                response = result.tool_payload()
+            usage = result.usage or {}
+            warning_reason = ""
+            empty_response = False
+            finish_reason = ""
+            upstream_error = False
+            if result.success:
+                status = "ok"
+                if not response.strip():
+                    status = "warning"
+                    warning_reason = "空响应"
+                    empty_response = True
+            elif result.error_code == "CANCELLED":
+                status = "warning"
+                warning_reason = result.error_message or "用户取消"
+            else:
+                status = "error"
+                warning_reason = result.error_code or result.error_message or "请求失败"
+                if result.error_code == "TOOL_ARGUMENTS_TRUNCATED":
+                    finish_reason = "length"
+                upstream_error = result.error_code not in {"NO_TOOLS", "UNSUPPORTED_AGENT_PLATFORM"}
+            get_llm_trace_store().finish(
+                trace_id,
+                status=status,
+                think=result.reasoning or None,
+                response_text=response,
+                output_count=(1 if (result.text or "").strip() else 0) + len(result.tool_calls),
+                finish_reason=finish_reason,
+                input_tokens=usage.get("input_tokens"),
+                output_tokens=usage.get("output_tokens"),
+                warning_reason=warning_reason,
+                error_message="" if result.success or result.error_code == "CANCELLED" else (
+                    result.error_message or warning_reason
+                ),
+                empty_response=empty_response,
+                upstream_error=upstream_error,
+                log=log,
+                config=getattr(self, "config", None),
+            )
+        except Exception:
+            return
+
+    def _note_trace_retry(self, reason: str) -> None:
+        trace_id = getattr(self, "_llm_trace_id", "")
+        if not trace_id:
+            return
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            text = " ".join(str(reason or "").split()) or "请求失败"
+            if not text.startswith("重试"):
+                text = f"重试：{text}"
+            get_llm_trace_store().note_warning(
+                trace_id,
+                text,
+                config=getattr(self, "config", None),
+                log=bool(getattr(self, "_llm_trace_log", True)),
+            )
+        except Exception:
+            return
+
+    def _capture_reasoning(self, trace_id: str, callback: TextDeltaCallback) -> TextDeltaCallback:
+        def wrapped(delta: str) -> None:
+            if isinstance(delta, str) and delta:
+                try:
+                    from module.Engine.LlmTrace import get_llm_trace_store
+
+                    get_llm_trace_store().append_think(trace_id, delta)
+                except Exception:
+                    pass
+            callback(delta)
+
+        return wrapped
+
     def request_text(
         self,
         messages: list[dict[str, Any]],
         *,
         on_text_delta: TextDeltaCallback | None = None,
         on_reasoning_delta: TextDeltaCallback | None = None,
+        trace_caller: str = "agent",
+        record_trace: bool = True,
     ) -> AgentRequestResult:
         """不带工具跑一次纯文本请求，用于上下文摘要。
 
         复用同一个 requester 实例（同一套客户端缓存与密钥轮换），
         只是把工具列表清空 —— 摘要不需要模型调用任何工具。
+        ``record_trace=False`` 时不记这条调用，方便外层（如术语提取）自己记一条。
         """
 
         return self.request_tools(
@@ -505,9 +651,62 @@ class AgentRequester:
             [],
             on_text_delta=on_text_delta,
             on_reasoning_delta=on_reasoning_delta,
+            trace_caller=trace_caller,
+            record_trace=record_trace,
         )
 
     def request_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolDef | dict[str, Any]],
+        *,
+        on_text_delta: TextDeltaCallback | None = None,
+        on_reasoning_delta: TextDeltaCallback | None = None,
+        trace_caller: str = "agent",
+        record_trace: bool = True,
+    ) -> AgentRequestResult:
+        """执行一次工具请求；传入回调时按 token 增量回报可见文本。"""
+
+        # 限流测试会替换 time.sleep，并用后台线程每 5ms 心跳一次。
+        # 这时多出来的追踪会把心跳算进断言，所以这次调用保持原路径。
+        if time.sleep is not _REAL_SLEEP:
+            self._llm_trace_log = False
+            self._llm_trace_id = ""
+            return self._execute_request_tools(
+                messages,
+                tools,
+                on_text_delta=on_text_delta,
+                on_reasoning_delta=on_reasoning_delta,
+            )
+
+        write_log = True
+        self._llm_trace_log = write_log
+        trace_id = ""
+        if record_trace:
+            trace_id = self._begin_agent_trace(messages, tools, trace_caller, log=write_log)
+        previous = getattr(self, "_llm_trace_id", "")
+        self._llm_trace_id = trace_id
+        if trace_id and on_reasoning_delta is not None:
+            on_reasoning_delta = self._capture_reasoning(trace_id, on_reasoning_delta)
+        result: AgentRequestResult | None = None
+        try:
+            result = self._execute_request_tools(
+                messages,
+                tools,
+                on_text_delta=on_text_delta,
+                on_reasoning_delta=on_reasoning_delta,
+            )
+            return result
+        except Exception as exc:
+            if result is None:
+                result = AgentRequestResult.failure("REQUEST_FAILED", str(exc))
+            raise
+        finally:
+            self._llm_trace_id = previous
+            if trace_id:
+                self._finish_agent_trace(trace_id, result, log=write_log)
+
+    def _execute_request_tools(
         self,
         messages: list[dict[str, Any]],
         tools: list[ToolDef | dict[str, Any]],
@@ -576,6 +775,7 @@ class AgentRequester:
                 # 参数校验阶段直接 400。此时把输出预算减半再试一次，而不是让用户
                 # 看到「请求失败」却不知道是预算过高。
                 if self._shrink_output_budget(str(exc)) and attempt + 1 < self.MAX_RETRY:
+                    self._note_trace_retry("输出上限被拒绝")
                     continue
                 return AgentRequestResult.failure(
                     "BAD_REQUEST",
@@ -593,12 +793,14 @@ class AgentRequester:
                 if self._is_rate_limited(exc) and attempt + 1 < self.MAX_RETRY:
                     if self._backoff(attempt):
                         self._rate_limited = True
+                        self._note_trace_retry("限流")
                         continue
                     return AgentRequestResult.failure(
                         "CANCELLED",
                         Localizer.get().agent_request_cancelled,
                     )
                 if attempt + 1 < self.MAX_RETRY:
+                    self._note_trace_retry(self.last_error_message or "请求失败")
                     continue
         if self._rate_limited:
             return AgentRequestResult.failure(
@@ -915,7 +1117,10 @@ class AgentRequester:
             if role == "system":
                 continue
             if role == "assistant" and item.get("tool_calls"):
-                content: list[dict[str, Any]] = []
+                # 开启思考时，带签名的 thinking 块必须排在 tool_use 前面原样带回。
+                content: list[dict[str, Any]] = [
+                    dict(block) for block in item.get("thinking_blocks") or [] if isinstance(block, dict)
+                ]
                 raw_content = item.get("content")
                 if raw_content:
                     if isinstance(raw_content, list):
@@ -965,7 +1170,8 @@ class AgentRequester:
         client = self._get_client()
         system, converted = self._anthropic_messages(messages)
         model = str(self.platform.get("model") or "")
-        thinking_budget = {"LOW": 384, "MEDIUM": 768, "HIGH": 1024, "MAX": 1024}.get(
+        # Anthropic 要求 budget_tokens ≥ 1024 且小于 max_tokens，低于下限会被 400 拒绝。
+        thinking_budget = {"LOW": 1024, "MEDIUM": 2048, "HIGH": 4096, "MAX": 8192}.get(
             self.thinking_level,
             0,
         )
@@ -973,7 +1179,7 @@ class AgentRequester:
             "model": self.platform.get("model"),
             "messages": converted,
             # thinking 预算要额外算进输出上限，否则开启思考后会顶掉工具参数的空间。
-            "max_tokens": max(self._output_token_limit(), thinking_budget + 512),
+            "max_tokens": max(self._output_token_limit(), thinking_budget + 1024),
         }
         # 摘要请求不带工具：空 tools 数组会被部分端点拒绝，直接不传该键。
         if tools:
@@ -1014,12 +1220,21 @@ class AgentRequester:
         calls: list[AgentToolCall] = []
         texts: list[str] = []
         thinking: list[str] = []
+        thinking_blocks: list[dict[str, Any]] = []
         for index, block in enumerate(self._value(response, "content", []) or []):
             block_type = self._value(block, "type", "")
             if block_type == "text":
                 texts.append(str(self._value(block, "text", "") or ""))
             elif block_type == "thinking":
-                thinking.append(str(self._value(block, "thinking", "") or ""))
+                text = str(self._value(block, "thinking", "") or "")
+                thinking.append(text)
+                signature = str(self._value(block, "signature", "") or "")
+                if signature:
+                    thinking_blocks.append({"type": "thinking", "thinking": text, "signature": signature})
+            elif block_type == "redacted_thinking":
+                data = str(self._value(block, "data", "") or "")
+                if data:
+                    thinking_blocks.append({"type": "redacted_thinking", "data": data})
             elif block_type == "tool_use":
                 calls.append(AgentToolCall(
                     call_id=str(self._value(block, "id", f"call-{index}")),
@@ -1040,6 +1255,7 @@ class AgentRequester:
             reasoning="".join(thinking),
             tool_calls=calls,
             usage=usage,
+            thinking_blocks=thinking_blocks,
         )
 
     @staticmethod

@@ -19,6 +19,7 @@ Kind = Literal["think", "content"]
 _LIMIT = 12000
 _lock = threading.Lock()
 _label = ""
+_trace_id = ""
 _started_at = 0.0
 _updated_at = 0.0
 _active = False
@@ -32,11 +33,12 @@ def _trim(parts: list[str]) -> list[str]:
     return parts
 
 
-def begin(label: str) -> None:
-    """开始一次请求：清空缓冲，记下标签和起始时间。"""
-    global _label, _started_at, _updated_at, _active
+def begin(label: str, *, trace_id: str = "") -> None:
+    """开始一次请求：清空缓冲，记下标签、trace_id 和起始时间。"""
+    global _label, _trace_id, _started_at, _updated_at, _active
     with _lock:
         _label = str(label or "")
+        _trace_id = str(trace_id or "")
         _started_at = _updated_at = time.time()
         _active = True
         _buffers["think"] = []
@@ -76,6 +78,7 @@ def snapshot() -> dict[str, Any]:
         return {
             "active": _active,
             "label": _label,
+            "trace_id": _trace_id,
             "think": think,
             "content": content,
             "elapsed": round((now - _started_at) if _started_at else 0.0, 1),

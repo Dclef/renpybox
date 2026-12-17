@@ -1,0 +1,551 @@
+"""LlmTrace 环形存储、分级日志、落盘和只读路由。"""
+
+from __future__ import annotations
+
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from base.Base import Base
+from base.LogManager import LogManager
+from module.Agent.AgentRequester import AgentRequester
+from module.Config import Config
+from module.Engine.LlmTrace import (
+    CHUNK_PREVIEW_BYTES,
+    RESPONSE_BYTES,
+    THINK_BYTES,
+    LlmTraceStore,
+    get_llm_trace_store,
+)
+from module.Engine.TaskRequester import TaskRequester
+
+
+class _CaptureLog:
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, str]] = []
+
+    def _add(self, level: str, msg: str, *_args: object, **_kwargs: object) -> None:
+        self.lines.append((level, str(msg)))
+
+    def info(self, msg: str, *args: object, **kwargs: object) -> None:
+        self._add("INFO", msg, *args, **kwargs)
+
+    def warning(self, msg: str, *args: object, **kwargs: object) -> None:
+        self._add("WARNING", msg, *args, **kwargs)
+
+    def debug(self, msg: str, *args: object, **kwargs: object) -> None:
+        self._add("DEBUG", msg, *args, **kwargs)
+
+    def error(self, msg: str, *args: object, **kwargs: object) -> None:
+        self._add("ERROR", msg, *args, **kwargs)
+
+    def print(self, msg: str, *args: object, **kwargs: object) -> None:
+        self._add("INFO", msg, *args, **kwargs)
+
+    def is_expert_mode(self) -> bool:
+        return False
+
+    def of(self, level: str) -> list[str]:
+        return [msg for kind, msg in self.lines if kind == level]
+
+
+@pytest.fixture(autouse=True)
+def llm_logs(monkeypatch: pytest.MonkeyPatch) -> _CaptureLog:
+    logger = _CaptureLog()
+    monkeypatch.setattr(LogManager, "get", lambda: logger)
+    return logger
+
+
+def test_ring_evicts_oldest_and_lists_newest_first() -> None:
+    store = LlmTraceStore(capacity=2)
+    first = store.begin(caller="translate", label="a")
+    second = store.begin(caller="translate", label="b")
+    third = store.begin(caller="glossary", label="c", sources=["a.py", "b.py", "c.py", "d.py"])
+
+    assert store.get(first) is None
+    assert store.get(second) is not None
+    assert [item.trace_id for item in store.list_recent()] == [third, second]
+    assert store.get(third).sources == ["a.py", "b.py", "c.py"]
+    assert store.list_recent(caller="glossary")[0].trace_id == third
+    assert store.list_recent(caller="missing") == []
+
+    store.clear()
+    assert store.get(third) is None
+    assert len(store) == 0
+
+
+def test_default_capacity_keeps_two_hundred() -> None:
+    store = LlmTraceStore()
+    ids = [store.begin(caller="agent", label=str(index)) for index in range(201)]
+    assert len(store) == 200
+    assert store.get(ids[0]) is None
+    assert store.get(ids[1]) is not None
+
+
+def test_append_think_is_thread_safe_and_capped() -> None:
+    store = LlmTraceStore(capacity=4)
+    trace_id = store.begin(caller="agent")
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            for _ in range(50):
+                store.append_think(trace_id, "ab")
+        except BaseException as exc:  # noqa: BLE001 - 线程里的失败要带回主线程
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    stored = store.get(trace_id)
+    assert stored is not None
+    assert stored.think == "ab" * 400
+    assert len(stored.think.encode("utf-8")) <= THINK_BYTES
+
+    store.append_think(trace_id, "c" * (THINK_BYTES + 100))
+    capped = store.get(trace_id)
+    assert capped is not None
+    assert len(capped.think.encode("utf-8")) <= THINK_BYTES
+    store.append_think("missing", "x")
+    assert store.finish("missing") is None
+
+
+def test_begin_finish_cycle_is_thread_safe() -> None:
+    store = LlmTraceStore(capacity=32)
+    errors: list[BaseException] = []
+
+    def worker(name: int) -> None:
+        try:
+            for index in range(20):
+                trace_id = store.begin(caller="agent", label=f"{name}-{index}", chunk_preview="ping")
+                store.append_think(trace_id, "think")
+                store.finish(trace_id, status="ok", response_text="ok", think="think", output_count=1)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(name,)) for name in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    recent = store.list_recent(limit=100)
+    assert 0 < len(store) <= 32
+    assert len(recent) == len(store)
+    assert all(item.status == "ok" and item.think == "think" for item in recent)
+
+
+def test_success_logs_request_response_think_and_payload(llm_logs: _CaptureLog) -> None:
+    store = LlmTraceStore()
+    trace_id = store.begin(
+        caller="glossary",
+        label="块1/2",
+        model="demo",
+        input_items=2,
+        input_bytes=10,
+        sources=["a.py:1", "b.py", "c.py", "d.py"],
+        chunk_preview="发给模型的片段",
+    )
+    done = store.finish(
+        trace_id,
+        status="ok",
+        think="先想清楚",
+        response_text="术语",
+        output_count=1,
+        finish_reason="stop",
+        input_tokens=3,
+        output_tokens=4,
+        elapsed_s=1.25,
+    )
+
+    assert done is not None
+    assert done.status == "ok"
+    info = "\n".join(llm_logs.of("INFO"))
+    assert f"[LLM][REQ] id={trace_id} caller=glossary label=块1/2 model=demo items=2 bytes=10 sources=a.py:1,b.py,c.py" in info
+    assert "d.py" not in info.split("[LLM][REQ]", 1)[1].split("\n", 1)[0]
+    assert f"[LLM][RES] id={trace_id} status=ok elapsed=1.250s tokens=3/4 think=4字 out=1 finish=stop" in info
+    assert f"[LLM][THINK] id={trace_id} label=块1/2 先想清楚" in info
+    assert any(msg.startswith(f"[LLM][PAYLOAD] id={trace_id} ") and "发给模型的片段" in msg for msg in llm_logs.of("DEBUG"))
+    assert llm_logs.of("WARNING") == []
+    summary = done.to_summary()
+    assert summary["has_think"] is True
+    assert "chunk_preview" not in summary
+    assert done.to_detail()["chunk_preview"] == "发给模型的片段"
+
+
+def test_think_log_truncates_and_zero_means_full(llm_logs: _CaptureLog) -> None:
+    store = LlmTraceStore()
+    long_think = "测" * 2001
+    trace_id = store.begin(caller="agent", label="长思考")
+    store.finish(trace_id, status="ok", think=long_think, response_text="ok")
+    logged = next(msg for msg in llm_logs.of("INFO") if "[LLM][THINK]" in msg)
+    assert ("测" * 2000) in logged
+    assert ("测" * 2001) not in logged
+    assert "...(共 2001 字，完整见 trace 详情)" in logged
+    assert store.get(trace_id).think == long_think
+
+    llm_logs.lines.clear()
+    full = "测" * 2500
+    trace_id = store.begin(caller="agent")
+    store.finish(
+        trace_id,
+        status="ok",
+        think=full,
+        response_text="ok",
+        config=SimpleNamespace(llm_trace_log_think_chars=0, llm_trace_save_full=False),
+    )
+    logged = next(msg for msg in llm_logs.of("INFO") if "[LLM][THINK]" in msg)
+    assert full in logged
+    assert "完整见 trace 详情" not in logged
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "reason"),
+    (
+        ({"status": "warning", "warning_reason": "解析失败"}, "解析失败"),
+        ({"status": "error", "error_message": "上游超时"}, "上游超时"),
+        ({"status": "ok", "finish_reason": "length"}, "finish_reason=length"),
+        ({"status": "ok", "empty_response": True}, "空响应"),
+        ({"status": "ok", "response_text": "[]"}, "空结果"),
+        ({"status": "ok", "parse_failed": True}, "解析失败"),
+        ({"status": "ok", "candidates_rejected": True}, "候选被拒"),
+        ({"status": "ok", "retry": True}, "重试"),
+        ({"status": "ok", "upstream_error": True}, "上游错误"),
+    ),
+)
+def test_warning_conditions_log_response_head_and_think_tail(
+    llm_logs: _CaptureLog,
+    kwargs: dict,
+    reason: str,
+) -> None:
+    options = dict(kwargs)
+    response = options.pop("response_text", "R" + ("x" * 400))
+    think = ("y" * 400) + "THINKTAIL"
+    store = LlmTraceStore()
+    trace_id = store.begin(caller="glossary", chunk_preview="chunk")
+    done = store.finish(trace_id, think=think, response_text=response, **options)
+
+    assert done is not None
+    assert done.status in {"warning", "error"}
+    warn = next(msg for msg in llm_logs.of("WARNING") if msg.startswith("[LLM][WARN]"))
+    assert f"id={trace_id}" in warn
+    assert "reason=" in warn and reason in warn
+    assert "返回: " in warn
+    assert response[:300] in warn
+    assert "思考末尾: " in warn
+    assert think[-300:] in warn
+    if len(response) > 300:
+        assert response not in warn
+    if len(think) > 300:
+        assert think not in warn
+
+
+def test_memory_caps_and_save_full_json(monkeypatch: pytest.MonkeyPatch, tmp_path, llm_logs: _CaptureLog) -> None:
+    monkeypatch.setattr(
+        "module.Engine.LlmTrace.get_app_paths",
+        lambda: SimpleNamespace(log_path=tmp_path),
+    )
+    config = SimpleNamespace(llm_trace_save_full=True, llm_trace_log_think_chars=20)
+    chunk = "片" * 30 + "b" * (20 * 1024)
+    think = "思" + "a" * (40 * 1024)
+    response = "返" + "c" * (20 * 1024)
+    store = LlmTraceStore()
+    trace_id = store.begin(caller="workbench_worldbook", chunk_preview=chunk, config=config)
+    store.finish(
+        trace_id,
+        status="ok",
+        think=think,
+        response_text=response,
+        config=config,
+    )
+
+    stored = store.get(trace_id)
+    assert stored is not None
+    assert len(stored.chunk_preview.encode("utf-8")) <= CHUNK_PREVIEW_BYTES
+    assert len(stored.think.encode("utf-8")) <= THINK_BYTES
+    assert len(stored.response_text.encode("utf-8")) <= RESPONSE_BYTES
+
+    files = list(tmp_path.joinpath("llm").rglob("*.json"))
+    assert len(files) == 1
+    assert files[0].name == f"{trace_id}.json"
+    raw = files[0].read_text(encoding="utf-8")
+    assert "片" in raw
+    payload = json.loads(raw)
+    assert payload["chunk_preview"] == chunk
+    assert payload["think"] == think
+    assert payload["response_text"] == response
+    assert payload["caller"] == "workbench_worldbook"
+    assert any("...(共 " in msg and "完整见 trace 详情" in msg for msg in llm_logs.of("INFO"))
+
+
+def test_save_full_off_does_not_touch_disk(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def explode():
+        raise AssertionError("save_full 关闭时不应读日志目录")
+
+    monkeypatch.setattr("module.Engine.LlmTrace.get_app_paths", explode)
+    store = LlmTraceStore()
+    trace_id = store.begin(caller="agent", chunk_preview="hi")
+    store.finish(
+        trace_id,
+        response_text="yo",
+        think="t",
+        config=SimpleNamespace(llm_trace_save_full=False),
+    )
+    assert not (tmp_path / "llm").exists()
+
+
+def test_save_full_disk_error_does_not_raise(monkeypatch: pytest.MonkeyPatch, tmp_path, llm_logs: _CaptureLog) -> None:
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(
+        "module.Engine.LlmTrace.get_app_paths",
+        lambda: SimpleNamespace(log_path=blocked),
+    )
+    store = LlmTraceStore()
+    config = SimpleNamespace(llm_trace_save_full=True, llm_trace_log_think_chars=100)
+    trace_id = store.begin(caller="agent", chunk_preview="hi", config=config)
+    done = store.finish(trace_id, response_text="yo", think="思考", config=config)
+
+    assert done is not None
+    assert done.status == "ok"
+    assert any("落盘失败" in msg for msg in llm_logs.of("WARNING"))
+
+
+def _system_router():
+    """只加载 system 路由。
+
+    ``import api`` 会执行包初始化并拉起全部路由，当前环境没有 python-multipart 时
+    会在上传接口处失败。这里补一个带 __path__ 的空包，让 system.py 仍按包路径导入。
+    """
+
+    import sys
+    import types
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    if "api" not in sys.modules:
+        package = types.ModuleType("api")
+        package.__path__ = [str(root / "api")]
+        package.__package__ = "api"
+        sys.modules["api"] = package
+    if "api.routes" not in sys.modules:
+        routes = types.ModuleType("api.routes")
+        routes.__path__ = [str(root / "api" / "routes")]
+        routes.__package__ = "api.routes"
+        sys.modules["api.routes"] = routes
+    from api.routes.system import router
+
+    return router
+
+
+def test_llm_trace_routes_list_filter_and_detail() -> None:
+    router = _system_router()
+
+    store = get_llm_trace_store()
+    store.clear()
+    app = FastAPI()
+    app.include_router(router)
+    try:
+        with TestClient(app) as client:
+            glossary = store.begin(caller="glossary", label="块1", model="m", chunk_preview="术语片段")
+            store.finish(glossary, status="ok", think="术语思考", response_text="候选", output_count=1)
+            world = store.begin(caller="workbench_worldbook", chunk_preview="世界观")
+            store.finish(world, status="warning", warning_reason="空响应", empty_response=True, response_text="")
+            failed = store.begin(caller="translate", chunk_preview="句子")
+            store.finish(failed, status="error", error_message="上游错误", response_text="半截")
+
+            listed = client.get("/api/system/llm-traces")
+            assert listed.status_code == 200
+            body = listed.json()
+            assert body["total"] == 3
+            assert [item["trace_id"] for item in body["items"]] == [failed, world, glossary]
+            assert "chunk_preview" not in body["items"][0]
+            assert body["items"][2]["has_think"] is True
+            assert body["items"][1]["warning_reason"]
+
+            limited = client.get("/api/system/llm-traces", params={"limit": 1, "caller": "glossary"})
+            assert limited.status_code == 200
+            limited_body = limited.json()
+            assert limited_body["total"] == 1
+            assert limited_body["items"][0]["trace_id"] == glossary
+
+            errors = client.get("/api/system/llm-traces", params={"status": "error"})
+            assert errors.json()["total"] == 1
+            assert errors.json()["items"][0]["caller"] == "translate"
+
+            missing = client.get("/api/system/llm-traces/does-not-exist")
+            assert missing.status_code == 404
+
+            detail = client.get(f"/api/system/llm-traces/{glossary}")
+            assert detail.status_code == 200
+            payload = detail.json()
+            assert payload["chunk_preview"] == "术语片段"
+            assert payload["think"] == "术语思考"
+            assert payload["response_text"] == "候选"
+            assert payload["warning_reason"] == ""
+    finally:
+        store.clear()
+
+
+def test_task_requester_retry_is_warning_and_records_trace(monkeypatch: pytest.MonkeyPatch, llm_logs: _CaptureLog) -> None:
+    get_llm_trace_store().clear()
+    clock = {"now": 0.0}
+
+    def monotonic() -> float:
+        return clock["now"]
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += float(seconds)
+
+    monkeypatch.setattr("module.Engine.TaskRequester.time.monotonic", monotonic)
+    monkeypatch.setattr("module.Engine.TaskRequester.time.sleep", sleep)
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        1,
+    )
+
+    def request_openai(messages, thinking_level, args, *, response_shape):
+        del messages, thinking_level, args, response_shape
+        requester.last_error_message = "连接超时"
+        return True, "想过", None, None, None
+
+    monkeypatch.setattr(requester, "request_openai", request_openai)
+    result = requester.request([{"role": "user", "content": "你好"}])
+
+    assert result[0] is True
+    warnings = llm_logs.of("WARNING")
+    assert any("请求失败，1秒后重试" in msg and "连接超时" in msg for msg in warnings)
+    assert any("请求失败，2秒后重试" in msg and "连接超时" in msg for msg in warnings)
+    assert all("秒后重试" not in msg for msg in llm_logs.of("DEBUG"))
+    assert any(msg.startswith("[LLM][WARN]") and "重试" in msg and "想过" in msg for msg in warnings)
+    traces = get_llm_trace_store().list_recent(caller="translate")
+    assert len(traces) == 1
+    assert traces[0].status == "error"
+    assert "连接超时" in traces[0].error_message
+    get_llm_trace_store().clear()
+
+
+def test_translate_trace_keeps_short_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+    content = "字" * 5000
+
+    def request_openai(messages, thinking_level, args, *, response_shape):
+        del messages, thinking_level, args, response_shape
+        return False, "思考摘要", "译文", 8, 9
+
+    monkeypatch.setattr(requester, "request_openai", request_openai)
+    result = requester.request([{"role": "user", "content": content}])
+
+    assert result == (False, "思考摘要", "译文", 8, 9)
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert len(trace.chunk_preview.encode("utf-8")) <= 2 * 1024
+    assert trace.chunk_preview.startswith("user: ")
+    assert trace.input_bytes > 2 * 1024
+    assert trace.think == "思考摘要"
+    assert trace.response_text == "译文"
+    assert trace.input_tokens == 8
+    assert trace.output_tokens == 9
+    assert trace.status == "ok"
+    assert trace.label == "第1轮"
+    get_llm_trace_store().clear()
+
+
+def test_agent_trace_records_success_failure_and_can_opt_out(monkeypatch: pytest.MonkeyPatch, llm_logs: _CaptureLog) -> None:
+    get_llm_trace_store().clear()
+    requester = AgentRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid/v1",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+        },
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="已读取",
+                            reasoning_content="因为所以",
+                            tool_calls=[],
+                        ),
+                        finish_reason="stop",
+                    )],
+                    usage=SimpleNamespace(prompt_tokens=3, completion_tokens=4),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_text(
+        [{"role": "user", "content": "查看项目"}],
+        trace_caller="glossary",
+    )
+    assert result.success is True
+    traces = get_llm_trace_store().list_recent(caller="glossary")
+    assert len(traces) == 1
+    assert traces[0].status == "ok"
+    assert traces[0].think == "因为所以"
+    assert traces[0].response_text == "已读取"
+    assert traces[0].input_tokens == 3
+    assert traces[0].output_tokens == 4
+    assert any("[LLM][THINK]" in msg and "因为所以" in msg for msg in llm_logs.of("INFO"))
+
+    llm_logs.lines.clear()
+    skipped = requester.request_text(
+        [{"role": "user", "content": "不要记"}],
+        record_trace=False,
+    )
+    assert skipped.success is True
+    assert get_llm_trace_store().list_recent() == traces
+    assert not any("[LLM][REQ]" in msg for msg in llm_logs.of("INFO"))
+
+    failed = AgentRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "http://localhost",
+            "api_format": Base.APIFormat.GOOGLEFREE,
+            "model": "free",
+        },
+    )
+    outcome = failed.request_tools([], [], trace_caller="agent")
+    assert outcome.success is False
+    recorded = get_llm_trace_store().list_recent(caller="agent", status="error")
+    assert recorded
+    assert recorded[0].error_message
+    assert any(msg.startswith("[LLM][WARN]") for msg in llm_logs.of("WARNING"))
+    get_llm_trace_store().clear()

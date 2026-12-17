@@ -387,3 +387,133 @@ def test_scan_real_project_reads_script_and_persists_only_candidate_drafts(workb
     persisted = repository.load().analysis_candidates["character_drafts"]
     assert any(card["name"] == "Eileen" for card in persisted)
     assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_character_crud_and_worldbook_patch_endpoints(workbench):
+    client, config, repository, _engine = workbench
+
+    # 1. GET /api/workbench/characters
+    listing = client.get("/api/workbench/characters")
+    assert listing.status_code == 200
+    assert any(c["name"] == "Alice" for c in listing.json()["characters"])
+
+    # 2. POST /api/workbench/characters/upsert（新增 + 更新）
+    up = client.post(
+        "/api/workbench/characters/upsert",
+        json={
+            "cards": [
+                {"name": "Bob", "name_translation": "鲍勃", "identity": "铁匠"},
+                {"name": "Alice", "name_translation": "爱丽丝"},
+            ],
+            "strategy": "merge",
+        },
+    )
+    assert up.status_code == 200, up.text
+    payload = up.json()
+    assert payload["added"] == 1 and payload["updated"] == 1
+    names = {c["name"]: c for c in payload["characters"]}
+    assert "Bob" in names and names["Bob"]["name_translation"] == "鲍勃"
+    assert names["Alice"]["identity"] == "正式身份"
+    assert names["Alice"]["name_translation"] == "爱丽丝"
+
+    # 3. PATCH /api/workbench/worldbook（只更新世界观，不影响角色卡）
+    wb_res = client.patch(
+        "/api/workbench/worldbook",
+        json={"worldbook": {"setting_summary": "魔法蒸汽世界"}, "worldbook_enabled": True},
+    )
+    assert wb_res.status_code == 200
+    wb_data = wb_res.json()
+    assert wb_data["worldbook"]["setting_summary"] == "魔法蒸汽世界"
+    assert wb_data["worldbook"]["genre"] == "正式背景"
+    assert wb_data["worldbook_enabled"] is True
+    assert len(wb_data["characters"]) == 2
+
+    # 4. DELETE /api/workbench/characters/{card_id}
+    bob_id = names["Bob"]["id"]
+    del_res = client.delete(f"/api/workbench/characters/{bob_id}")
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted"] is True
+    assert all(c["name"] != "Bob" for c in del_res.json()["characters"])
+
+
+def test_from_worldbook_glossary_and_xlsx_import_endpoints(workbench, monkeypatch):
+    import io
+    from openpyxl import Workbook
+
+    client, config, repository, _engine = workbench
+    config.activate_platform = 1
+    config.platforms = [
+        {"id": 1, "name": "Test", "api_format": "OpenAI", "api_url": "http://localhost", "model": "gpt-test", "api_key": "k"}
+    ]
+
+    # 1. 从世界观补建角色卡（预览 + 确认写入）
+    monkeypatch.setattr(
+        TaskRequester,
+        "request",
+        lambda self, messages, *, response_shape="none": (
+            False,
+            "worldbook think",
+            '{"characters": [{"name": "Alice", "identity": "重复"}, {"name": "Nora", "name_translation": "诺拉", "identity": "队长"}]}',
+            50,
+            40,
+        ),
+    )
+    prev_wb = client.post(
+        "/api/workbench/characters/from-worldbook",
+        json={"preview": True, "worldbook": {"setting_summary": "Alice 和队长 Nora 驻守边境。"}},
+    )
+    assert prev_wb.status_code == 200, prev_wb.text
+    assert [c["name"] for c in prev_wb.json()["drafts"]] == ["Nora"]
+    assert "Alice" in prev_wb.json()["skipped_existing"]
+    assert prev_wb.json()["trace_id"]
+
+    commit_wb = client.post(
+        "/api/workbench/characters/from-worldbook",
+        json={"preview": False, "cards": prev_wb.json()["drafts"], "strategy": "merge"},
+    )
+    assert commit_wb.status_code == 200
+    assert any(c["name"] == "Nora" for c in commit_wb.json()["characters"])
+
+    # 2. 从术语表转角色卡
+    gl_res = client.post(
+        "/api/workbench/characters/from-glossary",
+        json={
+            "preview": False,
+            "entries": [
+                {"src": "Sera", "dst": "塞拉", "type": "角色", "info": "医师"},
+                {"src": "Ether", "dst": "以太", "type": "术语", "info": "能量"},
+            ],
+            "strategy": "merge",
+        },
+    )
+    assert gl_res.status_code == 200
+    assert any(c["name"] == "Sera" for c in gl_res.json()["characters"])
+    assert all(c["name"] != "Ether" for c in gl_res.json()["characters"])
+
+    # 3. 从 XLSX 导入角色卡（先预览，再确认写入）
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["角色名", "中文名", "阵营"])
+    for idx in range(1, 6):
+        ws.append([f"Hero{idx}", f"英雄{idx}", "联盟"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    xlsx_bytes = buf.getvalue()
+
+    imp_prev = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"preview": "true"},
+    )
+    assert imp_prev.status_code == 200, imp_prev.text
+    assert imp_prev.json()["total_rows"] == 5
+
+    imp_commit = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"preview": "false", "strategy": "merge"},
+    )
+    assert imp_commit.status_code == 200, imp_commit.text
+    assert imp_commit.json()["added"] == 5
+    persisted = repository.load().assets.character_cards
+    assert any(c["name"] == "Hero5" for c in persisted)

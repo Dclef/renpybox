@@ -116,6 +116,7 @@ def test_detect_reports_existing_translation_layout_and_safe_auto_exe(parity_app
     assert data["auto_exe"] is None
 
 
+@pytest.mark.parametrize("in_place", [True, False])
 @pytest.mark.parametrize("mode,has_existing,legacy_incremental,expected", [
     ("auto", True, False, True),
     ("auto", False, True, False),
@@ -124,8 +125,10 @@ def test_detect_reports_existing_translation_layout_and_safe_auto_exe(parity_app
     ("incremental", False, False, False),
     (None, False, True, True),
 ])
-def test_prepare_mode_is_resolved_and_passed_to_extraction(parity_app, monkeypatch, mode, has_existing, legacy_incremental, expected):
-    client, _, paths, _ = parity_app
+def test_prepare_mode_is_resolved_and_passed_to_extraction(parity_app, monkeypatch, mode, has_existing, legacy_incremental, expected, in_place):
+    client, config, paths, _ = parity_app
+    config.renpy_incremental_in_place = in_place
+    config.save(strict=True)
     if has_existing:
         (paths.tl_language_dir / "script.rpy").write_text("translate chinese strings:\n", encoding="utf-8")
     observed: list = []
@@ -138,7 +141,9 @@ def test_prepare_mode_is_resolved_and_passed_to_extraction(parity_app, monkeypat
     job = _finish(client, response.json()["job"]["id"])
     assert job["status"] == "done", job
     assert [item["incremental"] for item in observed] == [expected]
-    assert job["result"]["incremental"] is expected
+    # 原地合并时译文已在主目录，incremental 表示应用方式，原地合并另由 in_place 标出。
+    assert job["result"]["incremental"] is (expected and not in_place)
+    assert job["result"]["in_place"] is (expected and in_place)
     assert job["result"]["existing_translation"]["exists"] is has_existing
 
 
@@ -177,7 +182,7 @@ def test_prepare_skip_extraction_reuses_existing_tl_without_extract(parity_app, 
 
     response = client.post(
         "/api/onekey/prepare",
-        json=_body(paths, skip_extraction=True, mode="full", incremental=False),
+        json=_body(paths, skip_extraction=True, mode="incremental", incremental=True),
     )
     assert response.status_code == 200, response.text
     job = _finish(client, response.json()["job"]["id"])
@@ -189,6 +194,8 @@ def test_prepare_skip_extraction_reuses_existing_tl_without_extract(parity_app, 
     assert find_calls == []
     assert Path(config.input_folder) == paths.tl_language_dir
     assert Path(config.output_folder) == paths.translation_output_dir
+    assert not (paths.tl_root / "chinese_new").exists()
+    assert not (paths.translation_output_dir.parent / "chinese_new").exists()
     assert job["result"]["tl_dir"] == str(paths.tl_language_dir)
     assert job["result"]["input_folder"] == str(paths.tl_language_dir)
     assert job["result"]["output_folder"] == str(paths.translation_output_dir)
