@@ -28,9 +28,18 @@ from module.Tool.TlBackupService import (
 from module.Workbench.WorkbenchData import normalize_character_cards, normalize_text, normalize_worldbook
 
 MAX_READ_LINES = 300
+MAX_READ_BYTES = 5 * 1024 * 1024
 MAX_LIST_FILES = 200
 MAX_GREP_MATCHES = 100
+MAX_GREP_PATTERN_CHARS = 256
+MAX_GREP_LINE_CHARS = 4096
 MAX_LOG_LINES = 500
+# 匹配典型灾难性回溯结构（嵌套量词、带量词的交替分组、反向引用），命中时退回字面搜索。
+_UNSAFE_REGEX_RE = re.compile(
+    r"(?:\([^)]*(?:[+*]|\{\s*\d*\s*,\s*\d*\s*\})[^)]*\)\s*(?:[+*]|\{\s*\d+\s*,))"
+    r"|(?:\([^)]*\|[^)]*\)\s*(?:[+*]|\{\s*\d+\s*,))"
+    r"|(?:\\[1-9])"
+)
 # Agent 每次改 tl 都会打快照，单独计数保留，不挤占抽取/合并/回档前的快照名额。
 AGENT_EDIT_SNAPSHOT_KEEP = 5
 _EXCLUDED_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "cache", "saves"})
@@ -46,23 +55,57 @@ _PLANS: dict[str, list[dict[str, str]]] = {}
 
 def _is_within(target: Path, root: Path) -> bool:
     try:
-        target.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
+        root_norm = os.path.normcase(os.path.realpath(root))
+        target_norm = os.path.normcase(os.path.realpath(target))
+        return os.path.commonpath([root_norm, target_norm]) == root_norm
+    except (OSError, ValueError):
         return False
 
 
+def _has_unc_or_device_prefix(raw: str) -> bool:
+    return raw.startswith(("\\\\", "//"))
+
+
 def _resolve_project_subpath(project_root: Path, rel_path: str) -> Path | None:
-    """将相对路径安全解析到 project_root 内部；拦截绝对越界、.. 穿越与软链逃逸。"""
-    root_resolved = project_root.resolve()
+    """将相对路径安全解析到 project_root 内部；词法预检在前、realpath 校验在后，拦截 UNC、越界与软链/junction 逃逸。"""
+    try:
+        root_resolved = Path(os.path.realpath(project_root))
+    except OSError:
+        return None
     raw = str(rel_path or "").strip()
+    if "\x00" in raw or _has_unc_or_device_prefix(raw):
+        return None
     if not raw or raw in (".", "./"):
         return root_resolved
     candidate = Path(raw)
-    resolved = candidate.resolve() if candidate.is_absolute() else (root_resolved / candidate).resolve()
+    if candidate.drive and not candidate.is_absolute():
+        return None
+    # 先做纯词法归一化检查，确认落在项目根内后再触碰磁盘 realpath，避免触发 UNC/外部路径访问。
+    lexical = Path(os.path.abspath(candidate if candidate.is_absolute() else (root_resolved / candidate)))
+    try:
+        root_lex = os.path.normcase(os.path.abspath(root_resolved))
+        target_lex = os.path.normcase(str(lexical))
+        if os.path.commonpath([root_lex, target_lex]) != root_lex:
+            return None
+    except ValueError:
+        return None
+    try:
+        resolved = Path(os.path.realpath(lexical))
+    except OSError:
+        return None
     if not _is_within(resolved, root_resolved):
         return None
     return resolved
+
+
+def _compile_safe_grep_regex(query: str, flags: int) -> tuple[re.Pattern[str], bool]:
+    """编译安全搜索正则；过长、含嵌套量词/反向引用或语法非法时回退为字面匹配，避免 ReDoS。"""
+    if len(query) > MAX_GREP_PATTERN_CHARS or _UNSAFE_REGEX_RE.search(query):
+        return re.compile(re.escape(query), flags), True
+    try:
+        return re.compile(query, flags), False
+    except re.error:
+        return re.compile(re.escape(query), flags), True
 
 
 def _tl_write_language(target: Path, tl_root: Path) -> str | None:
@@ -105,15 +148,18 @@ def list_project_files(
 
     cap = max(1, min(int(limit or 100), MAX_LIST_FILES))
     pat = str(pattern or "*").strip() or "*"
-    root_resolved = paths.project_root.resolve()
+    root_resolved = Path(os.path.realpath(paths.project_root))
 
     matched: list[dict[str, Any]] = []
     truncated = False
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and not d.startswith("."))
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _EXCLUDED_DIRS and not d.startswith(".") and _is_within(Path(dirpath) / d, root_resolved)
+        )
         for fname in sorted(filenames):
             full = Path(dirpath) / fname
-            if full.is_symlink() and not _is_within(full, root_resolved):
+            if not _is_within(full, root_resolved):
                 continue
             rel = full.relative_to(root_resolved).as_posix()
             if fnmatch.fnmatch(fname, pat) or fnmatch.fnmatch(rel, pat):
@@ -164,6 +210,16 @@ def read_project_file(
         return ToolResult(False, f"文件不存在：{path}", code="FILE_NOT_FOUND")
     if target.suffix.lower() in _BINARY_SUFFIXES:
         return ToolResult(False, f"不支持直接读取二进制文件：{path}", code="BINARY_FILE")
+    try:
+        file_size = target.stat().st_size
+    except OSError as exc:
+        return ToolResult(False, f"读取文件失败：{exc}", code="READ_FAILED")
+    if file_size > MAX_READ_BYTES:
+        return ToolResult(
+            False,
+            f"文件过大（{file_size} 字节，超过 {MAX_READ_BYTES // (1024 * 1024)} MB 上限），请改用 grep_project_files 检索。",
+            code="FILE_TOO_LARGE",
+        )
 
     start = max(1, int(start_line or 1))
     count = max(1, min(int(line_count or 120), MAX_READ_LINES))
@@ -216,13 +272,10 @@ def grep_project_files(
         return ToolResult(False, f"目录不存在：{subdir or '.'}", code="DIR_NOT_FOUND")
 
     flags = 0 if case_sensitive else re.IGNORECASE
-    try:
-        regex = re.compile(query, flags)
-    except re.error:
-        regex = re.compile(re.escape(query), flags)
+    regex, literal_fallback = _compile_safe_grep_regex(query, flags)
 
     cap = max(1, min(int(max_matches or 50), MAX_GREP_MATCHES))
-    root_resolved = paths.project_root.resolve()
+    root_resolved = Path(os.path.realpath(paths.project_root))
     matches: list[dict[str, Any]] = []
     truncated = False
 
@@ -231,12 +284,15 @@ def grep_project_files(
         iter_files.append(base)
     else:
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and not d.startswith("."))
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _EXCLUDED_DIRS and not d.startswith(".") and _is_within(Path(dirpath) / d, root_resolved)
+            )
             for fname in sorted(filenames):
                 full = Path(dirpath) / fname
                 if full.suffix.lower() in _BINARY_SUFFIXES:
                     continue
-                if full.is_symlink() and not _is_within(full, root_resolved):
+                if not _is_within(full, root_resolved):
                     continue
                 iter_files.append(full)
 
@@ -249,7 +305,7 @@ def grep_project_files(
             continue
         rel = full.relative_to(root_resolved).as_posix()
         for lineno, line in enumerate(text.splitlines(), start=1):
-            if regex.search(line):
+            if regex.search(line[:MAX_GREP_LINE_CHARS]):
                 matches.append({"path": rel, "line": lineno, "text": line[:240]})
                 if len(matches) >= cap:
                     truncated = True
@@ -265,6 +321,7 @@ def grep_project_files(
             "subdir": subdir or ".",
             "count": len(matches),
             "truncated": truncated,
+            "literal_fallback": literal_fallback,
             "matches": matches,
         },
     )

@@ -61,6 +61,71 @@ def test_source_exploration_and_path_traversal_blocked(tmp_path, monkeypatch):
     assert not r_grep.success and r_grep.code == "PATH_OUTSIDE_PROJECT"
 
 
+def test_sandbox_blocks_unc_large_file_redos_and_escaped_link(tmp_path, monkeypatch):
+    import os
+    import time
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    project, config = _setup_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+
+    # 1. UNC / 设备路径与空字节在 realpath 之前被词法拦截，绝不触发网络/外部路径解析
+    real_realpath = os.path.realpath
+
+    def guarded_realpath(path):
+        text = str(path)
+        assert "evil-host" not in text and "secret.txt" not in text, f"realpath touched forbidden path: {text}"
+        return real_realpath(path)
+
+    monkeypatch.setattr(harness_tools_module.os.path, "realpath", guarded_realpath)
+    for bad_path in (
+        r"\\evil-host\share\a.rpy",
+        "//evil-host/share/a.rpy",
+        r"\\?\C:\Windows\win.ini",
+        "game/script.rpy\x00.txt",
+        str(tmp_path / "secret.txt"),
+    ):
+        res = dispatcher.execute("read_project_file", {"path": bad_path})
+        assert not res.success and res.code == "PATH_OUTSIDE_PROJECT"
+
+    # 2. 超大文件直接返回 FILE_TOO_LARGE，不整份读入内存
+    monkeypatch.setattr(harness_tools_module, "MAX_READ_BYTES", 32)
+    big_file = project / "game" / "big.rpy"
+    big_file.write_text("x" * 100, encoding="utf-8")
+    too_big = dispatcher.execute("read_project_file", {"path": "game/big.rpy"})
+    assert not too_big.success and too_big.code == "FILE_TOO_LARGE"
+
+    # 3. 嵌套量词 ReDoS 正则回退字面匹配，在毫秒级完成
+    redos_file = project / "game" / "redos.rpy"
+    redos_file.write_text("a" * 40 + "!\n", encoding="utf-8")
+    started = time.monotonic()
+    grep_res = dispatcher.execute("grep_project_files", {"pattern": "(a+)+$", "subdir": "game"})
+    elapsed = time.monotonic() - started
+    assert grep_res.success and grep_res.data["literal_fallback"] is True
+    assert elapsed < 1.0
+
+    # 4. 指向项目根目录外的 junction / 目录链接在遍历与读取中均被拦截
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "leak.rpy").write_text('a "LEAKED_SECRET"\n', encoding="utf-8")
+    link_dir = project / "game" / "escaped_link"
+    link_dir.mkdir()
+    (link_dir / "leak.rpy").write_text('a "LEAKED_SECRET"\n', encoding="utf-8")
+
+    def fake_realpath_escape(path):
+        p = real_realpath(path)
+        if os.path.normcase(p).startswith(os.path.normcase(real_realpath(link_dir))):
+            return real_realpath(outside_dir) + p[len(real_realpath(link_dir)):]
+        return p
+
+    monkeypatch.setattr(harness_tools_module.os.path, "realpath", fake_realpath_escape)
+    assert dispatcher.execute("read_project_file", {"path": "game/escaped_link/leak.rpy"}).code == "PATH_OUTSIDE_PROJECT"
+    listed = dispatcher.execute("list_project_files", {"subdir": "game"})
+    assert listed.success and not any("escaped_link" in item["path"] for item in listed.data["files"])
+    grepped = dispatcher.execute("grep_project_files", {"pattern": "LEAKED_SECRET", "subdir": "game"})
+    assert grepped.success and grepped.data["count"] == 0
+
+
 def test_edit_tl_file_snapshot_rollback_and_source_write_forbidden(tmp_path, monkeypatch):
     project, config = _setup_workspace(tmp_path, monkeypatch)
     dispatcher = ToolDispatcher(config_loader=lambda: config)
