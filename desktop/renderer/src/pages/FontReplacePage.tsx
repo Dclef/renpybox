@@ -41,6 +41,9 @@ interface FontResult extends ToolResultBase {
   font_files?: string[];
   font_ref_count?: number;
   font_file_count?: number;
+  source_script_count?: number;
+  compiled_script_count?: number;
+  compiled_only_script_count?: number;
   lang_count?: number;
   replaced_files?: number;
   replaced_count?: number;
@@ -59,6 +62,9 @@ interface FontStatus {
   font_files?: string[];
   font_ref_count?: number;
   font_file_count?: number;
+  source_script_count?: number;
+  compiled_script_count?: number;
+  compiled_only_script_count?: number;
   fonts_scanned?: boolean;
   scan_stale?: boolean;
   job?: ToolJob<FontResult> | null;
@@ -111,6 +117,17 @@ export function FontReplacePage(props: { state: AppState }) {
   const fontFileCount = fontsScanned
     ? (status?.font_file_count ?? fontFiles.length)
     : (scanResultFresh ? (result?.font_file_count ?? fontFiles.length) : 0);
+  const scanCompiledOnlyCount = fontsScanned
+    ? Number(status?.compiled_only_script_count ?? 0)
+    : (scanResultFresh ? Number(result?.compiled_only_script_count ?? 0) : 0);
+  const writeCompiledOnlyCount = Number(
+    writeResult?.compiled_only_script_count
+      ?? (result?.action === 'replace' ? result?.compiled_only_script_count : 0)
+      ?? 0,
+  );
+  const compiledOnlyScriptCount = (fontsScanned || scanResultFresh)
+    ? scanCompiledOnlyCount
+    : writeCompiledOnlyCount;
   const replaceReady = replaceFontsReady({
     replaceAll,
     selectedFont,
@@ -312,6 +329,12 @@ export function FontReplacePage(props: { state: AppState }) {
       ) : null}
       {status?.scan_stale ? (
         <Banner tone="warning">{fontCopy(FONT_SCAN_STALE_LABEL, uiLang)}</Banner>
+      ) : null}
+      {compiledOnlyScriptCount > 0 ? (
+        <Banner tone="warning">
+          {t('font_inject_compiled_only_warning')
+            .replace('{count}', String(compiledOnlyScriptCount))}
+        </Banner>
       ) : null}
 
       <SettingsGroup title={t('font_inject_title')} description={t('font_inject_desc')}>

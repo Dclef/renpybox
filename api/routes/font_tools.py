@@ -177,6 +177,9 @@ def _describe(paths: RenpyProjectPaths) -> dict:
         "font_files": [],
         "font_ref_count": 0,
         "font_file_count": 0,
+        "source_script_count": 0,
+        "compiled_script_count": 0,
+        "compiled_only_script_count": 0,
     }
 
 
@@ -216,6 +219,11 @@ def _merge_scan_fields(
     payload["font_files"] = files
     payload["font_ref_count"] = int(result.get("font_ref_count") or len(refs))
     payload["font_file_count"] = int(result.get("font_file_count") or len(files))
+    payload["source_script_count"] = int(result.get("source_script_count") or 0)
+    payload["compiled_script_count"] = int(result.get("compiled_script_count") or 0)
+    payload["compiled_only_script_count"] = int(
+        result.get("compiled_only_script_count") or 0
+    )
     payload["fonts_scanned"] = True
     payload["scan_stale"] = False
     languages = list(result.get("languages") or payload.get("languages") or [])
@@ -572,10 +580,31 @@ def _run_scan(project_root: str, check_cancel: Callable[[], None]) -> dict:
     check_cancel()
     font_files = [rel for rel, _ in replacer.discover_font_files(str(game), check_cancel=check_cancel)]
     check_cancel()
+    script_summary = replacer.summarize_script_sources(
+        str(game),
+        check_cancel=check_cancel,
+    )
+    check_cancel()
     languages = list_tl_languages(game)
     if "chinese" not in languages:
         languages = [*languages, "chinese"]
     check_cancel()
+    compiled_only_count = script_summary["compiled_only_script_count"]
+    if not font_refs and compiled_only_count:
+        message = (
+            f"扫描完成：未检测到可替换的源码字体引用；检测到 {compiled_only_count} 个"
+            "仅有编译脚本的文件（.rpyc/.rpymc），请先反编译后再替换字体"
+        )
+    else:
+        message = (
+            f"扫描完成：检测到 {len(font_refs)} 个字体引用，"
+            f"发现 {len(font_files)} 个字体文件，{len(languages)} 个翻译语言"
+        )
+        if compiled_only_count:
+            message += (
+                f"；另有 {compiled_only_count} 个仅有编译脚本的文件不会参与"
+                "一键替换，请先反编译"
+            )
     return {
         "written": False,
         "action": "scan",
@@ -583,12 +612,10 @@ def _run_scan(project_root: str, check_cancel: Callable[[], None]) -> dict:
         "font_files": font_files,
         "font_ref_count": len(font_refs),
         "font_file_count": len(font_files),
+        **script_summary,
         "languages": languages,
         "lang_count": len(languages),
-        "message": (
-            f"扫描完成：检测到 {len(font_refs)} 个字体引用，"
-            f"发现 {len(font_files)} 个字体文件，{len(languages)} 个翻译语言"
-        ),
+        "message": message,
     }
 
 
@@ -705,6 +732,17 @@ def _run_replace(
     check_cancel()
     replacer = FontReplacer()
     detected = list(replacer.scan_fonts(str(game), check_cancel=check_cancel))
+    script_summary = replacer.summarize_script_sources(
+        str(game),
+        check_cancel=check_cancel,
+    )
+    check_cancel()
+    compiled_only_count = script_summary["compiled_only_script_count"]
+    if script_summary["source_script_count"] == 0 and compiled_only_count:
+        raise RuntimeError(
+            f"检测到 {compiled_only_count} 个仅有编译脚本的文件（.rpyc/.rpymc），"
+            "但没有可修改的 .rpy/.rpym 源码；请先反编译后再替换字体"
+        )
     originals = resolve_original_fonts(
         replace_all=replace_all,
         selected_font=selected_font,
@@ -746,6 +784,7 @@ def _run_replace(
         "font_residue": font_residue or None,
         "original_fonts": originals,
         "restored": restored,
+        **script_summary,
     }
     if not success:
         # 用 details 真实副作用判定，禁止再用 bool(backup_name) 猜测 written。
@@ -788,6 +827,11 @@ def _run_replace(
         "message": (
             f"字体替换完成：修改 {replaced_files} 个文件，共 {replaced_count} 处"
             + (f"；备份：{backup_name}" if backup_name else "")
+            + (
+                f"；另有 {compiled_only_count} 个仅有编译脚本的文件未修改，请先反编译"
+                if compiled_only_count
+                else ""
+            )
             if written
             else (message or "没有需要替换的字体引用")
         ),

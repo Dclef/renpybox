@@ -9,3 +9,8 @@ test('font scan is only started by the explicit rescan action', () => {
   assert.equal(scanRequests.length, 1);
   assert.match(page, /function rescan\(\) \{[\s\S]*?suite\.submit\('\/api\/font-tools\/scan'/);
 });
+
+test('compiled-only scripts are surfaced as a replacement warning', () => {
+  assert.match(page, /compiled_only_script_count/);
+  assert.match(page, /font_inject_compiled_only_warning/);
+});

@@ -304,6 +304,71 @@ def test_scan_distinguishes_refs_and_files(font_app):
     assert engine.get_status() == Engine.Status.IDLE
 
 
+def test_scan_reports_compiled_only_scripts(font_app):
+    client, _, _, _, game, paths, _ = font_app
+    (game / "only.rpyc").write_bytes(b"compiled-only")
+
+    response = client.post("/api/font-tools/scan", json={"project_key": paths.project_key})
+    assert response.status_code == 200, response.text
+    job = _finish(client, response.json()["job"]["id"])
+
+    assert job["status"] == "done"
+    result = job["result"]
+    assert result["font_ref_count"] == 0
+    assert result["source_script_count"] == 0
+    assert result["compiled_only_script_count"] == 1
+    assert "反编译" in result["message"]
+
+    status = client.get("/api/font-tools").json()
+    assert status["compiled_only_script_count"] == 1
+    assert status["fonts_scanned"] is True
+
+
+def test_replace_compiled_only_project_fails_without_writing(font_app):
+    client, _, engine, _, game, paths, _ = font_app
+    (game / "only.rpyc").write_bytes(b"compiled-only")
+    source = game.parent / "replacement.ttf"
+    source.write_bytes(b"replacement-font")
+
+    response = client.post(
+        "/api/font-tools/replace",
+        json=_replace(
+            paths.project_key,
+            custom_font=str(source),
+            original_font="compiled.ttf",
+        ),
+    )
+    assert response.status_code == 200, response.text
+    job = _finish(client, response.json()["job"]["id"])
+
+    assert job["status"] == "failed"
+    assert "反编译" in (job["result"].get("message") or "")
+    assert not (game / "fonts" / "replacement.ttf").exists()
+    assert not (game / "fonts_backup").exists()
+    assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_replace_warns_about_compiled_only_scripts_left_untouched(font_app):
+    client, _, _, _, game, paths, _ = font_app
+    source = _seed_fonts(game)
+    (game / "only.rpyc").write_bytes(b"compiled-only")
+
+    response = client.post(
+        "/api/font-tools/replace",
+        json=_replace(paths.project_key, custom_font=str(source)),
+    )
+    assert response.status_code == 200, response.text
+    job = _finish(client, response.json()["job"]["id"])
+
+    assert job["status"] == "done"
+    result = job["result"]
+    assert result["written"] is True
+    assert result["compiled_only_script_count"] == 1
+    assert "编译脚本" in result["message"]
+    assert "反编译" in result["message"]
+    assert "fonts/replacement.ttf" in (game / "gui.rpy").read_text(encoding="utf-8")
+
+
 def test_replace_one_font_and_backup_uses_bak(font_app):
     client, _, engine, _, game, paths, _ = font_app
     source = _seed_fonts(game)
@@ -710,7 +775,7 @@ def test_replace_no_backup_batch_error_reports_font_copied(font_app, monkeypatch
 def test_inject_or_failed_write_marks_scan_stale(font_app):
     """注入写入后旧扫描作废；失败但 written 的替换同样 scan_stale。"""
     client, _, _, _, game, paths, _ = font_app
-    source = _seed_fonts(game)
+    _seed_fonts(game)
     scan = client.post("/api/font-tools/scan", json={"project_key": paths.project_key})
     _finish(client, scan.json()["job"]["id"])
     assert client.get("/api/font-tools").json().get("fonts_scanned") is True

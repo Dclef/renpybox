@@ -26,8 +26,22 @@ class FontReplacer:
     BACKUP_DIR_NAME = "fonts_backup"
     MAX_BACKUPS = 3  # 保留的最大备份数量
     INLINE_FONT_TAG_PATTERN = re.compile(
-        r'\{font\s*=\s*(?:"([^"]+)"|\'([^\']+)\'|([^}\s]+))\s*\}'
+        r'(?<!\{)\{font[ \t]*=[ \t]*(?:"([^"\r\n]+)"|\'([^\'\r\n]+)\'|([^}\r\n]+?))[ \t]*\}'
     )
+    _SCRIPT_TOKEN = re.compile(
+        r'''\#[^\n]*|\bFontGroup\s*\(|[()\[\]]|'''
+        r'''"""(?:\\.|(?!""")[^\\])*"""|'''
+        r"'''(?:\\.|(?!''')[^\\])*'''|"
+        r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' ''',
+        re.DOTALL | re.VERBOSE,
+    )
+    _FONT_PREFIX = re.compile(
+        r'''(?:\b\w*font(?:_name)?|\[\s*["']font(?:_name)?["']\s*\])\s*=\s*\Z'''
+        r'''|(?<![\w.])font(?:_name)?[ \t]+\Z''',
+        re.IGNORECASE,
+    )
+    _SOURCE_SCRIPT_SUFFIXES = {".rpy", ".rpym"}
+    _COMPILED_SCRIPT_SUFFIXES = {".rpyc", ".rpymc"}
 
     def __init__(self):
         self.logger = LogManager.get()
@@ -121,57 +135,46 @@ class FontReplacer:
                     files.append(base / name)
         return files
 
+    def _iter_font_references(self, content: str):
+        """扫描和写回共用同一组字体值区间，保留原有引号、注释与普通台词。"""
+        groups = []
+        for token in self._SCRIPT_TOKEN.finditer(content):
+            literal = token.group()
+            if literal.startswith("#"):
+                continue
+            if literal.endswith("(") or literal == "[":
+                groups.append(literal)
+                continue
+            if literal in (")", "]"):
+                if groups:
+                    groups.pop()
+                continue
+
+            start, end = token.span()
+            quote = literal[0]
+            width = 3 if literal.startswith(quote * 3) else 1
+            value = literal[width:-width]
+            line_start = content.rfind("\n", 0, start) + 1
+            prefix = content[line_start:start].rstrip()
+            in_group = groups and groups[-1].startswith("FontGroup")
+            # 字体文件也可能通过常量、列表或 FontGroup().add(...) 间接引用。
+            indirect = value.casefold().endswith(self.FONT_SUFFIXES) and (
+                prefix.endswith(("=", ".add(")) or (groups and groups[-1] == "[")
+            )
+            if value.strip() and (
+                in_group or indirect or self._FONT_PREFIX.search(content, line_start, start)
+            ):
+                yield start + width, end - width, value, quote
+                continue
+            for tag in self.INLINE_FONT_TAG_PATTERN.finditer(value):
+                left, right = tag.span(tag.lastindex)
+                yield start + width + left, start + width + right, value[left:right], quote
+
     def _extract_font_references(self, content: str) -> List[str]:
-        """从 Ren'Py 脚本内容中提取字体引用。"""
-        fonts: List[str] = []
-
-        patterns = [
-            r'font\s*=\s*["\']([^"\']+)["\']',
-            r'FontGroup\s*\(\s*["\']([^"\']+)["\']',
-            r'font_name\s*=\s*["\']([^"\']+)["\']',
-            r'style\s+\w+\s+font\s*(?:=\s*)?["\']([^"\']+)["\']',
-            r'style\s+\w+\s+font_name\s*(?:=\s*)?["\']([^"\']+)["\']',
-            r'style\.[^\s]+\s*\[\s*["\']font["\']\s*\]\s*=\s*["\']([^"\']+)["\']',
-            # 任意以字体后缀结尾的字符串字面量，覆盖 define 常量、字体列表、
-            # FontGroup 的多个参数等通过变量/常量间接引用字体的写法。
-            r'["\']([^"\']*?\.(?i:ttf|otf|ttc|otc))["\']',
+        return [
+            self._normalize_font_reference(value)
+            for _, _, value, _ in self._iter_font_references(content)
         ]
-
-        for pattern in patterns:
-            for match in re.findall(pattern, content):
-                font_ref = self._normalize_font_reference(match)
-                if font_ref:
-                    fonts.append(font_ref)
-
-        for match in self.INLINE_FONT_TAG_PATTERN.finditer(content):
-            font_ref = next((value for value in match.groups() if value), "")
-            font_ref = self._normalize_font_reference(font_ref)
-            if font_ref:
-                fonts.append(font_ref)
-
-        return fonts
-
-    def _replace_inline_font_tags(
-        self,
-        text: str,
-        original_font: str,
-        target_font: str,
-    ) -> Tuple[str, int]:
-        """替换文本标签中的字体引用，如 {font=xxx}。"""
-        normalized_original = self._normalize_font_reference(original_font)
-        replacement_count = 0
-
-        def replacer(match: re.Match) -> str:
-            nonlocal replacement_count
-            current_font = next((value for value in match.groups() if value), "")
-            if self._normalize_font_reference(current_font) != normalized_original:
-                return match.group(0)
-
-            replacement_count += 1
-            return f'{{font={target_font}}}'
-
-        new_text = self.INLINE_FONT_TAG_PATTERN.sub(replacer, text)
-        return new_text, replacement_count
 
     def _replace_font_references(
         self,
@@ -179,42 +182,20 @@ class FontReplacer:
         original_font: str,
         target_font: str,
     ) -> Tuple[str, int]:
-        """替换一段脚本文本中的单个字体引用。"""
-        patterns = [
-            (
-                r'(font\s*=\s*)["\']' + re.escape(original_font) + r'["\']',
-                rf'\1"{target_font}"'
-            ),
-            (
-                r'(FontGroup\s*\(\s*)["\']' + re.escape(original_font) + r'["\']',
-                rf'\1"{target_font}"'
-            ),
-            (
-                r'(font_name\s*=\s*)["\']' + re.escape(original_font) + r'["\']',
-                rf'\1"{target_font}"'
-            ),
-            (
-                r'(style\s+\w+\s+font\s*(?:=\s*)?)["\']' + re.escape(original_font) + r'["\']',
-                rf'\1"{target_font}"'
-            ),
-            (
-                r'(style\s+\w+\s+font_name\s*(?:=\s*)?)["\']' + re.escape(original_font) + r'["\']',
-                rf'\1"{target_font}"'
-            ),
-        ]
-
-        new_content = content
-        total_replacements = 0
-        for pattern, replacement in patterns:
-            new_content, count = re.subn(pattern, replacement, new_content)
-            total_replacements += count
-
-        new_content, count = self._replace_inline_font_tags(
-            new_content,
-            original_font,
-            target_font,
-        )
-        return new_content, total_replacements + count
+        """仅修改扫描到的字体值，匹配规则与备份和去重保持一致。"""
+        original = self._normalize_font_reference(original_font).replace("\\", "/").casefold()
+        output = []
+        cursor = 0
+        count = 0
+        for start, end, value, quote in self._iter_font_references(content):
+            if self._normalize_font_reference(value).replace("\\", "/").casefold() != original:
+                continue
+            output.append(content[cursor:start])
+            output.append(target_font.replace(quote, "\\" + quote))
+            cursor = end
+            count += 1
+        output.append(content[cursor:])
+        return "".join(output), count
 
     # ========== 备份与恢复功能 ==========
 
@@ -899,6 +880,59 @@ class FontReplacer:
             check_cancel()
         self.logger.info(f"字体扫描完成: {len(fonts)} 个字体引用")
         return sorted(fonts)
+
+    def summarize_script_sources(
+        self,
+        folder_path: str,
+        *,
+        check_cancel: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, int]:
+        """仅按文件名统计源码与仅编译脚本，不读取任何脚本内容。"""
+        game_path = Path(self._resolve_game_dir(folder_path))
+        script_files = self._iter_game_files(
+            game_path,
+            [*self._SOURCE_SCRIPT_SUFFIXES, *self._COMPILED_SCRIPT_SUFFIXES],
+            check_cancel=check_cancel,
+        )
+
+        source_count = 0
+        compiled_count = 0
+        source_stems: Dict[str, Dict[Path, set[str]]] = {
+            ".rpy": {},
+            ".rpym": {},
+        }
+        compiled_files: List[Path] = []
+        for file_path in script_files:
+            if check_cancel:
+                check_cancel()
+            suffix = file_path.suffix.casefold()
+            if suffix in self._SOURCE_SCRIPT_SUFFIXES:
+                source_count += 1
+                source_stems[suffix].setdefault(file_path.parent, set()).add(
+                    os.path.normcase(file_path.stem)
+                )
+            elif suffix in self._COMPILED_SCRIPT_SUFFIXES:
+                compiled_count += 1
+                compiled_files.append(file_path)
+
+        compiled_only_count = 0
+        for file_path in compiled_files:
+            if check_cancel:
+                check_cancel()
+            source_suffix = (
+                ".rpy"
+                if file_path.suffix.casefold() == ".rpyc"
+                else ".rpym"
+            )
+            paired_stems = source_stems[source_suffix].get(file_path.parent, set())
+            if os.path.normcase(file_path.stem) not in paired_stems:
+                compiled_only_count += 1
+
+        return {
+            "source_script_count": source_count,
+            "compiled_script_count": compiled_count,
+            "compiled_only_script_count": compiled_only_count,
+        }
 
     def discover_font_files(
         self, folder_path: str, *, check_cancel: Optional[Callable[[], None]] = None,
