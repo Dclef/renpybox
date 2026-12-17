@@ -3,7 +3,7 @@ import { Button, Checkbox, Popover, Select } from 'antd';
 import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, Settings, Square } from 'lucide-react';
 import * as api from '../api';
 import { AgentMessageBody } from '../AgentMessageBody';
-import { budgetParts, isMachineApiFormat, languageFromTlPath, metricsParts, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../agentView.mjs';
+import { budgetParts, isMachineApiFormat, languageFromTlPath, metricsParts, planProgress, planSteps, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../agentView.mjs';
 import type { AgentImageRef, AgentSnapshot, AgentThinkingLevel } from '../types';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog } from '../ui';
@@ -289,8 +289,10 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const autoConfirmedRef = useRef('');
   // 运行中点「新建任务」：先停止，等会话回到 idle 再清空（对齐 Qt5 _reset_after_worker）。
   const resetAfterStopRef = useRef(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const stopAgentRef = useRef<() => void>(() => {});
   const followRef = useRef(true);
   const mountedRef = useRef(true);
   const latest = useRef(session);
@@ -373,6 +375,10 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   };
   const connected = state.link === 'open';
   const busy = session !== null && session.status !== 'idle';
+  stopAgentRef.current = () => { void perform(api.stopAgent); };
+  const reportCopyError = useCallback((message: string) => {
+    state.pushToast('error', message);
+  }, [state]);
   const values = state.settings?.values ?? {};
   // 只列支持工具调用的格式；传统机翻（GoogleFree / Bing）在 agentView 里显式排除。
   const platforms = selectableAgentPlatforms(values.platforms) as { id: number; name?: string; model?: string; api_format?: string }[];
@@ -594,6 +600,49 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const metrics = metricsParts(session?.metrics);
   // 状态栏只在有数据时出现：还没跑过任务就不该显示「0 轮 0 步」。
   const showMetricsStrip = metrics.hasData;
+
+  const canEscStop = connected
+    && session?.status === 'running'
+    && !confirmation
+    && !pending
+    && !settingsOpen
+    && !historyOpen
+    && !resetDialog
+    && !historyDelete;
+
+  useEffect(() => {
+    if (!canEscStop) return;
+    const insideOverlay = (node: EventTarget | null) =>
+      node instanceof Element && Boolean(node.closest('.ant-select, .ant-select-dropdown, .ant-popover, .ant-dropdown, .ant-modal-root'));
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return;
+      const root = workspaceRef.current;
+      const active = document.activeElement;
+      const focusedHere = active === document.body || (active instanceof Node && Boolean(root?.contains(active)));
+      if (!focusedHere) return;
+      if (insideOverlay(event.target) || insideOverlay(active)) return;
+      event.preventDefault();
+      stopAgentRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => { window.removeEventListener('keydown', onKeyDown); };
+  }, [canEscStop]);
+
+  let latestPlanKey = '';
+  if (session?.messages.length) {
+    outer: for (let mi = session.messages.length - 1; mi >= 0; mi -= 1) {
+      const msg = session.messages[mi];
+      const msgTools = msg.tools ?? [];
+      for (let ti = msgTools.length - 1; ti >= 0; ti -= 1) {
+        const candidate = msgTools[ti];
+        const candidateTone = toolStatusInfo(candidate).tone;
+        if ((candidateTone === 'done' || candidateTone === 'running') && planSteps(candidate)) {
+          latestPlanKey = `${msg.id}:${ti}`;
+          break outer;
+        }
+      }
+    }
+  }
   const settingsPanel = (
     <div className="agent-settings-panel">
       {budgetText ? <p className="agent-budget">{budgetText}</p> : null}
@@ -611,7 +660,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   );
 
   return (
-    <div className="agent-workspace">
+    <div className="agent-workspace" ref={workspaceRef}>
       <header className="agent-topbar">
         <div className="agent-identity">
           <span className="agent-avatar" aria-hidden="true">
@@ -796,10 +845,40 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                   }
                   return tools.map((tool, index) => {
                   const info = toolStatusInfo(tool);
+                  const steps = (info.tone === 'done' || info.tone === 'running') ? planSteps(tool) : null;
+                  if (steps) {
+                    const progress = planProgress(steps);
+                    const isLatestPlan = latestPlanKey === `${message.id}:${index}`;
+                    return (
+                      <Fragment key={index}>
+                        {tool.note ? <AgentMessageBody text={tool.note} onCopyError={reportCopyError} /> : null}
+                        <details className="agent-detail agent-tool agent-plan-card" data-status={info.tone} open={isLatestPlan}>
+                          <summary>
+                            <span className="agent-tool-name" title={tool.name}>{TOOL_NAMES[tool.name] ? t(TOOL_NAMES[tool.name]) : tool.name}</span>
+                            <span className="agent-tool-meta">
+                              <span className="agent-plan-progress">{progress.done}/{progress.total}</span>
+                              <span className="agent-tool-status">{t(info.key)}</span>
+                            </span>
+                          </summary>
+                          <ol className="agent-plan">
+                            {steps.map((step, stepIndex) => (
+                              <li key={`${step.id}-${stepIndex}`} data-status={step.status}>
+                                <span className="agent-plan-badge">{t(`agent_page_plan_status_${step.status}` as TextKey)}</span>
+                                <span className="agent-plan-body">
+                                  <span className="agent-plan-title">{step.title}</span>
+                                  {step.note ? <span className="agent-plan-note">{step.note}</span> : null}
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      </Fragment>
+                    );
+                  }
                   return (
                     <Fragment key={index}>
                     {/* 模型调这批工具前说的话放在卡片上方，和工具按时间顺序排列。 */}
-                    {tool.note ? <AgentMessageBody text={tool.note} /> : null}
+                    {tool.note ? <AgentMessageBody text={tool.note} onCopyError={reportCopyError} /> : null}
                     {/* 失败时默认展开，让错误原因直接可见；其余状态折叠，点击查看参数和结果。 */}
                     <details className="agent-detail agent-tool" data-status={info.tone} open={info.tone === 'failed'}>
                       <summary>
@@ -836,7 +915,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                 });
                 })()}
                 <MessageImages images={message.images} />
-                {message.role === 'assistant' ? <AgentMessageBody text={message.content} /> : <div className="agent-plain-text">{message.content}</div>}
+                {message.role === 'assistant' ? <AgentMessageBody text={message.content} onCopyError={reportCopyError} /> : <div className="agent-plain-text">{message.content}</div>}
                 {message.status === 'running' && !message.content ? (
                   <span className="agent-processing">
                     <span className="agent-processing-dots" aria-hidden="true"><i /><i /><i /></span>

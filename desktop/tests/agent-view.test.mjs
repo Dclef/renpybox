@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-import { budgetParts, formatTokenCount, languageFromTlPath, metricsParts, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../renderer/src/agentView.mjs';
+import { budgetParts, formatTokenCount, languageFromTlPath, metricsParts, PLAN_STATUSES, planProgress, planSteps, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../renderer/src/agentView.mjs';
 
 test('工具卡片按状态与错误码区分取消、超时和失败', () => {
   assert.deepEqual(toolStatusInfo({ status: 'running' }), { key: 'agent_page_tool_status_running', tone: 'running' });
@@ -141,5 +141,64 @@ test('空 metrics 不触发状态栏，避免显示 0 轮 0 步', () => {
 test('缓存命中率被夹在 0 到 1 之间', () => {
   assert.equal(metricsParts({ iterations: 1, cache_hit_rate: 1.5 }).cacheHitPercent, 100);
   assert.equal(metricsParts({ iterations: 1, cache_hit_rate: -0.2 }).cacheHitPercent, 0);
+});
+
+test('planSteps 优先读取 data.steps，仅 running 时回退 arguments.steps 并按后端规则归一化', () => {
+  const fromData = planSteps({
+    name: 'update_agent_plan',
+    status: 'done',
+    arguments: { steps: [{ title: '旧参数', status: 'pending' }] },
+    data: {
+      steps: [
+        { id: '1', title: ' 排查日志 ', status: 'COMPLETED', note: '  发现 2 处告警 ' },
+        { content: '补建角色卡', status: 'IN_PROGRESS', note: '' },
+        '跳过空步骤前的字符串步骤',
+        { title: '   ', status: 'pending' },
+        { title: '未知状态归待办', status: 'weird', note: '  说明  ' },
+        { title: '跳过项', status: 'skipped' },
+      ],
+    },
+  });
+  assert.deepEqual(fromData, [
+    { id: '1', title: '排查日志', status: 'completed', note: '发现 2 处告警' },
+    { id: '2', title: '补建角色卡', status: 'in_progress', note: '' },
+    { id: '3', title: '跳过空步骤前的字符串步骤', status: 'pending', note: '' },
+    { id: '4', title: '未知状态归待办', status: 'pending', note: '说明' },
+    { id: '5', title: '跳过项', status: 'skipped', note: '' },
+  ]);
+  assert.deepEqual(planProgress(fromData), { done: 2, total: 5 });
+
+  // running 且无 data.steps 时退回 arguments.steps
+  const runningFallback = planSteps({
+    name: 'update_agent_plan',
+    status: 'running',
+    arguments: { steps: [{ title: '读取源码', status: 'in_progress' }] },
+  });
+  assert.deepEqual(runningFallback, [{ id: '1', title: '读取源码', status: 'in_progress', note: '' }]);
+
+  // 非 running 且无 data.steps 时不退回 arguments.steps
+  assert.equal(
+    planSteps({
+      name: 'update_agent_plan',
+      status: 'failed',
+      arguments: { steps: [{ title: '失败参数', status: 'pending' }] },
+    }),
+    null,
+  );
+  // 空步骤与非计划工具返回 null
+  assert.equal(planSteps({ name: 'update_agent_plan', status: 'done', data: { steps: [{ title: '  ' }] } }), null);
+  assert.equal(planSteps({ name: 'read_project_file', status: 'done', data: { steps: ['x'] } }), null);
+  assert.equal(planSteps(null), null);
+  assert.deepEqual(planProgress(null), { done: 0, total: 0 });
+});
+
+test('计划状态文案走 i18n，中英文完整对齐', () => {
+  const zh = fs.readFileSync(new URL('../renderer/src/i18n/zh.ts', import.meta.url), 'utf8');
+  const en = fs.readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');
+  for (const status of PLAN_STATUSES) {
+    const key = `agent_page_plan_status_${status}`;
+    assert.match(zh, new RegExp(`\\b${key}:`));
+    assert.match(en, new RegExp(`\\b${key}:`));
+  }
 });
 
