@@ -28,6 +28,22 @@ DEFAULT_THINK_LOG_CHARS = 2000
 _DATE_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
 _VALID_STATUS = {"running", "ok", "warning", "error"}
+_SECRET_PATTERNS = (
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._\-+/=]{12,}"), r"\1***"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "sk-***"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}\b"), "AIza***"),
+    (re.compile(r"""(?i)\b(api[_-]?key|x-api-key)(["']?\s*[:=]\s*["']?)[A-Za-z0-9._\-]{12,}"""), r"\1\2***"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """对日志中可能混入的密钥/令牌做轻量脱敏。"""
+    if not text:
+        return ""
+    masked = text
+    for pattern, replacement in _SECRET_PATTERNS:
+        masked = pattern.sub(replacement, masked)
+    return masked
 
 
 def clip_utf8(text: str, limit: int) -> str:
@@ -129,10 +145,11 @@ def _merge_reasons(existing: str, extras: list[str]) -> str:
 
 
 def _format_warn(trace_id: str, reason: str, response_text: str, think: str) -> str:
-    response_head = response_text[:300]
-    think_tail = think[-300:] if think else ""
+    response_head = redact_secrets(response_text[:300])
+    think_tail = redact_secrets(think[-300:]) if think else ""
+    safe_reason = redact_secrets(reason)
     return (
-        f"[LLM][WARN] id={trace_id} reason={reason}\n"
+        f"[LLM][WARN] id={trace_id} reason={safe_reason}\n"
         f"返回: {response_head}\n"
         f"思考末尾: {think_tail}"
     )
@@ -285,7 +302,11 @@ class LlmTraceStore:
             )
         if log:
             _log("info", req_line)
-            _log("debug", f"[LLM][PAYLOAD] id={trace_id} {preview}")
+            clipped_payload = clip_utf8(preview, CHUNK_PREVIEW_BYTES)
+            payload_bytes = len(preview.encode("utf-8", errors="replace"))
+            if len(clipped_payload) < len(preview):
+                clipped_payload = f"{clipped_payload}...(已截断，原长 {payload_bytes} 字节)"
+            _log("debug", f"[LLM][PAYLOAD] id={trace_id} {redact_secrets(clipped_payload)}")
         return trace_id
 
     def append_think(self, trace_id: str, delta: str) -> None:
@@ -321,6 +342,8 @@ class LlmTraceStore:
             record = self._items.get(str(trace_id))
             if record is not None:
                 record.warning_reason = _merge_reasons(record.warning_reason, [reason_text])
+                if record.status == "ok":
+                    record.status = "warning"
                 if response and len(response) >= len(record.response_text):
                     record.response_text = clip_utf8(response, RESPONSE_BYTES)
                 if think_text and len(think_text) >= len(record.think):
@@ -464,7 +487,16 @@ class LlmTraceStore:
 
     def _evict(self) -> None:
         while len(self._order) > self._capacity:
-            old = self._order.pop(0)
+            # 优先淘汰最旧的已完成记录，避免慢请求仍在 running 时被高频快请求挤掉。
+            victim_idx = next(
+                (
+                    idx
+                    for idx, tid in enumerate(self._order)
+                    if (rec := self._items.get(tid)) is None or rec.status != "running"
+                ),
+                0,
+            )
+            old = self._order.pop(victim_idx)
             self._items.pop(old, None)
             self._full_inputs.pop(old, None)
 
@@ -499,7 +531,7 @@ class LlmTraceStore:
         think_chars: int,
     ) -> None:
         if full_think:
-            body = _format_think(full_think, think_chars)
+            body = redact_secrets(_format_think(full_think, think_chars))
             _log(
                 "info",
                 f"[LLM][THINK] id={record.trace_id} label={record.label or '-'} {body}",

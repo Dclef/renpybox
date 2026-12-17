@@ -27,15 +27,18 @@
     noticeUntil = hold ? Date.now() + 5000 : 0;
   }
 
+  // 同时兼容 app.log（[时间] [WARNING]）与 desktop.log（2026-12-17T...Z [WARN]）两种记录头。
+  const RECORD_START_RE = /^(?:\[[^\]]*\]\s+|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s]*\s+)?\[(DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL)\]/i;
+
   function isRecordStart(line) {
-    return /^\[[^\]]*\] \[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]/.test(line)
-      || /^\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]/.test(line);
+    return RECORD_START_RE.test(line);
   }
 
   function levelOf(line) {
-    const match = line.match(/^\[[^\]]*\] \[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]/)
-      || line.match(/^\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]/);
-    return match ? match[1] : '';
+    const match = line.match(RECORD_START_RE);
+    if (!match) return '';
+    const level = match[1].toUpperCase();
+    return level === 'WARN' ? 'WARNING' : level;
   }
 
   function groupLog(raw) {

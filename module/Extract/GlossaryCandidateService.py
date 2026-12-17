@@ -532,6 +532,7 @@ class GlossaryCandidateService(Base):
         self._resume_results: dict[int, tuple[bool, Any]] = {}
         self._checkpoint_diagnostics: list[str] = []
         self._chunk_outcomes: dict[int, dict[str, Any]] = {}
+        self._active_trace_ids: dict[int, str] = {}
 
     # ------------------------------------------------------------------ run
 
@@ -1551,16 +1552,40 @@ class GlossaryCandidateService(Base):
                                     results[index] = (True, rows)
                         self.progress.set_checkpoint(self._checkpoint.metadata())
                     note = self._chunk_outcomes.pop(index, None)
+                    active_trace_id = self._active_trace_ids.pop(index, "")
                     if not isinstance(note, dict):
+                        warning_text = rows if isinstance(rows, str) and not success else ""
+                        if active_trace_id and not success:
+                            # 超时分块的工作线程可能仍在阻塞，先把 trace 收尾为 error，避免界面点开看不到详情。
+                            api = self._llm_trace_api()
+                            if api is not None:
+                                getter = getattr(api, "get", None)
+                                current_record = getter(active_trace_id) if callable(getter) else None
+                                if current_record is None or getattr(current_record, "status", "") == "running":
+                                    self._finish_chunk_trace(
+                                        api,
+                                        active_trace_id,
+                                        {
+                                            "status": "error",
+                                            "warning_reason": warning_text or "分块超时",
+                                            "response_text": "",
+                                            "candidate_count": 0,
+                                            "rejected_count": 0,
+                                            "empty_response": False,
+                                            "parse_failed": False,
+                                        },
+                                    )
                         note = {
                             "status": "ok" if success else "error",
-                            "warning_reason": rows if isinstance(rows, str) and not success else "",
+                            "warning_reason": warning_text,
                             "candidate_count": len(rows) if success and isinstance(rows, list) else 0,
                             "rejected_count": 0,
-                            "trace_id": "",
+                            "trace_id": active_trace_id,
                         }
                     elif not success:
                         note = dict(note)
+                        if not note.get("trace_id") and active_trace_id:
+                            note["trace_id"] = active_trace_id
                         note["status"] = "error"
                         if isinstance(rows, str):
                             note["warning_reason"] = rows
@@ -1777,6 +1802,7 @@ class GlossaryCandidateService(Base):
         )
         messages = self._build_prompt(chunk)
         trace_id, trace_api = self._begin_chunk_trace(index, chunk, messages)
+        self._active_trace_ids[index] = trace_id
         state: dict[str, Any] = {
             "status": "error",
             "candidate_count": 0,

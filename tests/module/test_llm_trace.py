@@ -549,3 +549,147 @@ def test_agent_trace_records_success_failure_and_can_opt_out(monkeypatch: pytest
     assert recorded[0].error_message
     assert any(msg.startswith("[LLM][WARN]") for msg in llm_logs.of("WARNING"))
     get_llm_trace_store().clear()
+
+
+def test_evict_preserves_running_trace_when_finished_traces_exist() -> None:
+    store = LlmTraceStore(capacity=2)
+    slow = store.begin(caller="workbench_worldbook", label="slow", log=False)
+    fast1 = store.begin(caller="translate", label="f1", log=False)
+    store.finish(fast1, status="ok", response_text="ok", log=False)
+    fast2 = store.begin(caller="translate", label="f2", log=False)
+    store.finish(fast2, status="ok", response_text="ok", log=False)
+
+    assert store.get(slow) is not None
+    assert store.get(fast1) is None
+    assert store.get(fast2) is not None
+    closed = store.finish(slow, status="ok", think="慢请求思考", response_text="done", log=False)
+    assert closed is not None and closed.think == "慢请求思考"
+
+
+def test_debug_payload_is_capped_and_redacts_secrets(llm_logs: _CaptureLog) -> None:
+    store = LlmTraceStore(capacity=4)
+    secret_a = "sk-1234567890abcdefghijklmnop"
+    secret_b = "Bearer tok_secret_abcdefghijklmno"
+    huge_payload = f"auth={secret_b} key={secret_a} " + ("A" * 40000)
+    tid = store.begin(caller="glossary", label="big", chunk_preview=huge_payload)
+    store.finish(
+        tid,
+        status="warning",
+        think=f"token {secret_b}",
+        response_text=f"leaked {secret_a}",
+        warning_reason=f"upstream {secret_a}",
+    )
+
+    debug_lines = llm_logs.of("DEBUG")
+    assert len(debug_lines) == 1
+    assert "已截断" in debug_lines[0]
+    assert len(debug_lines[0].encode("utf-8")) < 20000
+    all_logs = "\n".join(msg for _lvl, msg in llm_logs.lines)
+    assert secret_a not in all_logs
+    assert "tok_secret_abcdefghijklmno" not in all_logs
+
+
+def test_note_warning_upgrades_ok_trace_and_workbench_parse_failure_logs_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    llm_logs: _CaptureLog,
+) -> None:
+    from module.Workbench.AnalysisService import AnalysisServiceError, WorkbenchAnalysisService
+
+    get_llm_trace_store().clear()
+    service = WorkbenchAnalysisService()
+    monkeypatch.setattr(
+        TaskRequester,
+        "request",
+        lambda self, messages, *, response_shape="none": (False, "分析思考", "not valid json {{{", 12, 8),
+    )
+    with pytest.raises(AnalysisServiceError) as exc_info:
+        service.generate_worldbook_draft(
+            Config(),
+            {"api_format": Base.APIFormat.OPENAI, "api_url": "https://example.invalid", "model": "m"},
+            "current",
+            [],
+            [],
+        )
+    tid = exc_info.value.trace_id
+    assert tid
+    record = get_llm_trace_store().get(tid)
+    assert record is not None
+    assert record.status == "warning"
+    assert "世界观草稿解析失败" in record.warning_reason
+    assert any("[LLM][WARN]" in msg and tid in msg for msg in llm_logs.of("WARNING"))
+    get_llm_trace_store().clear()
+
+
+def test_cancelled_translate_trace_closes_without_warning_spam(
+    monkeypatch: pytest.MonkeyPatch,
+    llm_logs: _CaptureLog,
+) -> None:
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: True))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+    requester.request([{"role": "user", "content": "Hello"}])
+    traces = get_llm_trace_store().list_recent(caller="translate")
+    assert len(traces) == 1
+    assert traces[0].status == "warning"
+    assert "用户取消" in traces[0].warning_reason
+    assert not llm_logs.of("WARNING")
+    get_llm_trace_store().clear()
+
+
+def test_glossary_timeout_chunk_preserves_trace_id(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import threading
+    import module.Extract.GlossaryCandidateService as glossary_module
+    from module.Extract.GlossaryCandidateService import GlossaryCandidateService
+
+    get_llm_trace_store().clear()
+    release = threading.Event()
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "story.rpy").write_text('e "Luma walked into Eastwatch."\n', encoding="utf-8")
+
+    class HangingRequester:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None, **kwargs):
+            if callable(on_reasoning_delta):
+                on_reasoning_delta("超时前的部分思考")
+            release.wait(timeout=1.5)
+            return SimpleNamespace(success=False, text="", error_code="CANCELLED", error_message="cancelled")
+
+        def cancel(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(glossary_module, "AgentRequester", HangingRequester)
+    svc = GlossaryCandidateService(
+        config=Config(),
+        target_path=game,
+        platform={"api_format": "OpenAI", "api_url": "http://localhost", "model": "fake"},
+    )
+    svc.CHUNK_CONCURRENCY = 1
+    svc.CHUNK_TIMEOUT_SECONDS = 0.08
+    svc.CLOSE_TIMEOUT_SECONDS = 0.05
+    try:
+        svc.run()
+        recent = svc.progress.snapshot()["recent_chunks"]
+        assert recent and recent[0]["trace_id"]
+        trace = get_llm_trace_store().get(recent[0]["trace_id"])
+        assert trace is not None
+        assert trace.status == "error"
+        assert "超时前的部分思考" in trace.think
+    finally:
+        release.set()
+        get_llm_trace_store().clear()

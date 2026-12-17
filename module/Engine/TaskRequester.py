@@ -772,6 +772,8 @@ class TaskRequester(Base):
                 empty_response = empty_response,
                 upstream_error = upstream_error,
                 config = getattr(self, "config", None),
+                # 用户主动停止会同时中止所有并发请求，只在内存闭环 trace，不在日志刷一排 WARNING。
+                log = not cancelled,
             )
         except Exception:
             return
