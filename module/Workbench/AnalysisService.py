@@ -50,14 +50,17 @@ class AnalysisResult:
     worldbook_raw: str = ""
     character_raw: list[str] = field(default_factory = list)
     source_summary: str = ""
+    trace_ids: list[str] = field(default_factory = list)
+    last_trace_id: str = ""
 
 
 class AnalysisServiceError(RuntimeError):
     """工作台分析异常。"""
 
-    def __init__(self, message: str, *, raw_response: str = "") -> None:
+    def __init__(self, message: str, *, raw_response: str = "", trace_id: str = "") -> None:
         super().__init__(message)
         self.raw_response = raw_response
+        self.trace_id = trace_id
 
 
 class WorkbenchAnalysisService(Base):
@@ -121,7 +124,11 @@ class WorkbenchAnalysisService(Base):
         self.scanner = CharacterScanner()
         self.progress_callback: WorkbenchAnalysisService.ProgressCallback | None = None
         self._progress_lock = threading.Lock()
+        self._trace_lock = threading.Lock()
         self._started_at = 0.0
+        self._last_think: str = ""
+        self._last_trace_id: str = ""
+        self._trace_ids: list[str] = []
         # 本次分析语料全文，用于核对模型给出的别名是否真的在源码里出现。
         self._evidence_text = ""
 
@@ -207,17 +214,24 @@ class WorkbenchAnalysisService(Base):
             raise AnalysisServiceError("当前接口未配置模型名称。")
         return platform
 
+    def _snapshot_traces(self) -> tuple[list[str], str]:
+        with self._trace_lock:
+            trace_ids = list(self._trace_ids)
+            last_id = self._last_trace_id or (trace_ids[-1] if trace_ids else "")
+        return trace_ids, last_id
+
     def analyze_all(
         self,
         config: Config,
         scope: str,
         *,
         engine_reserved: bool = False,
+        force_rescan: bool = False,
     ) -> AnalysisResult:
         """生成世界观和角色卡草稿。"""
         scope = normalize_analysis_scope(scope)
         platform = self.ensure_analysis_ready(config, engine_reserved = engine_reserved)
-        items, candidates, source_summary = self._prepare_analysis(config, scope)
+        items, candidates, source_summary = self._prepare_analysis(config, scope, force_rescan = force_rescan)
         worldbook_draft, worldbook_raw = self.generate_worldbook_draft(
             config = config,
             platform = platform,
@@ -236,6 +250,7 @@ class WorkbenchAnalysisService(Base):
             Localizer.get().workbench_progress_complete.format(worlds = 1, count = len(character_drafts)),
             100,
         )
+        trace_ids, last_trace_id = self._snapshot_traces()
         return AnalysisResult(
             scope = scope,
             worldbook_draft = worldbook_draft,
@@ -243,6 +258,8 @@ class WorkbenchAnalysisService(Base):
             worldbook_raw = worldbook_raw,
             character_raw = character_raw,
             source_summary = source_summary,
+            trace_ids = trace_ids,
+            last_trace_id = last_trace_id,
         )
 
     def generate_worldbook_only(
@@ -251,11 +268,12 @@ class WorkbenchAnalysisService(Base):
         scope: str,
         *,
         engine_reserved: bool = False,
+        force_rescan: bool = False,
     ) -> AnalysisResult:
         """仅生成世界观草稿。"""
         scope = normalize_analysis_scope(scope)
         platform = self.ensure_analysis_ready(config, engine_reserved = engine_reserved)
-        items, candidates, source_summary = self._prepare_analysis(config, scope)
+        items, candidates, source_summary = self._prepare_analysis(config, scope, force_rescan = force_rescan)
         worldbook_draft, worldbook_raw = self.generate_worldbook_draft(
             config = config,
             platform = platform,
@@ -267,6 +285,7 @@ class WorkbenchAnalysisService(Base):
             Localizer.get().workbench_progress_complete.format(worlds = 1, count = 0),
             100,
         )
+        trace_ids, last_trace_id = self._snapshot_traces()
         return AnalysisResult(
             scope = scope,
             worldbook_draft = worldbook_draft,
@@ -274,12 +293,16 @@ class WorkbenchAnalysisService(Base):
             worldbook_raw = worldbook_raw,
             character_raw = [],
             source_summary = source_summary,
+            trace_ids = trace_ids,
+            last_trace_id = last_trace_id,
         )
 
     def _prepare_analysis(
         self,
         config: Config,
         scope: str,
+        *,
+        force_rescan: bool = False,
     ) -> tuple[list[CacheItem], list[CharacterCandidate], str]:
         """载入语料并扫描角色候选，同时把阶段与百分比推给界面。"""
         self._started_at = time.perf_counter()
@@ -296,12 +319,21 @@ class WorkbenchAnalysisService(Base):
             8,
         )
         started_at = time.perf_counter()
-        candidates = self.scanner.build_candidates(
-            config,
-            items,
-            self.resolve_project_root(config),
-            self._report_progress,
-        )
+        if force_rescan:
+            candidates = self.scanner.build_candidates(
+                config,
+                items,
+                self.resolve_project_root(config),
+                self._report_progress,
+                force_rescan = True,
+            )
+        else:
+            candidates = self.scanner.build_candidates(
+                config,
+                items,
+                self.resolve_project_root(config),
+                self._report_progress,
+            )
         self.info(
             f"[Workbench] 角色候选完成：{len(candidates)} 个，"
             f"耗时 {time.perf_counter() - started_at:.1f}s"
@@ -315,11 +347,12 @@ class WorkbenchAnalysisService(Base):
         card_id: str | None = None,
         *,
         engine_reserved: bool = False,
+        force_rescan: bool = False,
     ) -> AnalysisResult:
         """生成角色卡草稿，可选单角色。"""
         scope = normalize_analysis_scope(scope)
         platform = self.ensure_analysis_ready(config, engine_reserved = engine_reserved)
-        items, candidates, source_summary = self._prepare_analysis(config, scope)
+        items, candidates, source_summary = self._prepare_analysis(config, scope, force_rescan = force_rescan)
         identity_candidates = list(candidates)
         if normalize_text(card_id) != "":
             normalized_cards = normalize_character_cards(getattr(config, "renpy_workbench_character_cards", []))
@@ -344,6 +377,7 @@ class WorkbenchAnalysisService(Base):
             Localizer.get().workbench_progress_complete.format(worlds = 0, count = len(character_drafts)),
             100,
         )
+        trace_ids, last_trace_id = self._snapshot_traces()
         return AnalysisResult(
             scope = scope,
             worldbook_draft = {},
@@ -351,6 +385,8 @@ class WorkbenchAnalysisService(Base):
             worldbook_raw = "",
             character_raw = character_raw,
             source_summary = source_summary,
+            trace_ids = trace_ids,
+            last_trace_id = last_trace_id,
         )
 
     def filter_single_candidate(
@@ -730,12 +766,21 @@ class WorkbenchAnalysisService(Base):
         *,
         round_index: int = 0,
         label: str = "AI 分析",
+        caller: str = "",
     ) -> str:
         """发起一次 JSON 文本请求，并把思考片段/用量/耗时写进日志。"""
         text, _input_tokens, _output_tokens = self.request_json_text_verbose(
-            config, platform, prompt, round_index = round_index, label = label,
+            config, platform, prompt, round_index = round_index, label = label, caller = caller,
         )
         return text
+
+    @staticmethod
+    def _infer_trace_caller(label: str, caller: str) -> str:
+        if caller:
+            return caller
+        if "世界观" in str(label or ""):
+            return "workbench_worldbook"
+        return "workbench_character"
 
     def request_json_text_verbose(
         self,
@@ -745,42 +790,266 @@ class WorkbenchAnalysisService(Base):
         *,
         round_index: int = 0,
         label: str = "AI 分析",
+        caller: str = "",
     ) -> tuple[str, int, int]:
-        """同 request_json_text，但额外返回 (文本, 输入 tokens, 输出 tokens)。"""
+        """同 request_json_text，但额外返回 (文本, 输入 tokens, 输出 tokens)，并接入 LlmTrace。"""
+        from module.Engine.LlmTrace import get_llm_trace_store
+
         request_platform = build_analysis_platform(
             platform,
             lambda message: self.info(f"[Workbench] {label} {message}"),
         )
         requester = TaskRequester(config, request_platform, round_index)
-        self.info(f"[Workbench] {label} 请求：prompt {len(prompt)} 字，首行 {prompt.splitlines()[0][:60]}")
+        setattr(requester, "_disable_translate_trace", True)
+        trace_caller = self._infer_trace_caller(label, caller)
+        trace_store = get_llm_trace_store()
+        trace_id = trace_store.begin(
+            caller = trace_caller,
+            label = label,
+            model = str(request_platform.get("model", "") or ""),
+            input_items = 1,
+            input_bytes = len(prompt.encode("utf-8", errors = "replace")),
+            sources = [],
+            chunk_preview = prompt,
+            config = config,
+        )
+        with self._trace_lock:
+            self._last_trace_id = trace_id
+            self._trace_ids.append(trace_id)
+
+        first_line = prompt.splitlines()[0][:60] if prompt else ""
+        self.info(f"[Workbench] {label} 请求：prompt {len(prompt)} 字，首行 {first_line}")
         started_at = time.perf_counter()
-        # 界面要能看到模型正在想什么：下面这段只要走流式，就会把增量写进这个缓冲。
-        LiveActivity.begin(f"{label} · prompt {len(prompt)} 字")
+        LiveActivity.begin(f"{label} · prompt {len(prompt)} 字", trace_id = trace_id)
         try:
             with request_progress(self.info, f"[Workbench] {label}"):
                 skip, response_think, response_text, input_tokens, output_tokens = requester.request(
-                [
-                    {
-                        "role": "user",
-                        "content": prompt,
-                    }
-                ],
-                response_shape = "none",
+                    [
+                        {
+                            "role": "user",
+                            "content": prompt,
+                        }
+                    ],
+                    response_shape = "none",
+                )
+        except Exception as exc:
+            elapsed = time.perf_counter() - started_at
+            trace_store.finish(
+                trace_id,
+                status = "error",
+                error_message = str(exc),
+                warning_reason = str(exc),
+                elapsed_s = elapsed,
+                config = config,
+                upstream_error = True,
             )
+            raise
         finally:
             LiveActivity.finish()
-        # 思考内容只写日志的话界面上什么都看不到；挂到实例上，让调用方能把它带回前端。
-        self._last_think = str(response_think or "")
+        elapsed = time.perf_counter() - started_at
+        think_text = str(response_think or "")
+        body_text = response_text if isinstance(response_text, str) else ""
+        self._last_think = think_text
         self._log_model_exchange(
             label,
-            response_think,
+            think_text,
             input_tokens,
             output_tokens,
-            time.perf_counter() - started_at,
+            elapsed,
         )
-        if skip or not isinstance(response_text, str) or response_text.strip() == "":
-            raise AnalysisServiceError("AI 分析接口返回为空，请稍后重试。")
-        return response_text.strip(), input_tokens, output_tokens
+        if skip or not isinstance(response_text, str) or body_text.strip() == "":
+            trace_store.finish(
+                trace_id,
+                status = "warning" if not skip else "error",
+                think = think_text,
+                response_text = body_text,
+                input_tokens = input_tokens,
+                output_tokens = output_tokens,
+                warning_reason = "AI 分析接口返回为空",
+                error_message = "AI 分析接口返回为空，请稍后重试。" if skip else "",
+                elapsed_s = elapsed,
+                config = config,
+                empty_response = True,
+                upstream_error = bool(skip),
+            )
+            raise AnalysisServiceError("AI 分析接口返回为空，请稍后重试。", trace_id = trace_id)
+        trace_store.finish(
+            trace_id,
+            status = "ok",
+            think = think_text,
+            response_text = body_text.strip(),
+            output_count = 1,
+            input_tokens = input_tokens,
+            output_tokens = output_tokens,
+            elapsed_s = elapsed,
+            config = config,
+        )
+        return body_text.strip(), input_tokens, output_tokens
+
+    def extract_characters_from_worldbook(
+        self,
+        config: Config,
+        platform: dict[str, Any],
+        worldbook: dict[str, Any],
+        existing_cards: Sequence[dict[str, Any]] | None = None,
+        items: Sequence[CacheItem] | None = None,
+        *,
+        refine: bool = False,
+    ) -> dict[str, Any]:
+        """从已生成/已编辑的世界观文本中提取缺失角色，反查台词样本并构建草稿卡。"""
+        from module.Engine.LlmTrace import get_llm_trace_store
+        from module.Workbench.CharacterImportService import collect_sample_lines_for_names
+
+        normalized_world = normalize_worldbook(worldbook)
+        world_lines = [
+            f"{key}: {value}"
+            for key, value in normalized_world.items()
+            if normalize_text(value)
+        ]
+        if not world_lines:
+            raise AnalysisServiceError("当前世界观内容为空，无法从中补建角色卡。")
+
+        existing_list = normalize_character_cards(list(existing_cards or []))
+        existing_names: set[str] = set()
+        for card in existing_list:
+            for token in [card.get("name", ""), card.get("name_translation", ""), *(card.get("aliases", []) or [])]:
+                cleaned = normalize_text(token).casefold()
+                if cleaned:
+                    existing_names.add(cleaned)
+
+        prompt = (
+            "请阅读下面这份游戏的中文/双语世界观设定文本，提取其中提到的所有主要和次要人物，\n"
+            "仅返回严格 JSON（数组或 {\"characters\": [...]} 对象，不要附带任何解释）：\n"
+            "每个人物包含字段：\n"
+            "- name: 角色原名（优先英文/日文原名；若世界观只给了中文名则填该名字）\n"
+            "- name_translation: 中文译名（可空）\n"
+            "- aliases: 别名或称呼列表（字符串数组）\n"
+            "- identity: 身份定位\n"
+            "- personality: 性格特点\n"
+            "- speech_style: 说话语气或口癖（可空）\n"
+            "- faction: 所属阵营/势力（可空）\n"
+            "- relationship_notes: 人物关系简述（可空）\n"
+            "- summary: 补充说明（可空）\n\n"
+            "=== 世界观设定 ===\n"
+            + "\n".join(world_lines)
+        )
+
+        raw = self.request_json_text(
+            config,
+            platform,
+            prompt,
+            label = "从世界观补建角色卡",
+            caller = "workbench_character",
+        )
+        trace_id = self._last_trace_id
+        try:
+            parsed = repair.loads(raw)
+        except Exception as exc:
+            if trace_id:
+                get_llm_trace_store().note_warning(
+                    trace_id,
+                    f"世界观角色提取 JSON 解析失败: {exc}",
+                    response_text = raw,
+                    think = self._last_think,
+                    config = config,
+                )
+            raise AnalysisServiceError(f"世界观角色提取解析失败：{exc}", raw_response = raw, trace_id = trace_id) from exc
+
+        if isinstance(parsed, dict):
+            raw_list = parsed.get("characters") or parsed.get("items") or parsed.get("roles") or []
+        elif isinstance(parsed, list):
+            raw_list = parsed
+        else:
+            raw_list = []
+
+        if not isinstance(raw_list, list):
+            raise AnalysisServiceError("世界观角色提取结果格式无效。", raw_response = raw, trace_id = trace_id)
+
+        project_root = self.resolve_project_root(config)
+        pending_cards: list[dict[str, Any]] = []
+        skipped_existing: list[str] = []
+        seen_new: set[str] = set()
+
+        for entry in raw_list:
+            if not isinstance(entry, dict):
+                continue
+            name = normalize_text(entry.get("name", "")) or normalize_text(entry.get("name_translation", ""))
+            if not name:
+                continue
+            name_translation = normalize_text(entry.get("name_translation", ""))
+            aliases = self._string_list(entry.get("aliases", []))
+            candidate_keys = {
+                normalize_text(tok).casefold()
+                for tok in [name, name_translation, *aliases]
+                if normalize_text(tok)
+            }
+            if candidate_keys & existing_names:
+                skipped_existing.append(name)
+                continue
+            if candidate_keys & seen_new:
+                continue
+            seen_new.update(candidate_keys)
+
+            summary = normalize_text(entry.get("summary", ""))
+            prompt_notes = normalize_text(entry.get("prompt_notes", ""))
+            if summary and summary not in prompt_notes:
+                prompt_notes = f"{prompt_notes}\n{summary}".strip() if prompt_notes else summary
+
+            card = normalize_character_card({
+                "name": name,
+                "name_translation": name_translation,
+                "aliases": aliases,
+                "match_keywords": normalize_text_list([name] + aliases),
+                "identity": normalize_text(entry.get("identity", "")),
+                "personality": normalize_text(entry.get("personality", "")),
+                "speech_style": normalize_text(entry.get("speech_style", "")),
+                "faction": normalize_text(entry.get("faction", "")),
+                "relationship_notes": normalize_text(entry.get("relationship_notes", "")),
+                "prompt_notes": prompt_notes,
+                "enabled": True,
+            })
+            pending_cards.append(card)
+
+        if pending_cards:
+            samples_map = collect_sample_lines_for_names(
+                [card["name"] for card in pending_cards],
+                items = items,
+                project_root = project_root,
+            )
+            for card in pending_cards:
+                found = samples_map.get(card["name"], [])
+                if found:
+                    card["sample_lines"] = found[:12]
+
+        if refine and pending_cards:
+            refine_candidates = [
+                CharacterCandidate(
+                    name = card["name"],
+                    aliases = list(card.get("aliases", [])),
+                    match_keywords = list(card.get("match_keywords", [])),
+                    sample_lines = list(card.get("sample_lines", [])),
+                    name_translation = card.get("name_translation", ""),
+                    line_count = len(card.get("sample_lines", [])),
+                    sample_count = len(card.get("sample_lines", [])),
+                )
+                for card in pending_cards
+            ]
+            refined, _ = self.generate_character_drafts(
+                config = config,
+                platform = platform,
+                scope = ANALYSIS_SCOPE_CURRENT,
+                candidates = refine_candidates,
+                worldbook_draft = normalized_world,
+            )
+            if refined:
+                pending_cards = refined
+
+        return {
+            "drafts": pending_cards,
+            "skipped_existing": skipped_existing,
+            "total_extracted": len(pending_cards) + len(skipped_existing),
+            "trace_id": trace_id,
+        }
 
     def generate_worldbook_draft(
         self,

@@ -251,6 +251,30 @@ class ExtractionCheckpoint:
             self._diagnose(str(exc) if isinstance(exc, CheckpointError) else "io_error", disable=True)
             return {}
 
+    def peek(self, *, resume: bool = True, force: bool = False) -> dict[int, list[dict[str, Any]]]:
+        """只读版 ``begin``：返回可复用的分块结果，不加锁，也不写任何文件。
+
+        供预估使用。用户只是打开预估弹窗或切换模式，不能因此清掉已有断点。
+        ``_write`` 用 ``os.replace`` 原子替换，无锁读取不会读到半份文件。
+        """
+        if not resume or force:
+            return {}
+        try:
+            self._safe_root()
+            data = self._read()
+        except CheckpointError as exc:
+            self._diagnose(str(exc))
+            self.status = 'incompatible' if str(exc) in {'version_mismatch', 'identity_mismatch'} else 'corrupt'
+            return {}
+        except (OSError, ValueError):
+            self._diagnose("io_error")
+            return {}
+        if data is None or data["complete"]:
+            return {}
+        self.saved_count = len(data["successes"])
+        self.status = "resumed" if self.saved_count else "new"
+        return {int(key): record["entries"] for key, record in data["successes"].items()}
+
     def _current(self) -> dict[str, Any]:
         data = self._read()
         if data is None or data["generation"] != self.generation or data["complete"]:

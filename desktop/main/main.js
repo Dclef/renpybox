@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdirSync, existsSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { Sidecar, SIDECAR_PORT, SIDECAR_URL } from './sidecar.js';
 import { createLogger } from './logger.js';
 import { readLogTail } from './log-reader.js';
@@ -251,6 +251,39 @@ ipcMain.handle('sidecar:info', () => ({
   electron: process.versions.electron,
   chrome: process.versions.chrome,
 }));
+const AGENT_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif']);
+ipcMain.handle('agent:upload-path', async (_event, payload = {}) => {
+  const sessionId = String(payload?.session_id || '');
+  const filePath = String(payload?.path || '');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(sessionId)) throw new Error('会话编号不合法');
+  if (!filePath) throw new Error('缺少文件路径');
+  let info;
+  try {
+    info = await stat(filePath);
+  } catch {
+    throw new Error('文件不存在');
+  }
+  if (!info.isFile()) throw new Error('路径不是文件');
+  const extension = path.extname(filePath).slice(1).toLowerCase();
+  if (!AGENT_IMAGE_EXTENSIONS.has(extension)) throw new Error('不支持的图片格式');
+  if (info.size <= 0 || info.size > 20 * 1024 * 1024) throw new Error('图片为空或超过 20MB。');
+  const bytes = await readFile(filePath);
+  const form = new FormData();
+  form.append('session_id', sessionId);
+  form.append('file', new Blob([new Uint8Array(bytes)]), path.basename(filePath));
+  const response = await fetch(`${SIDECAR_URL}/api/agent/upload`, { method: 'POST', body: form });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`;
+    throw new Error(detail);
+  }
+  return {
+    path: String(body.path || ''),
+    name: String(body.name || path.basename(filePath)),
+    width: Number(body.width) || 0,
+    height: Number(body.height) || 0,
+  };
+});
 ipcMain.handle('app:info', async () => {
   try { backendHealth = await sidecar.probe(); } catch { backendHealth = { ok: false, port: SIDECAR_PORT }; }
   return { appVersion: app.getVersion(), packaged: !isDev, logPath: log.path, dataPath, icon: pathToFileURL(appIcon).href, health: { ...backendHealth, port: SIDECAR_PORT } };

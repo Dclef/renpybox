@@ -867,6 +867,51 @@ class LocalizerEN(LocalizerZH):
     agent_inspection_action_refresh_replace_fallback: str = "regenerate the replace_text fallback"
     agent_inspection_action_review_translation: str = "review and apply the translation results"
     agent_inspection_action_check_project_files: str = "check the project for processable scripts"
+    agent_tool_list_project_images_description: str = (
+        "List interface images under the current project's game folder (gui by default). "
+        "Return relative paths, sizes, and whether the background is transparent. Does not modify files."
+    )
+    agent_tool_list_project_images_folder_description: str = (
+        "Subfolder relative to game. Defaults to gui. Absolute paths and .. are rejected."
+    )
+    agent_tool_view_image_description: str = (
+        "View one project image at full size, without scaling. The image is attached to the next "
+        "message. Call this only when you need to see an image, at most two at a time."
+    )
+    agent_tool_view_image_path_description: str = (
+        "Image path relative to the game folder, for example gui/button/start.png."
+    )
+    agent_tool_view_scene_description: str = (
+        "Restore the static stage for a source line, including the background and sprites, and "
+        "attach the background. Static restoration only; do not start the game."
+    )
+    agent_tool_view_scene_text_description: str = "The source line to restore."
+    agent_tool_view_scene_label_description: str = (
+        "Optional. Disambiguates when the same source line appears more than once."
+    )
+    agent_tool_view_scene_file_description: str = (
+        "Source script path relative to the game folder. The translation index cannot look up a "
+        "file from the line, so this is required."
+    )
+    agent_tool_image_attached: str = "An image is attached. Answer using what is in the image."
+    agent_tool_image_whole_view_note: str = (
+        "Full-page view, not scaled. For a local detail, ask the user to describe the position and send a screenshot."
+    )
+    agent_tool_vision_required: str = (
+        "Image input is disabled in this Agent API's configuration, so images cannot be viewed. "
+        "Switch to a vision-capable API or enable the vision option in its configuration."
+    )
+    agent_tool_image_invalid_path: str = "The image path is outside the current project's game folder."
+    agent_tool_image_unsupported: str = "Only png, jpg, jpeg, webp, bmp, and gif are supported."
+    agent_tool_image_not_found: str = "That image could not be found."
+    agent_tool_image_text_required: str = "The source line is required."
+    agent_tool_image_file_required: str = (
+        "The source script path is required. The index cannot look up a file from the line."
+    )
+    agent_tool_image_line_not_found: str = "That line was not found in the source script."
+    agent_tool_image_listed: str = "Folder {folder} has {total} images."
+    agent_tool_image_viewed: str = "{path} ({width}x{height})"
+    agent_tool_image_scene_restored: str = "Restored the stage for {file} line {line}."
     agent_system_prompt: str = (
         "You are the RenpyBox project assistant. Use only the tools currently provided.\n"
         "Only call set_project(path) when the user explicitly provides a path. Other tools have no path "
@@ -928,8 +973,53 @@ class LocalizerEN(LocalizerZH):
         "The glossary and do_not_translate fields returned by read_translation_batch are binding for "
         "this batch: always use the given term translations, and keep do-not-translate items verbatim. "
         "If entries are rolled back because they did not follow the glossary, fix them using the "
-        "returned glossary_failures list and write them again instead of retrying unchanged."
+        "returned glossary_failures list and write them again instead of retrying unchanged.\n"
+        "Image rules: list_project_images only lists files and does not view them. Images returned by "
+        "view_image and view_scene are attached to the next message. After looking, describe the "
+        "conclusion in text and do not call the same image again. View at most two images at a time. "
+        "Do not request crops or zoom; ask the user to screenshot local details. The same applies to "
+        "images the user sends.\n"
+        "Localization Harness capabilities: you can directly use read-only source exploration "
+        "(list_project_files / read_project_file / grep_project_files), workspace/log/LLM trace "
+        "observability (get_app_workspace_state / read_recent_logs / list_llm_traces / get_llm_trace), "
+        "full character card & worldbook CRUD (list_character_cards / get_character_card / "
+        "upsert_character_card / delete_character_card / extract_characters_from_worldbook / "
+        "import_characters_from_glossary / get_worldbook / update_worldbook), lexicon CRUD "
+        "(list_glossary / upsert_glossary_entries / delete_glossary_entries / list_preserve / "
+        "upsert_preserve_entries / delete_preserve_entries / scan_preserve_variables), "
+        "snapshot-protected tl editing and rollback (edit_tl_file / list_tl_snapshots / "
+        "restore_tl_snapshot), and task planning (update_agent_plan). For complex investigations or "
+        "batch edits, inspect state/source/traces first, plan steps, edit only under snapshot "
+        "protection, and verify afterward. Never modify game source files."
     )
+
+    # Agent Harness tool descriptions
+    agent_tool_list_character_cards_description: str = "List formal character cards and pending drafts in the current project."
+    agent_tool_get_character_card_description: str = "Read one full character card by id, name, or alias."
+    agent_tool_upsert_character_card_description: str = "Create or update one or more formal character cards in project assets."
+    agent_tool_delete_character_card_description: str = "Delete a formal character card by id or exact name."
+    agent_tool_extract_characters_from_worldbook_description: str = "Extract missing characters from the current worldbook and create character cards."
+    agent_tool_import_characters_from_glossary_description: str = "Import character cards from glossary entries (defaults to character-type rows or selected_srcs)."
+    agent_tool_get_worldbook_description: str = "Read the current project worldbook and pending worldbook draft."
+    agent_tool_update_worldbook_description: str = "Update specific worldbook fields without overwriting character cards."
+    agent_tool_list_project_files_description: str = "List files matching a glob inside the project root (read-only, path-traversal protected)."
+    agent_tool_read_project_file_description: str = "Read lines from a text file inside the project root (max 300 lines per call)."
+    agent_tool_grep_project_files_description: str = "Search text files inside the project root using a regex or literal pattern."
+    agent_tool_edit_tl_file_description: str = "Edit a translation file strictly under game/tl/<language>/ with an automatic pre-write snapshot (never game source; use write_translation_batch for cache/output)."
+    agent_tool_list_tl_snapshots_description: str = "List automatic backup snapshots for the project's tl directory."
+    agent_tool_restore_tl_snapshot_description: str = "Restore a tl snapshot (automatically creates a pre_restore backup before restoring)."
+    agent_tool_list_glossary_description: str = "List glossary entries in the current project with optional search query and pagination."
+    agent_tool_upsert_glossary_entries_description: str = "Create or update glossary entries in project assets."
+    agent_tool_delete_glossary_entries_description: str = "Delete glossary entries by source strings."
+    agent_tool_list_preserve_description: str = "List do-not-translate entries in the current project with optional search and pagination."
+    agent_tool_upsert_preserve_entries_description: str = "Create or update do-not-translate entries in project assets."
+    agent_tool_delete_preserve_entries_description: str = "Delete do-not-translate entries by source strings."
+    agent_tool_scan_preserve_variables_description: str = "Scan [variable] interpolations from source and existing tl, merging non-destructively by default."
+    agent_tool_get_app_workspace_state_description: str = "Summarize current project paths, engine status, key settings switches, tl/snapshots, assets, and recent LLM traces."
+    agent_tool_read_recent_logs_description: str = "Read the last N lines from app.log filtered by ALL/INFO/WARNING/ERROR/DEBUG/LLM/THINK."
+    agent_tool_list_llm_traces_description: str = "List recent LLM call traces filtered by caller or status to diagnose issues."
+    agent_tool_get_llm_trace_description: str = "Inspect full chunk preview, full thinking text, raw response, and warning reason for one LLM trace."
+    agent_tool_update_agent_plan_description: str = "Record or update the multi-step execution checklist for the current task."
 
     # Agent runtime
     agent_request_schema_only: str = "Schema only."

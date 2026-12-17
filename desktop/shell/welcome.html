@@ -24,6 +24,15 @@
           <button id="reveal" type="button">打开日志</button>
         </div>
       </header>
+      <div class="log-filters" role="group" aria-label="日志筛选">
+        <label class="filter-check"><input id="level-all" type="checkbox" />全部</label>
+        <label class="filter-check"><input id="level-info" type="checkbox" checked />INFO</label>
+        <label class="filter-check"><input id="level-warning" type="checkbox" checked />WARNING</label>
+        <label class="filter-check"><input id="level-error" type="checkbox" checked />ERROR</label>
+        <label class="filter-check"><input id="level-debug" type="checkbox" />DEBUG</label>
+        <label class="filter-check"><input id="only-llm" type="checkbox" />仅看 LLM</label>
+        <label class="filter-check"><input id="show-think" type="checkbox" checked />显示/聚焦 THINK</label>
+      </div>
       <pre id="log-output" class="log-output" tabindex="0" aria-label="运行日志内容" data-empty="true">正在读取日志…</pre>
       <footer class="footer">
         <div class="status-line">

@@ -21,6 +21,7 @@ import {
 import type { TextKey } from '../i18n';
 import { feedbackPhase, previewLabels } from '../glossaryPreview.mjs';
 import { classifyWarning, type WarningKind } from '../glossaryImport.mjs';
+import { LlmTraceModal } from './LlmTraceModal';
 import '../styles/agentExtractionFeedback.css';
 
 type T = (key: TextKey) => string;
@@ -146,6 +147,8 @@ export function AgentExtractionFeedback(props: AgentExtractionFeedbackProps) {
   const { result, progressFraction, active, cancelling, warningText = '', t } = props;
   const [previewOpen, setPreviewOpen] = useState(false);
   const [activeOpen, setActiveOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [traceId, setTraceId] = useState<string | null>(null);
 
   const r = result && typeof result === 'object' && !Array.isArray(result)
     ? (result as Record<string, unknown>)
@@ -208,6 +211,16 @@ export function AgentExtractionFeedback(props: AgentExtractionFeedbackProps) {
               </div>
               <div className="rb-agent-feedback-detail-actions">
               <CheckpointFacts facts={checkpoint} t={t} />
+              {view!.truncatedChunks > 0 ? (
+                <div className="rb-agent-feedback-truncated" data-testid="agent-feedback-truncated-banner" style={{ width: '100%', padding: '4px 8px', borderRadius: 4, background: 'rgba(250, 173, 20, 0.14)', fontSize: 12 }}>
+                  <Tag color="warning">!</Tag>
+                  {fillTemplate(t('lexicon_extract_truncated_banner'), {
+                    planned: view!.plannedTotal || (view!.totalChunks + view!.truncatedChunks),
+                    total: view!.totalChunks,
+                    truncated: view!.truncatedChunks,
+                  })}
+                </div>
+              ) : null}
               {active && view!.activeChunks.length ? (
                 <FeedbackDisclosure open={activeOpen} onOpenChange={setActiveOpen} testId="agent-feedback-active-toggle"
                   label={fillTemplate(t('lexicon_extract_active_toggle'), { count: view!.activeChunks.length })}>
@@ -220,7 +233,7 @@ export function AgentExtractionFeedback(props: AgentExtractionFeedbackProps) {
                         seconds: formatSeconds(chunk.elapsedSeconds),
                       })}
                       {chunk.reasoning ? (
-                        <details className="rb-agent-feedback-reasoning">
+                        <details open className="rb-agent-feedback-reasoning">
                           <summary>{t('lexicon_extract_reasoning')}</summary>
                           <div className="reasoning-text">{chunk.reasoning}</div>
                         </details>
@@ -228,6 +241,44 @@ export function AgentExtractionFeedback(props: AgentExtractionFeedbackProps) {
                     </li>
                   ))}
                 </ul>
+                </FeedbackDisclosure>
+              ) : null}
+              {active && view!.activeChunks.some((chunk) => Boolean(chunk.reasoning)) ? (
+                <div className="rb-agent-feedback-live-think" data-testid="agent-feedback-live-think" style={{ width: '100%', marginTop: 4 }}>
+                  {view!.activeChunks.filter((chunk) => Boolean(chunk.reasoning)).map((chunk) => (
+                    <details key={'live-' + chunk.index} open className="rb-agent-feedback-reasoning">
+                      <summary>{t('lexicon_extract_reasoning')} · #{chunk.index}</summary>
+                      <div className="reasoning-text">{chunk.reasoning}</div>
+                    </details>
+                  ))}
+                </div>
+              ) : null}
+              {view!.recentChunks.length ? (
+                <FeedbackDisclosure open={recentOpen} onOpenChange={setRecentOpen} testId="agent-feedback-recent-toggle"
+                  label={fillTemplate(t('lexicon_extract_recent_toggle'), { count: view!.recentChunks.length })}>
+                  <ul className="rb-agent-feedback-active" data-testid="agent-feedback-recent">
+                    {view!.recentChunks.map((item) => (
+                      <li key={'recent-' + item.index + '-' + item.traceId}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span>
+                            {fillTemplate(t('lexicon_extract_recent_chunk'), {
+                              index: item.index,
+                              status: item.status,
+                              seconds: formatSeconds(item.elapsedSeconds),
+                            })}
+                          </span>
+                          {item.traceId ? (
+                            <Button size="small" type="link" onClick={() => setTraceId(item.traceId)}>{t('llm_trace_view_detail')}</Button>
+                          ) : null}
+                        </div>
+                        {item.reasoningExcerpt ? (
+                          <div className="rb-agent-feedback-reasoning">
+                            <div className="reasoning-text">{item.reasoningExcerpt}</div>
+                          </div>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
                 </FeedbackDisclosure>
               ) : null}
               <div className="rb-agent-feedback-counts">
@@ -278,6 +329,7 @@ export function AgentExtractionFeedback(props: AgentExtractionFeedbackProps) {
         </div>
       ) : null}
 
+      <LlmTraceModal traceId={traceId} onClose={() => setTraceId(null)} t={t} />
       {showWarningBanner ? (
         <section className="rb-agent-feedback-warning" data-testid="agent-feedback-warning-banner">
           <div className="rb-agent-feedback-warning-head" data-testid="agent-feedback-warning-summary">

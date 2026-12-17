@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import os
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.jobs import Job
@@ -57,6 +58,7 @@ class WorkbenchPatch(AssetVersion):
 class AnalysisRequest(AssetVersion):
     action: Literal["scan", "all", "worldbook", "characters"]
     scope: Literal["current", "full"] = "current"
+    force_rescan: bool = False
 
 
 @router.get("/activity")
@@ -815,18 +817,29 @@ async def start_analysis(request: Request, body: AnalysisRequest) -> dict:
             items, summary = service.load_scope_items(config, body.scope)
             check_cancel()
             progress(f"已读取 {len(items)} 条文本，正在扫描角色台词…", 45)
-            candidates = service.scanner.build_candidates(
-                config,
-                items,
-                service.resolve_project_root(config),
-                lambda text: progress(text, 75),
-            )
+            if body.force_rescan:
+                candidates = service.scanner.build_candidates(
+                    config,
+                    items,
+                    service.resolve_project_root(config),
+                    lambda text: progress(text, 75),
+                    force_rescan = True,
+                )
+            else:
+                candidates = service.scanner.build_candidates(
+                    config,
+                    items,
+                    service.resolve_project_root(config),
+                    lambda text: progress(text, 75),
+                )
             progress(f"角色扫描完成，共 {len(candidates)} 个候选", 98)
             return AnalysisResult(body.scope, {}, [candidate.as_card_seed() for candidate in candidates], source_summary = summary)
         operation = {
             "all": service.analyze_all, "worldbook": service.generate_worldbook_only,
             "characters": service.generate_character_only,
         }[body.action]
+        if body.force_rescan:
+            return operation(config, body.scope, engine_reserved = True, force_rescan = True)
         return operation(config, body.scope, engine_reserved = True)
 
     def compute() -> AnalysisResult:
@@ -865,22 +878,34 @@ async def start_analysis(request: Request, body: AnalysisRequest) -> dict:
                     current.renpy_workbench_generated_character_drafts = merge_imported_character_cards(original_drafts[1], incoming)
                 current.renpy_workbench_last_analysis_scope = body.scope
                 repository.save_workbench_view(current)
+            trace_ids = list(getattr(result, "trace_ids", []) or getattr(service, "_trace_ids", []) or [])
+            last_trace_id = str(getattr(result, "last_trace_id", "") or getattr(service, "_last_trace_id", "") or (trace_ids[-1] if trace_ids else ""))
             job.result.update(
                 message = "角色扫描完成，候选已存为草稿" if body.action == "scan" else "分析完成，资料已存为草稿",
                 source_summary = result.source_summary,
                 worldbook_fields = sum(bool(value) for value in result.worldbook_draft.values()),
                 character_count = len(result.character_drafts),
+                trace_id = last_trace_id,
+                trace_ids = trace_ids,
             )
             manager.progress(job.id, done = 1, total = 1)
             return job.result
         except asyncio.CancelledError:
             job.result["message"] = "任务已取消，未保存本次结果"
+            last_trace_id = str(getattr(service, "_last_trace_id", "") or "")
+            if last_trace_id:
+                job.result["trace_id"] = last_trace_id
+                job.result["trace_ids"] = list(getattr(service, "_trace_ids", []) or [last_trace_id])
             raise
         except Exception as exc:
             if job.cancel_event.is_set():
                 job.result["message"] = "任务已取消，未保存本次结果"
                 raise asyncio.CancelledError() from exc
             job.result["message"] = "任务失败，未保存本次结果"
+            last_trace_id = str(getattr(exc, "trace_id", "") or getattr(service, "_last_trace_id", "") or "")
+            if last_trace_id:
+                job.result["trace_id"] = last_trace_id
+                job.result["trace_ids"] = list(getattr(service, "_trace_ids", []) or [last_trace_id])
             if isinstance(exc, HTTPException):
                 raise RuntimeError(str(exc.detail)) from exc
             raise
@@ -959,3 +984,339 @@ def save_glossary(request: Request, body: GlossaryPatch) -> dict[str, Any]:
         repository, config, _ = _load(request, body)
         state = repository.replace_glossary(body.rows, enabled = body.enabled, consumed_candidate_ids = body.candidate_ids)
         return _glossary_snapshot(repository, config, state)
+
+
+# ------------------------------------------------------------------ 角色卡 CRUD 与多源导入
+
+
+class OptionalVersion(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    storage_key: str | None = None
+    revision: int | None = Field(default = None, ge = 0)
+
+
+class CharacterUpsertRequest(OptionalVersion):
+    card: dict[str, Any] | None = None
+    cards: list[dict[str, Any]] | None = None
+    strategy: Literal["merge", "skip", "overwrite"] = "overwrite"
+
+
+class WorldbookPatchRequest(OptionalVersion):
+    worldbook: dict[str, str] = Field(default_factory = dict)
+    worldbook_enabled: bool | None = None
+
+
+class FromWorldbookRequest(OptionalVersion):
+    preview: bool = True
+    strategy: Literal["merge", "skip", "overwrite"] = "merge"
+    refine: bool = False
+    worldbook: dict[str, str] | None = None
+    cards: list[dict[str, Any]] | None = None
+
+
+class FromGlossaryRequest(OptionalVersion):
+    preview: bool = False
+    strategy: Literal["merge", "skip", "overwrite"] = "merge"
+    entries: list[dict[str, Any]] | None = None
+    selected_srcs: list[str] | None = None
+
+
+def _optional_version(body: OptionalVersion | None) -> AssetVersion | None:
+    if body is None or body.storage_key is None or body.revision is None:
+        return None
+    return AssetVersion(storage_key = body.storage_key, revision = body.revision)
+
+
+@router.get("/characters")
+def list_characters(request: Request) -> dict[str, Any]:
+    """列出当前项目的正式角色卡与待审核草稿。"""
+    with CacheManager.LOCK:
+        repository, config, state = _load(request)
+        return {
+            "storage_key": _key(repository),
+            "revision": state.assets.revision,
+            "characters": normalize_character_cards(config.renpy_workbench_character_cards),
+            "character_drafts": normalize_character_cards(config.renpy_workbench_generated_character_drafts),
+            "characters_enabled": bool(config.renpy_workbench_character_cards_enable),
+        }
+
+
+@router.post("/characters/upsert")
+def upsert_characters(request: Request, body: CharacterUpsertRequest) -> dict[str, Any]:
+    """新增或更新单张/多张角色卡，落盘走 ProjectAssetsRepository。"""
+    from module.Workbench.CharacterImportService import apply_character_import
+
+    incoming: list[dict[str, Any]] = []
+    if body.card is not None:
+        incoming.append(body.card)
+    if body.cards is not None:
+        incoming.extend(body.cards)
+    if not incoming:
+        raise HTTPException(status_code = 400, detail = "请提供至少一张角色卡（card 或 cards）")
+    for item in incoming:
+        if not isinstance(item, dict) or not normalize_text(item.get("name", "")):
+            raise HTTPException(status_code = 400, detail = "每张角色卡必须包含非空的 name 字段")
+
+    with CacheManager.LOCK:
+        repository, config, _ = _load(request, _optional_version(body))
+        updated_cards, stats = apply_character_import(
+            config.renpy_workbench_character_cards,
+            incoming,
+            strategy = body.strategy,
+        )
+        config.renpy_workbench_character_cards = updated_cards
+        state = repository.save_workbench_view(config)
+        return {
+            **_snapshot(repository, config, state),
+            **stats,
+        }
+
+
+@router.delete("/characters/{card_id}")
+def delete_character(
+    request: Request,
+    card_id: str,
+    storage_key: str | None = None,
+    revision: int | None = None,
+) -> dict[str, Any]:
+    """按 id（或精确名字兜底）删除指定正式角色卡。"""
+    target = normalize_text(card_id)
+    if not target:
+        raise HTTPException(status_code = 400, detail = "角色 ID 不能为空")
+    version = (
+        AssetVersion(storage_key = storage_key, revision = revision)
+        if storage_key is not None and revision is not None
+        else None
+    )
+    with CacheManager.LOCK:
+        repository, config, _ = _load(request, version)
+        cards = normalize_character_cards(config.renpy_workbench_character_cards)
+        target_folded = target.casefold()
+        kept: list[dict[str, Any]] = []
+        removed: dict[str, Any] | None = None
+        for card in cards:
+            if removed is None and (
+                card["id"].casefold() == target_folded or card["name"].casefold() == target_folded
+            ):
+                removed = card
+                continue
+            kept.append(card)
+        if removed is None:
+            raise HTTPException(status_code = 404, detail = f"未找到角色卡：{card_id}")
+        config.renpy_workbench_character_cards = kept
+        state = repository.save_workbench_view(config)
+        return {
+            **_snapshot(repository, config, state),
+            "deleted": True,
+            "deleted_id": removed["id"],
+            "deleted_name": removed["name"],
+        }
+
+
+@router.patch("/worldbook")
+def patch_worldbook(request: Request, body: WorldbookPatchRequest) -> dict[str, Any]:
+    """局部更新世界观指定字段（及启用开关），不覆盖角色卡列表。"""
+    unknown = set(body.worldbook) - set(WORLD_FIELDS)
+    if unknown:
+        raise HTTPException(status_code = 400, detail = "不支持的世界观字段：" + "、".join(sorted(unknown)))
+    with CacheManager.LOCK:
+        repository, config, _ = _load(request, _optional_version(body))
+        merged = normalize_worldbook(config.renpy_workbench_worldbook_data)
+        for key, value in body.worldbook.items():
+            merged[key] = normalize_text(value)
+        config.renpy_workbench_worldbook_data = merged
+        if body.worldbook_enabled is not None:
+            config.renpy_workbench_worldbook_enable = bool(body.worldbook_enabled)
+        state = repository.save_workbench_view(config)
+        return _snapshot(repository, config, state)
+
+
+@router.post("/characters/from-worldbook")
+def characters_from_worldbook(request: Request, body: FromWorldbookRequest) -> dict[str, Any]:
+    """从当前世界观补建缺失角色卡：preview=True 仅返回预览草稿，preview=False 合并落盘。"""
+    from module.Workbench.CharacterImportService import apply_character_import
+
+    with CacheManager.LOCK:
+        _, config, _ = _load(request, _optional_version(body))
+        working_config = copy.deepcopy(config)
+        existing_cards = normalize_character_cards(working_config.renpy_workbench_character_cards)
+        worldbook = normalize_worldbook(
+            body.worldbook
+            if body.worldbook is not None
+            else (
+                working_config.renpy_workbench_worldbook_data
+                if any(normalize_text(v) for v in (working_config.renpy_workbench_worldbook_data or {}).values())
+                else working_config.renpy_workbench_generated_worldbook_draft
+            )
+        )
+
+    # 确认写入已预览的卡片时，不再重复调 LLM。
+    if not body.preview and body.cards is not None:
+        with CacheManager.LOCK:
+            repository, live_config, _ = _load(request, _optional_version(body))
+            updated_cards, stats = apply_character_import(
+                live_config.renpy_workbench_character_cards,
+                body.cards,
+                strategy = body.strategy,
+            )
+            live_config.renpy_workbench_character_cards = updated_cards
+            state = repository.save_workbench_view(live_config)
+            return {
+                "preview": False,
+                "drafts": normalize_character_cards(body.cards),
+                "skipped_existing": [],
+                "trace_id": "",
+                **stats,
+                **_snapshot(repository, live_config, state),
+            }
+
+    service = WorkbenchAnalysisService()
+    try:
+        platform = service.ensure_analysis_ready(working_config, engine_reserved = True)
+        extracted = service.extract_characters_from_worldbook(
+            working_config,
+            platform,
+            worldbook,
+            existing_cards,
+            refine = body.refine,
+        )
+    except AnalysisServiceError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+
+    if body.preview:
+        return {
+            "preview": True,
+            **extracted,
+        }
+
+    with CacheManager.LOCK:
+        repository, live_config, _ = _load(request, _optional_version(body))
+        updated_cards, stats = apply_character_import(
+            live_config.renpy_workbench_character_cards,
+            extracted["drafts"],
+            strategy = body.strategy,
+        )
+        live_config.renpy_workbench_character_cards = updated_cards
+        state = repository.save_workbench_view(live_config)
+        return {
+            "preview": False,
+            **extracted,
+            **stats,
+            **_snapshot(repository, live_config, state),
+        }
+
+
+@router.post("/characters/from-glossary")
+def characters_from_glossary(request: Request, body: FromGlossaryRequest) -> dict[str, Any]:
+    """将选中的术语行（或自动筛选 type == '角色' 的术语）转为角色卡。"""
+    from module.Workbench.CharacterImportService import apply_character_import, build_cards_from_glossary
+
+    with CacheManager.LOCK:
+        repository, config, state = _load(request, _optional_version(body))
+        existing_cards = normalize_character_cards(config.renpy_workbench_character_cards)
+        if body.entries is not None:
+            glossary_entries = list(body.entries)
+        else:
+            glossary_entries = _glossary_snapshot(repository, config, state)["rows"]
+            if not glossary_entries:
+                glossary_entries = list(getattr(config, "glossary_data", []) or [])
+        project_root = WorkbenchAnalysisService().resolve_project_root(config)
+
+    built = build_cards_from_glossary(
+        glossary_entries,
+        selected_srcs = body.selected_srcs,
+        existing_cards = existing_cards,
+        project_root = project_root,
+    )
+    if body.preview:
+        return {
+            "preview": True,
+            **built,
+        }
+
+    with CacheManager.LOCK:
+        repository, live_config, _ = _load(request, _optional_version(body))
+        updated_cards, stats = apply_character_import(
+            live_config.renpy_workbench_character_cards,
+            built["drafts"],
+            strategy = body.strategy,
+        )
+        live_config.renpy_workbench_character_cards = updated_cards
+        saved = repository.save_workbench_view(live_config)
+        return {
+            "preview": False,
+            **built,
+            **stats,
+            **_snapshot(repository, live_config, saved),
+        }
+
+
+@router.post("/characters/import-file")
+async def import_characters_file(
+    request: Request,
+    file: UploadFile = File(...),
+    preview: bool = Form(True),
+    strategy: Literal["merge", "skip", "overwrite"] = Form("merge"),
+    mapping_json: str = Form(""),
+    storage_key: str | None = Form(None),
+    revision: int | None = Form(None),
+) -> dict[str, Any]:
+    """CSV / XLSX 导入角色卡：支持预览列映射与按冲突策略落盘。"""
+    from module.Workbench.CharacterImportService import (
+        apply_character_import,
+        build_cards_from_tabular,
+        parse_tabular_file,
+        preview_tabular_import,
+    )
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code = 400, detail = "上传的文件为空")
+    filename = str(file.filename or "characters.csv")
+
+    mapping: dict[str, str] | None = None
+    if mapping_json.strip():
+        try:
+            parsed_mapping = json.loads(mapping_json)
+            if not isinstance(parsed_mapping, dict):
+                raise ValueError("mapping_json 必须是 JSON 对象")
+            mapping = {str(k): str(v) for k, v in parsed_mapping.items()}
+        except Exception as exc:
+            raise HTTPException(status_code = 400, detail = f"列映射参数格式错误：{exc}") from exc
+
+    try:
+        if preview:
+            info = preview_tabular_import(filename, content, mapping)
+            return {"preview": True, **info}
+
+        headers, rows = parse_tabular_file(filename, content)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code = 400, detail = f"解析导入文件失败：{exc}") from exc
+
+    version = (
+        AssetVersion(storage_key = storage_key, revision = revision)
+        if storage_key is not None and revision is not None
+        else None
+    )
+    with CacheManager.LOCK:
+        repository, config, _ = _load(request, version)
+        project_root = WorkbenchAnalysisService().resolve_project_root(config)
+        cards = build_cards_from_tabular(headers, rows, mapping, project_root = project_root)
+        updated_cards, stats = apply_character_import(
+            config.renpy_workbench_character_cards,
+            cards,
+            strategy = strategy,
+        )
+        config.renpy_workbench_character_cards = updated_cards
+        state = repository.save_workbench_view(config)
+        return {
+            "preview": False,
+            "filename": filename,
+            "headers": headers,
+            "total_rows": len(rows),
+            "imported_count": len(cards),
+            **stats,
+            **_snapshot(repository, config, state),
+        }

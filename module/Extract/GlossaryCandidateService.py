@@ -8,12 +8,13 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
-from bisect import bisect_left
 import queue
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -36,7 +37,10 @@ PROGRESS_MAX_CANDIDATES = 20
 PROGRESS_MAX_ACTIVE_CHUNKS = 4
 PROGRESS_MAX_SOURCES = 3
 PROGRESS_EVIDENCE_CHARS = 40
-REASONING_MAX_CHARS = 600
+REASONING_MAX_CHARS = 4000
+# 已完成分块只留开头摘要：热缓冲可以是尾部 4000 字，列表里固定保留前 600 字。
+REASONING_EXCERPT_CHARS = 600
+RECENT_CHUNKS_LIMIT = 30
 PHASE_COLLECTING = "collecting"
 PHASE_EXTRACTING = "extracting"
 PHASE_AGGREGATING = "aggregating"
@@ -203,6 +207,42 @@ def _short_evidence(raw: Any) -> str:
     return text[: PROGRESS_EVIDENCE_CHARS - 1] + "…"
 
 
+def _accepts_keyword(fn: Callable[..., Any], name: str) -> bool:
+    """只在目标函数声明了该关键字或 **kwargs 时才传入，兼容旧签名。"""
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    parameters = signature.parameters.values()
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters):
+        return True
+    return name in signature.parameters
+
+
+def _call_compatible(fn: Callable[..., Any], payload: dict[str, Any]) -> Any:
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(**payload)
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values()):
+        return fn(**payload)
+    accepted = {key: value for key, value in payload.items() if key in signature.parameters}
+    return fn(**accepted)
+
+
+def _coerce_trace_id(value: Any, fallback: str) -> str:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, dict):
+        token = value.get("trace_id") or value.get("id")
+        if token:
+            return str(token)
+    token = getattr(value, "trace_id", None)
+    if token:
+        return str(token)
+    return fallback
+
+
 class ExtractionProgress:
     """Thread-safe snapshots; only the coordinator publishes lifecycle events."""
 
@@ -220,6 +260,9 @@ class ExtractionProgress:
         self._candidate_keys: set[str] = set()
         self._candidate_preview: dict[str, dict[str, Any]] = {}
         self._reasoning: dict[int, str] = {}
+        self._planned = 0
+        self._truncated = 0
+        self._recent: list[dict[str, Any]] = []
         self._dirty = True
         self._closed = False
         self._last_emit = 0.0
@@ -235,7 +278,19 @@ class ExtractionProgress:
             if self._closed:
                 return
             self._total = len(chunks)
+            self._planned = len(chunks)
+            self._truncated = 0
             self._sources = {index: _chunk_sources(chunk) for index, chunk in enumerate(chunks)}
+            self._dirty = True
+
+    def set_schedule(self, *, planned: int, total: int, truncated: int) -> None:
+        """把进度分母改成这次真正要跑的块，并记下规划总量与未发送量。"""
+        with self._lock:
+            if self._closed:
+                return
+            self._planned = max(0, int(planned))
+            self._total = max(0, int(total))
+            self._truncated = max(0, int(truncated))
             self._dirty = True
 
     def chunk_started(self, index: int, started: float | None = None) -> None:
@@ -246,15 +301,50 @@ class ExtractionProgress:
             self._requested.add(index)
             self._dirty = True
 
-    def chunk_finished(self, index: int, success: bool, *, reused: bool = False) -> None:
+    def chunk_finished(
+        self,
+        index: int,
+        success: bool,
+        *,
+        reused: bool = False,
+        outcome: dict[str, Any] | None = None,
+    ) -> None:
         with self._lock:
             if self._closed or index in self._finished:
                 return
-            self._active.pop(index, None)
+            started = self._active.pop(index, None)
             self._finished[index] = success
             if reused:
                 self._reused.add(index)
+                self._dirty = True
+                return
+            note = dict(outcome or {})
+            # 热缓冲在归档后释放；摘要留在 recent_chunks，不再随完成被清掉。
+            reasoning = self._reasoning.pop(index, "")
+            status = str(note.get("status") or ("ok" if success else "error"))
+            if status not in {"ok", "warning", "error"}:
+                status = "ok" if success else "error"
+            elapsed = note.get("elapsed_seconds")
+            if not isinstance(elapsed, (int, float)):
+                elapsed = round(max(0.0, time.monotonic() - started), 3) if started is not None else 0.0
+            self._recent.append({
+                "index": index + 1,
+                "trace_id": str(note.get("trace_id") or ""),
+                "status": status,
+                "sources": list(self._sources.get(index, [])),
+                "elapsed_seconds": round(float(elapsed), 3),
+                "candidate_count": int(note.get("candidate_count") or 0),
+                "rejected_count": int(note.get("rejected_count") or 0),
+                "reasoning_excerpt": reasoning[:REASONING_EXCERPT_CHARS],
+                "warning_reason": str(note.get("warning_reason") or ""),
+            })
+            if len(self._recent) > RECENT_CHUNKS_LIMIT:
+                del self._recent[:-RECENT_CHUNKS_LIMIT]
             self._dirty = True
+
+    def reasoning_text(self, index: int) -> str:
+        with self._lock:
+            return self._reasoning.get(index, "")
 
     def append_reasoning(self, index: int, delta: str) -> None:
         if not isinstance(delta, str) or delta == "":
@@ -341,6 +431,9 @@ class ExtractionProgress:
                 "active_chunks": active,
                 "candidate_count": len(self._candidate_keys),
                 "candidates": [dict(row) for row in self._candidate_preview.values()],
+                "planned_chunks": self._planned,
+                "truncated_chunks": self._truncated,
+                "recent_chunks": [dict(row) for row in self._recent],
             }
 
 
@@ -384,6 +477,10 @@ class GlossaryCandidateService(Base):
     # 泛用 UI 词当成术语。常规容量提到 80 项/8000 字，仍保留总块上限与覆盖诊断。
     CHUNK_MAX_ITEMS = 80
     CHUNK_MAX_CHARS = 8000
+    # 同文件相邻窗口重叠的对白行数，避免人名正好落在切块边界上。
+    CHUNK_LINE_OVERLAP = 2
+    # 块首定义表头最多占用条数、字符和字节预算的这一比例。
+    CHUNK_HEADER_RATIO = 0.25
     MAX_ITEM_CHARS = 600
     # 超长行切分时的重叠字符数：名字跨在切点上时仍能在相邻段里完整出现。
     SEGMENT_OVERLAP = 40
@@ -434,6 +531,7 @@ class GlossaryCandidateService(Base):
         self._checkpoint: ExtractionCheckpoint | None = None
         self._resume_results: dict[int, tuple[bool, Any]] = {}
         self._checkpoint_diagnostics: list[str] = []
+        self._chunk_outcomes: dict[int, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ run
 
@@ -444,6 +542,48 @@ class GlossaryCandidateService(Base):
             self.progress.close()
             if self._checkpoint is not None:
                 self._checkpoint.close()
+
+    def estimate(self) -> dict[str, Any]:
+        """只做语料收集、分块和检查点复用统计，不发起任何模型请求。"""
+        items, corpus_warnings = self._collect_corpus()
+        warnings = list(corpus_warnings)
+        if items == []:
+            raise ValueError(Localizer.get().agent_glossary_corpus_empty)
+        try:
+            planned, selected, truncated = self._prepare_request(items, dry_run=True)
+        finally:
+            if self._checkpoint is not None:
+                self._checkpoint.close()
+        context_limited = getattr(self, "_context_limited_count", 0)
+        if context_limited:
+            warnings.append(Localizer.get().agent_glossary_context_limited.format(count=context_limited))
+        reused = len(self._resume_results)
+        if truncated:
+            warnings.append(Localizer.get().agent_glossary_coverage_limited.format(
+                total=len(planned), sent=reused + len(selected)))
+            warnings.append(
+                f"规划 {len(planned)} 块，本次将执行 {reused + len(selected)} 块，"
+                f"因单次上限跳过 {truncated} 块（按剧情对白优先、按源文件轮询抽样）。"
+            )
+        chars = 0
+        for index in selected:
+            chars += len(self._build_prompt(planned[index])[0]["content"])
+        files: list[str] = []
+        for source in sorted({str(item.get("source") or "") for item in items}):
+            if source:
+                files.append(source)
+        return {
+            "files_count": len(files),
+            "items_count": len(items),
+            "planned_chunks": len(planned),
+            "reused_chunks": reused,
+            "to_request_chunks": len(selected),
+            "truncated_chunks": truncated,
+            "estimated_input_chars": chars,
+            "estimated_input_tokens": chars // 3,
+            "sample_files": files[:10],
+            "warnings": warnings,
+        }
 
     def _checkpoint_metadata(self) -> dict[str, Any]:
         details = self._checkpoint.metadata() if self._checkpoint is not None else {
@@ -480,7 +620,8 @@ class GlossaryCandidateService(Base):
                 position = text.find(src, position + 1)
         return False
 
-    def _restore_checkpoint(self, chunks: Sequence[Sequence[dict[str, Any]]]) -> None:
+    def _restore_checkpoint(self, chunks: Sequence[Sequence[dict[str, Any]]], *, dry_run: bool = False) -> None:
+        """恢复断点。``dry_run`` 只统计能复用几块，不新建、不覆盖、不丢弃断点（预估用）。"""
         self._ensure_not_cancelled()
         if not self.checkpoint_enabled:
             self._checkpoint_diagnostics.append('disabled')
@@ -498,7 +639,10 @@ class GlossaryCandidateService(Base):
                 project=project, mode='characters' if self.character_only else 'glossary',
                 model_hash=semantic_fingerprint(self.platform or {}, capacity),
                 chunk_keys=chunk_keys, root=self.checkpoint_root)
-            restored = self._checkpoint.begin(resume=self.resume, force=self.force)
+            if dry_run:
+                restored = self._checkpoint.peek(resume=self.resume, force=self.force)
+            else:
+                restored = self._checkpoint.begin(resume=self.resume, force=self.force)
         except (OSError, TypeError, ValueError):
             self._checkpoint_diagnostics.append('identity_error')
             return
@@ -510,7 +654,8 @@ class GlossaryCandidateService(Base):
                     valid = False
                     break
         if not valid:
-            self._checkpoint.discard(list(restored))
+            if not dry_run:
+                self._checkpoint.discard(list(restored))
             restored = {}
         self._resume_results = {index: (True, entries) for index, entries in restored.items()}
 
@@ -545,24 +690,32 @@ class GlossaryCandidateService(Base):
             return {**base_payload, "status": "failed", "coverage_complete": False}
 
         self._report(Localizer.get().agent_glossary_chunking, 10)
-        chunks = self._build_chunks(items)
-        planned_chunks = list(chunks)
+        planned_chunks, request_indices, truncated = self._prepare_request(items)
+        chunks = planned_chunks
         context_limited = getattr(self, "_context_limited_count", 0)
         if context_limited:
-            incomplete = True
+            # 块首角色定义被截掉只影响上下文质量，不影响覆盖：只提示，不算未完成，
+            # 否则全部分块成功时也会显示「部分完成」，而断点已标记完成，「继续」只能从头跑。
             warnings.append(Localizer.get().agent_glossary_context_limited.format(count = context_limited))
-        self._restore_checkpoint(planned_chunks)
-        missing = [index for index in range(len(planned_chunks)) if index not in self._resume_results]
-        self._request_indices = missing[:max(0, self.MAX_LLM_CHUNKS)]
-        total = len(self._resume_results) + len(self._request_indices)
-        if len(missing) > len(self._request_indices):
+        self._request_indices = request_indices
+        reused = len(self._resume_results)
+        total = reused + len(request_indices)
+        if truncated:
             incomplete = True
             warnings.append(Localizer.get().agent_glossary_coverage_limited.format(
                 total=len(planned_chunks), sent=total))
+            self.warning(
+                "[GlossaryCandidate] 分块超过单次上限 "
+                f"MAX_LLM_CHUNKS={self.MAX_LLM_CHUNKS}：规划 {len(planned_chunks)} 块，"
+                f"本次执行 {total} 块（复用 {reused}，发送 {len(request_indices)}），"
+                f"未发送 {truncated} 块。已按含对白的分块优先、并按源文件轮询抽样，"
+                "不是只保留排序靠前的分块。"
+            )
         self._ensure_not_cancelled()
         base_payload.update({'used_llm': bool(self._request_indices), 'llm_chunks_total': total})
         self.progress.set_phase(PHASE_EXTRACTING)
         self.progress.set_chunks(planned_chunks)
+        self.progress.set_schedule(planned=len(planned_chunks), total=total, truncated=truncated)
         for index, (_, entries) in sorted(self._resume_results.items()):
             self.progress.chunk_finished(index, True, reused=True)
             self.progress.see_candidates([row for row in entries if not self.character_only or row.get('type') == '角色'])
@@ -591,7 +744,7 @@ class GlossaryCandidateService(Base):
 
         if succeeded == 0:
             status = "failed"
-        elif succeeded < total or incomplete or warnings:
+        elif succeeded < total or incomplete or chunk_warnings:
             status = "partial"
         else:
             status = "completed"
@@ -949,105 +1102,287 @@ class GlossaryCandidateService(Base):
             self._cached_input_byte_limit = max(0, context - output - 256)
         return self._cached_input_byte_limit
 
-    def _build_chunks(self, items: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-        """Cover every source item with bounded context repeated per request.
+    def _row_chars(self, row: dict[str, Any]) -> int:
+        return len(str(row.get("text", ""))) + len(str(row.get("statement", "")))
 
-        Dependency lookup uses identifiers/assignments only, never name heuristics.
-        Original ids, relative paths and line numbers survive all context copies.
-        """
+    def _row_bytes(self, row: dict[str, Any]) -> int:
+        # JSONLINE 会再被包进消息 JSON，字节数按这一层转义来估。
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        return len(json.dumps(line, ensure_ascii=False).encode("utf-8"))
+
+    def _index_definitions(
+        self, items: Sequence[dict[str, Any]]
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[int, set[str]]]:
+        """标识符到定义行的索引，以及每条语料的直接引用。不做传递闭包。"""
         definitions: dict[str, list[dict[str, Any]]] = {}
         references: dict[int, set[str]] = {}
-        character_users: dict[str, list[dict[str, Any]]] = {}
-        dialogue: dict[str, list[dict[str, Any]]] = {}
         for item in items:
+            identifier = int(item["id"])
             value = str(item.get("text", ""))
             assignment = self.RE_ASSIGNMENT.match(value)
             name = str(item.get("definition_name") or (assignment.group("name") if assignment else ""))
             if name:
-                definitions.setdefault(name, []).append(item)
-            code = self.RE_STRING.sub("", str(item.get("statement", value if item.get("kind") in {"definition", "character-definition"} else "")))
+                bucket = definitions.setdefault(name, [])
+                if all(int(row["id"]) != identifier for row in bucket):
+                    bucket.append(item)
+            kind = str(item.get("kind") or "")
+            statement = item.get("statement")
+            if statement:
+                code = self.RE_STRING.sub("", str(statement))
+            elif kind in {"definition", "character-definition"}:
+                code = self.RE_STRING.sub("", value)
+            else:
+                code = ""
             refs = set(self.RE_IDENTIFIER.findall(code))
-            refs.update(self.RE_IDENTIFIER.findall(str(item.get("speaker", ""))))
+            refs.update(self.RE_IDENTIFIER.findall(str(item.get("speaker") or "")))
             for expression in re.findall(r"(?<!\[)\[([^\[\]]+)\]", value):
                 refs.update(self.RE_IDENTIFIER.findall(expression))
-            refs.discard(name)
-            references[int(item["id"])] = refs
-            if item.get("kind") == "character-definition":
-                for ref in refs:
-                    character_users.setdefault(ref, []).append(item)
-            if item.get("kind") == "dialogue":
-                dialogue.setdefault(str(item.get("source", "")), []).append(item)
-        dialogue_lines: dict[str, list[int]] = {}
-        for source, rows in dialogue.items():
-            rows.sort(key = lambda row: (int(row.get("line", 0)), int(row["id"])))
-            dialogue_lines[source] = [int(row.get("line", 0)) for row in rows]
+            if name:
+                refs.discard(name)
+            references[identifier] = refs
+        return definitions, references
 
-        def context_for(item: dict[str, Any]) -> list[dict[str, Any]]:
-            related: list[dict[str, Any]] = []
-            visited = {int(item["id"])}
-            todo = [item]
-            source = str(item.get("source", ""))
-            rows = dialogue.get(source, [])
-            if rows and item.get("kind") in {"dialogue", "ui", "definition", "character-definition"}:
-                position = bisect_left(dialogue_lines[source], int(item.get("line", 0)))
-                for neighbour in rows[max(0, position - 1):position + 2]:
-                    if int(neighbour["id"]) not in visited:
-                        related.append(neighbour)
-                        visited.add(int(neighbour["id"]))
-                        todo.append(neighbour)
-            while todo:
-                current = todo.pop()
-                assignment = self.RE_ASSIGNMENT.match(str(current.get("text", "")))
-                name = str(current.get("definition_name") or (assignment.group("name") if assignment else ""))
-                dependencies = list(character_users.get(name, []))
-                for ref in sorted(references.get(int(current["id"]), set())):
-                    dependencies.extend(definitions.get(ref, []))
-                if name:
-                    dependencies.extend(definitions.get(name, []))
-                for row in dependencies:
-                    identifier = int(row["id"])
-                    if identifier not in visited:
-                        visited.add(identifier)
-                        related.append(row)
-                        todo.append(row)
-            return sorted(related, key = lambda row: self.KIND_ORDER.get(str(row.get("kind", "")), 2))
+    def _header_caps(self, byte_budget: int) -> tuple[int, int, int]:
+        ratio = float(self.CHUNK_HEADER_RATIO)
+        return (
+            int(self.CHUNK_MAX_ITEMS * ratio),
+            int(self.CHUNK_MAX_CHARS * ratio),
+            int(max(0, byte_budget) * ratio),
+        )
 
-        def size(item: dict[str, Any]) -> int:
-            return len(str(item.get("text", ""))) + len(str(item.get("statement", "")))
-
-        chunks: list[list[dict[str, Any]]] = []
-        current: dict[int, dict[str, Any]] = {}
-        chars = 0
-        self._context_limited_count = 0
-        prompt_bytes = len(json.dumps(self._build_prompt([]), ensure_ascii = False).encode("utf-8"))
-        byte_limit = max(0, self._input_byte_limit() - prompt_bytes)
-        current_bytes = 0
-        def encoded_size(row: dict[str, Any]) -> int:
-            # JSONLINE is itself encoded in the message's JSON string.
-            line = json.dumps(row, ensure_ascii = False) + "\n"
-            return len(json.dumps(line, ensure_ascii = False).encode("utf-8"))
-        for item in items:
-            self._ensure_not_cancelled()
-            group = [item, *context_for(item)]
-            additions = [row for row in group if int(row["id"]) not in current]
-            if current and (len(current) + len(additions) > self.CHUNK_MAX_ITEMS or chars + sum(map(size, additions)) > self.CHUNK_MAX_CHARS or current_bytes + sum(map(encoded_size, additions)) > byte_limit):
-                chunks.append(list(current.values()))
-                current = {}
-                chars = 0
-                current_bytes = 0
-            for row in group:
+    def _select_header(
+        self,
+        content: Sequence[dict[str, Any]],
+        definitions: dict[str, list[dict[str, Any]]],
+        references: dict[int, set[str]],
+        byte_budget: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """收集窗口直接引用的定义，去重后按引用频次从高到低截到 25% 预算内。"""
+        content_ids = {int(row["id"]) for row in content}
+        frequency: dict[str, int] = {}
+        for row in content:
+            for ref in references.get(int(row["id"]), ()):
+                if ref in definitions:
+                    frequency[ref] = frequency.get(ref, 0) + 1
+        ranked: list[dict[str, Any]] = []
+        seen = set(content_ids)
+        for name in sorted(frequency, key=lambda item: (-frequency[item], item)):
+            rows = sorted(
+                definitions[name],
+                key=lambda row: (int(row.get("line") or 0), int(row["id"]), str(row.get("source") or "")),
+            )
+            for row in rows:
                 identifier = int(row["id"])
-                if identifier in current:
+                if identifier in seen:
                     continue
-                if current and (len(current) >= self.CHUNK_MAX_ITEMS or chars + size(row) > self.CHUNK_MAX_CHARS or current_bytes + encoded_size(row) > byte_limit):
-                    self._context_limited_count += 1
-                    continue
-                current[identifier] = row
-                chars += size(row)
-                current_bytes += encoded_size(row)
-        if current:
-            chunks.append(list(current.values()))
+                seen.add(identifier)
+                ranked.append(row)
+        max_items, max_chars, max_bytes = self._header_caps(byte_budget)
+        header: list[dict[str, Any]] = []
+        header_chars = 0
+        header_bytes = 0
+        limited = 0
+        stopped = False
+        for row in ranked:
+            chars = self._row_chars(row)
+            nbytes = self._row_bytes(row)
+            # 25% 是表头自己的上限，不按正文占满后的剩余空间再砍一刀。
+            fits = (
+                not stopped
+                and len(header) + 1 <= max_items
+                and header_chars + chars <= max_chars
+                and header_bytes + nbytes <= max_bytes
+            )
+            if not fits:
+                limited += 1
+                stopped = True
+                continue
+            header.append(row)
+            header_chars += chars
+            header_bytes += nbytes
+        return header, limited
+
+    def _rows_within_limits(self, rows: Sequence[dict[str, Any]], byte_budget: int) -> bool:
+        if len(rows) > self.CHUNK_MAX_ITEMS:
+            return False
+        if sum(self._row_chars(row) for row in rows) > self.CHUNK_MAX_CHARS:
+            return False
+        return sum(self._row_bytes(row) for row in rows) <= byte_budget
+
+    def _window_fits(
+        self,
+        content: Sequence[dict[str, Any]],
+        definitions: dict[str, list[dict[str, Any]]],
+        references: dict[int, set[str]],
+        byte_budget: int,
+    ) -> bool:
+        if not content:
+            return True
+        header, _limited = self._select_header(content, definitions, references, byte_budget)
+        if self._rows_within_limits([*header, *content], byte_budget):
+            return True
+        # 单条源行即使带不上表头也要单独成块，避免从覆盖里消失。
+        return len(content) == 1 and self._rows_within_limits(list(content), byte_budget)
+
+    def _overlap_pos(self, pos: int, cursor: int, content: Sequence[dict[str, Any]]) -> int:
+        overlap = max(0, int(self.CHUNK_LINE_OVERLAP))
+        if overlap <= 0 or cursor <= pos:
+            return cursor
+        dialogue_at = [
+            offset for offset, row in enumerate(content) if str(row.get("kind") or "") == "dialogue"
+        ]
+        if not dialogue_at:
+            return cursor
+        next_pos = pos + dialogue_at[-overlap:][0]
+        if next_pos <= pos or next_pos >= cursor:
+            return cursor
+        return next_pos
+
+    def _windows_for_file(
+        self,
+        file_items: Sequence[dict[str, Any]],
+        definitions: dict[str, list[dict[str, Any]]],
+        references: dict[int, set[str]],
+        byte_budget: int,
+    ) -> list[list[dict[str, Any]]]:
+        windows: list[list[dict[str, Any]]] = []
+        count = len(file_items)
+        pos = 0
+        while pos < count:
+            self._ensure_not_cancelled()
+            cursor = pos
+            content: list[dict[str, Any]] = []
+            while cursor < count:
+                trial = [*content, file_items[cursor]]
+                if content and not self._window_fits(trial, definitions, references, byte_budget):
+                    break
+                content = trial
+                cursor += 1
+            if cursor <= pos or not content:
+                content = [file_items[pos]]
+                cursor = pos + 1
+            header, limited = self._select_header(content, definitions, references, byte_budget)
+            if header and not self._rows_within_limits([*header, *content], byte_budget):
+                # 只有单条源行被迫成块时才会走到这里：表头挤不进去就从第一行截断。
+                kept: list[dict[str, Any]] = []
+                skipped = 0
+                stopped = False
+                for row in header:
+                    if stopped or not self._rows_within_limits([*kept, row, *content], byte_budget):
+                        skipped += 1
+                        stopped = True
+                        continue
+                    kept.append(row)
+                header = kept
+                limited += skipped
+            self._context_limited_count += limited
+            windows.append([*header, *content])
+            if cursor >= count:
+                break
+            next_pos = self._overlap_pos(pos, cursor, content)
+            pos = cursor if next_pos <= pos else next_pos
+        return windows
+
+    def _build_chunks(self, items: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """按源文件和行号切连续窗口，块首只放本块直接引用的定义。
+
+        定义只走单跳：对白引用到的 speaker / 标识符定义会去重后放在块首，
+        不再沿定义继续展开，也不再为每一句复制邻居行。记录仍保留原来的
+        id、source、line、kind、speaker、text，检查点与证据定位不用改。
+        """
+        self._context_limited_count = 0
+        if not items:
+            return []
+        definitions, references = self._index_definitions(items)
+        prompt_bytes = len(json.dumps(self._build_prompt([]), ensure_ascii=False).encode("utf-8"))
+        byte_budget = max(0, self._input_byte_limit() - prompt_bytes)
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for item in items:
+            grouped.setdefault(str(item.get("source") or ""), []).append(item)
+        chunks: list[list[dict[str, Any]]] = []
+        for source in sorted(grouped):
+            file_items = sorted(
+                grouped[source],
+                key=lambda row: (int(row.get("line") or 0), int(row["id"])),
+            )
+            chunks.extend(self._windows_for_file(file_items, definitions, references, byte_budget))
         return chunks
+
+    def _prepare_request(
+        self, items: Sequence[dict[str, Any]], *, dry_run: bool = False
+    ) -> tuple[list[list[dict[str, Any]]], list[int], int]:
+        planned = list(self._build_chunks(items))
+        self._restore_checkpoint(planned, dry_run=dry_run)
+        missing = [index for index in range(len(planned)) if index not in self._resume_results]
+        selected = self._select_request_indices(missing, planned)
+        return planned, selected, len(missing) - len(selected)
+
+    def _select_request_indices(
+        self, missing: Sequence[int], chunks: Sequence[Sequence[dict[str, Any]]]
+    ) -> list[int]:
+        limit = max(0, int(self.MAX_LLM_CHUNKS))
+        if len(missing) <= limit:
+            return list(missing)
+        return self._sample_request_indices(missing, chunks, limit)
+
+    @staticmethod
+    def _chunk_has_dialogue(chunk: Sequence[dict[str, Any]]) -> bool:
+        return any(str(row.get("kind") or "") == "dialogue" for row in chunk)
+
+    @staticmethod
+    def _chunk_story_source(chunk: Sequence[dict[str, Any]]) -> str:
+        body = [row for row in chunk if str(row.get("kind") or "") not in {"definition", "character-definition"}]
+        rows = body or list(chunk)
+        counts: dict[str, int] = {}
+        for row in rows:
+            name = str(row.get("source") or "")
+            counts[name] = counts.get(name, 0) + 1
+        if not counts:
+            return ""
+        return max(counts, key=lambda name: (counts[name], name))
+
+    def _sample_request_indices(
+        self,
+        missing: Sequence[int],
+        chunks: Sequence[Sequence[dict[str, Any]]],
+        limit: int,
+    ) -> list[int]:
+        """对白块优先，再按源文件轮询，避免名额全被排在前面的定义文件吃掉。"""
+        dialogue = [index for index in missing if self._chunk_has_dialogue(chunks[index])]
+        dialogue_ids = set(dialogue)
+        other = [index for index in missing if index not in dialogue_ids]
+        selected = self._round_robin(dialogue, chunks, limit)
+        if len(selected) < limit:
+            selected.extend(self._round_robin(other, chunks, limit - len(selected)))
+        return selected
+
+    def _round_robin(
+        self,
+        indices: Sequence[int],
+        chunks: Sequence[Sequence[dict[str, Any]]],
+        limit: int,
+    ) -> list[int]:
+        buckets: dict[str, list[int]] = {}
+        for index in indices:
+            buckets.setdefault(self._chunk_story_source(chunks[index]), []).append(index)
+        sources = sorted(buckets)
+        cursors = {source: 0 for source in sources}
+        picked: list[int] = []
+        while len(picked) < limit:
+            progressed = False
+            for source in sources:
+                cursor = cursors[source]
+                bucket = buckets[source]
+                if cursor >= len(bucket):
+                    continue
+                picked.append(bucket[cursor])
+                cursors[source] = cursor + 1
+                progressed = True
+                if len(picked) >= limit:
+                    break
+            if not progressed:
+                break
+        return picked
 
 
     def _build_prompt(self, chunk: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
@@ -1098,13 +1433,15 @@ class GlossaryCandidateService(Base):
         continue consuming the queue. Cancellation/close may themselves block, so
         a fixed set of daemon cleanup slots performs cancellation off this thread.
         """
-        total = len(chunks)
-        request_indices = getattr(self, '_request_indices', list(range(total)))
+        planned_total = len(chunks)
+        request_indices = getattr(self, '_request_indices', list(range(planned_total)))
         self._started_chunks = 0
         if not request_indices:
             return dict(self._resume_results), []
-        if not total:
+        if not planned_total:
             return {}, []
+        # 进度分母是这次真正会跑的块（复用 + 待发送），不是被上限丢掉的规划总量。
+        total = len(self._resume_results) + len(request_indices)
         workers = max(1, min(self.CHUNK_CONCURRENCY, len(request_indices)))
         lock = threading.Lock()
         stop = threading.Event()
@@ -1213,8 +1550,22 @@ class GlossaryCandidateService(Base):
                                 with lock:
                                     results[index] = (True, rows)
                         self.progress.set_checkpoint(self._checkpoint.metadata())
-                    self.progress.chunk_finished(index, bool(success))
-                    self.progress.clear_reasoning(index)
+                    note = self._chunk_outcomes.pop(index, None)
+                    if not isinstance(note, dict):
+                        note = {
+                            "status": "ok" if success else "error",
+                            "warning_reason": rows if isinstance(rows, str) and not success else "",
+                            "candidate_count": len(rows) if success and isinstance(rows, list) else 0,
+                            "rejected_count": 0,
+                            "trace_id": "",
+                        }
+                    elif not success:
+                        note = dict(note)
+                        note["status"] = "error"
+                        if isinstance(rows, str):
+                            note["warning_reason"] = rows
+                        note["candidate_count"] = 0
+                    self.progress.chunk_finished(index, bool(success), outcome=note)
                     if success and isinstance(rows, list):
                         visible = [row for row in rows if not self.character_only or row.get("type") == "角色"]
                         self.progress.see_candidates(visible)
@@ -1281,6 +1632,139 @@ class GlossaryCandidateService(Base):
         return settled_results, warnings
 
 
+    @staticmethod
+    def _has_trace_methods(candidate: Any) -> bool:
+        return candidate is not None and all(
+            callable(getattr(candidate, name, None))
+            for name in ("begin", "append_think", "finish")
+        )
+
+    def _llm_trace_api(self) -> Any:
+        """惰性接入 LlmTrace。模块尚未落地时返回 None，调用方改走日志。
+
+        begin/append_think/finish 是实例方法，必须拿到 store 实例。
+        优先用 get_llm_trace_store()，否则尝试实例化 LlmTraceStore。
+        """
+        try:
+            import module.Engine.LlmTrace as trace_module
+        except ImportError:
+            return None
+        getter = getattr(trace_module, "get_llm_trace_store", None)
+        if callable(getter):
+            try:
+                store = getter()
+            except Exception as exc:
+                self.debug(f"[GlossaryCandidate] LlmTrace 单例不可用，改用日志: {exc}")
+                store = None
+            if self._has_trace_methods(store):
+                return store
+        candidate = getattr(trace_module, "LlmTraceStore", None)
+        if isinstance(candidate, type):
+            try:
+                candidate = candidate()
+            except Exception as exc:
+                self.debug(f"[GlossaryCandidate] LlmTraceStore() 失败，改用日志: {exc}")
+                candidate = None
+        if self._has_trace_methods(candidate):
+            return candidate
+        if self._has_trace_methods(trace_module):
+            return trace_module
+        return None
+
+    def _begin_chunk_trace(
+        self, index: int, chunk: Sequence[dict[str, Any]], messages: Sequence[dict[str, str]]
+    ) -> tuple[str, Any]:
+        fallback = f"glossary-{index + 1}-{uuid.uuid4().hex[:8]}"
+        api = self._llm_trace_api()
+        if api is None:
+            return fallback, None
+        preview = json.dumps(list(messages), ensure_ascii=False)
+        payload = {
+            "caller": "glossary",
+            "label": f"块{index + 1}",
+            "model": str((self.platform or {}).get("model") or ""),
+            "sources": _chunk_sources(chunk),
+            "input_items": len(chunk),
+            "input_bytes": len(preview.encode("utf-8")),
+            "chunk_preview": preview,
+            "config": self.config,
+            "trace_id": fallback,
+        }
+        try:
+            begun = _call_compatible(api.begin, payload)
+        except Exception as exc:
+            self.debug(f"[GlossaryCandidate] LlmTrace.begin 失败，改用日志: {exc}")
+            return fallback, None
+        return _coerce_trace_id(begun, fallback), api
+
+    def _append_chunk_think(self, api: Any, trace_id: str, delta: str) -> None:
+        payload = {"trace_id": trace_id, "delta": delta, "text": delta}
+        try:
+            _call_compatible(api.append_think, payload)
+        except Exception:
+            try:
+                api.append_think(trace_id, delta)
+            except Exception:
+                return
+
+    def _finish_chunk_trace(self, api: Any, trace_id: str, state: dict[str, Any]) -> bool:
+        if api is None:
+            return False
+        payload = {
+            "trace_id": trace_id,
+            "status": state["status"],
+            "warning_reason": state["warning_reason"],
+            "error_message": state["warning_reason"] if state["status"] == "error" else "",
+            "output_count": state["candidate_count"],
+            "rejected_count": state["rejected_count"],
+            "response_text": state.get("response_text") or "",
+            "empty_response": bool(state.get("empty_response")),
+            "parse_failed": bool(state.get("parse_failed")),
+            "candidates_rejected": int(state.get("rejected_count") or 0) > 0,
+            "config": self.config,
+        }
+        try:
+            _call_compatible(api.finish, payload)
+        except Exception as exc:
+            self.debug(f"[GlossaryCandidate] LlmTrace.finish 失败，改用日志: {exc}")
+            return False
+        return True
+
+    def _call_request_text(
+        self,
+        requester: AgentRequester,
+        messages: list[dict[str, str]],
+        on_reasoning: Callable[[str], None],
+        *,
+        record_trace: bool | None,
+    ) -> Any:
+        kwargs: dict[str, Any] = {"on_reasoning_delta": on_reasoning}
+        if _accepts_keyword(requester.request_text, "trace_caller"):
+            kwargs["trace_caller"] = "glossary"
+        if record_trace is not None and _accepts_keyword(requester.request_text, "record_trace"):
+            kwargs["record_trace"] = record_trace
+        return requester.request_text(messages, **kwargs)
+
+    def _log_chunk_fallback(
+        self,
+        index: int,
+        trace_id: str,
+        chunk: Sequence[dict[str, Any]],
+        state: dict[str, Any],
+    ) -> None:
+        sources = ",".join(_chunk_sources(chunk))
+        summary = (
+            f"[GlossaryCandidate] chunk={index + 1} trace={trace_id} status={state['status']} "
+            f"candidates={state['candidate_count']} rejected={state['rejected_count']} sources={sources}"
+        )
+        self.info(summary)
+        excerpt = self.progress.reasoning_text(index)[:REASONING_EXCERPT_CHARS]
+        if excerpt:
+            self.info(f"[GlossaryCandidate][THINK] trace={trace_id} {excerpt}")
+        if state["status"] != "ok" or int(state["rejected_count"] or 0) > 0:
+            reason = state["warning_reason"] or state["status"]
+            self.warning(f"[GlossaryCandidate] chunk={index + 1} trace={trace_id} {reason}")
+
     def _request_chunk(
         self,
         index: int,
@@ -1292,78 +1776,127 @@ class GlossaryCandidateService(Base):
             + Localizer.get().agent_glossary_chunk_label.format(index = index + 1)
         )
         messages = self._build_prompt(chunk)
-        if len(json.dumps(messages, ensure_ascii = False).encode("utf-8")) > self._input_byte_limit():
-            return False, Localizer.get().agent_glossary_chunk_failed.format(
-                index = index + 1, reason = Localizer.get().agent_glossary_prompt_budget)
-        result = requester.request_text(
-            messages,
-            on_reasoning_delta=lambda delta: self.progress.append_reasoning(index, delta),
-        )
-        if result.error_code == "CANCELLED":
-            if self._cancelled():
-                raise InterruptedError(Localizer.get().agent_glossary_cancelled)
-            return False, Localizer.get().agent_glossary_chunk_timeout.format(
-                index = index + 1
-            )
-        if not result.success:
-            return False, Localizer.get().agent_glossary_chunk_failed.format(
-                index = index + 1,
-                reason = result.error_message or result.error_code or "",
-            )
+        trace_id, trace_api = self._begin_chunk_trace(index, chunk, messages)
+        state: dict[str, Any] = {
+            "status": "error",
+            "candidate_count": 0,
+            "rejected_count": 0,
+            "warning_reason": "",
+            "response_text": "",
+            "empty_response": False,
+            "parse_failed": False,
+        }
 
-        text = str(result.text or "")
-        if text.strip() == "":
-            return False, Localizer.get().agent_glossary_chunk_failed.format(
-                index = index + 1, reason = Localizer.get().agent_glossary_empty_response
-            )
-        if self.decoder.is_empty_result(text):
-            return True, []
+        def on_delta(delta: str) -> None:
+            self.progress.append_reasoning(index, delta)
+            if trace_api is not None and delta:
+                self._append_chunk_think(trace_api, trace_id, delta)
 
-        decoded = self.decoder.decode(text)
-        if decoded == []:
-            return False, Localizer.get().agent_glossary_chunk_failed.format(
-                index = index + 1,
-                reason = Localizer.get().agent_glossary_invalid_response,
+        try:
+            if len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) > self._input_byte_limit():
+                reason = Localizer.get().agent_glossary_chunk_failed.format(
+                    index=index + 1, reason=Localizer.get().agent_glossary_prompt_budget)
+                state["warning_reason"] = reason
+                return False, reason
+            result = self._call_request_text(
+                requester,
+                messages,
+                on_delta,
+                record_trace=False if trace_api is not None else None,
             )
+            if result.error_code == "CANCELLED":
+                if self._cancelled():
+                    raise InterruptedError(Localizer.get().agent_glossary_cancelled)
+                reason = Localizer.get().agent_glossary_chunk_timeout.format(index=index + 1)
+                state["warning_reason"] = reason
+                return False, reason
+            if not result.success:
+                reason = Localizer.get().agent_glossary_chunk_failed.format(
+                    index=index + 1,
+                    reason=result.error_message or result.error_code or "",
+                )
+                state["warning_reason"] = reason
+                return False, reason
 
-        grounded: list[dict[str, Any]] = []
-        rejected = 0
-        for entry in decoded:
-            located = self._locate_candidate_source(entry, chunk)
-            if located is None:
-                rejected += 1
-                continue
-            src, source_item = located
-            source_text = str(source_item["text"])
-            evidence = self._match_source_slice(str(entry.get("evidence", "")).strip(), source_text)
-            if not evidence or self._match_source_slice(src, evidence) is None:
-                start = max(0, source_text.find(src) - 12)
-                evidence = source_text[start:start + PROGRESS_EVIDENCE_CHARS]
-            elif len(evidence) > PROGRESS_EVIDENCE_CHARS:
-                start = max(0, evidence.find(src) - 8)
-                evidence = evidence[start:start + PROGRESS_EVIDENCE_CHARS]
-            grounded.append(
-                {
-                    "src": src,
-                    "dst": "",
-                    "type": self._normalize_candidate_type(entry.get("type", "")),
-                    "comment": AUTO_COMMENT,
-                    "info": AUTO_COMMENT,
-                    "case_sensitive": False,
-                    "origin": "agent",
-                    "evidence": _short_evidence(evidence),
-                    "source": str(source_item.get("source", "")),
-                    "line": int(source_item.get("line", 0)),
-                }
-            )
+            text = str(result.text or "")
+            state["response_text"] = text
+            if text.strip() == "":
+                reason = Localizer.get().agent_glossary_chunk_failed.format(
+                    index=index + 1, reason=Localizer.get().agent_glossary_empty_response)
+                state["warning_reason"] = reason
+                state["empty_response"] = True
+                return False, reason
+            if self.decoder.is_empty_result(text):
+                state["status"] = "warning"
+                state["warning_reason"] = "模型返回空数组"
+                state["empty_response"] = True
+                return True, []
 
-        if grounded == [] and rejected > 0:
-            # 模型给出的词在输入里找不到，是无效响应，不能算「零候选」。
-            return False, Localizer.get().agent_glossary_chunk_failed.format(
-                index = index + 1,
-                reason = Localizer.get().agent_glossary_ungrounded.format(count = rejected),
-            )
-        return True, grounded
+            decoded = self.decoder.decode(text)
+            if decoded == []:
+                reason = Localizer.get().agent_glossary_chunk_failed.format(
+                    index=index + 1,
+                    reason=Localizer.get().agent_glossary_invalid_response,
+                )
+                state["warning_reason"] = reason
+                state["parse_failed"] = True
+                return False, reason
+
+            grounded: list[dict[str, Any]] = []
+            rejected = 0
+            for entry in decoded:
+                located = self._locate_candidate_source(entry, chunk)
+                if located is None:
+                    rejected += 1
+                    continue
+                src, source_item = located
+                source_text = str(source_item["text"])
+                evidence = self._match_source_slice(str(entry.get("evidence", "")).strip(), source_text)
+                if not evidence or self._match_source_slice(src, evidence) is None:
+                    start = max(0, source_text.find(src) - 12)
+                    evidence = source_text[start:start + PROGRESS_EVIDENCE_CHARS]
+                elif len(evidence) > PROGRESS_EVIDENCE_CHARS:
+                    start = max(0, evidence.find(src) - 8)
+                    evidence = evidence[start:start + PROGRESS_EVIDENCE_CHARS]
+                grounded.append(
+                    {
+                        "src": src,
+                        "dst": "",
+                        "type": self._normalize_candidate_type(entry.get("type", "")),
+                        "comment": AUTO_COMMENT,
+                        "info": AUTO_COMMENT,
+                        "case_sensitive": False,
+                        "origin": "agent",
+                        "evidence": _short_evidence(evidence),
+                        "source": str(source_item.get("source", "")),
+                        "line": int(source_item.get("line", 0)),
+                    }
+                )
+
+            state["rejected_count"] = rejected
+            state["candidate_count"] = len(grounded)
+            if grounded == [] and rejected > 0:
+                # 模型给出的词在输入里找不到，是无效响应，不能算「零候选」。
+                reason = Localizer.get().agent_glossary_chunk_failed.format(
+                    index=index + 1,
+                    reason=Localizer.get().agent_glossary_ungrounded.format(count=rejected),
+                )
+                state["warning_reason"] = reason
+                return False, reason
+            if rejected > 0:
+                state["status"] = "warning"
+                state["warning_reason"] = Localizer.get().agent_glossary_ungrounded.format(count=rejected)
+            else:
+                state["status"] = "ok"
+            return True, grounded
+        except InterruptedError:
+            state["status"] = "error"
+            state["warning_reason"] = Localizer.get().agent_glossary_cancelled
+            raise
+        finally:
+            self._chunk_outcomes[index] = {"trace_id": trace_id, **state}
+            if not self._finish_chunk_trace(trace_api, trace_id, state):
+                self._log_chunk_fallback(index, trace_id, chunk, state)
 
     def _locate_candidate(
         self, entry: dict[str, Any], chunk: Sequence[dict[str, Any]]

@@ -88,6 +88,13 @@ def test_session_title_uses_first_user_message_and_folds_newlines() -> None:
     assert session_title([]) == "新会话"
     assert session_title([{"role": "assistant", "content": "先说话"}]) == "新会话"
     assert session_title([{"role": "user", "content": "  多行\n标题  "}]) == "多行 标题"
+    assert session_title([{
+        "role": "user",
+        "content": [
+            {"type": "agent_image", "data_url": "data:image/webp;base64,AAAA"},
+            {"type": "text", "text": "看这张图"},
+        ],
+    }]) == "看这张图"
     long_title = session_title([{"role": "user", "content": "字" * 80}])
     assert len(long_title) == MAX_TITLE_CHARS + 1
     assert long_title.endswith("…")

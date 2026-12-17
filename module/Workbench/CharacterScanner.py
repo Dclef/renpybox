@@ -49,8 +49,11 @@ class CharacterCandidate:
 
     def as_card_seed(self) -> dict[str, Any]:
         """转换为角色卡草稿。"""
-        prompt_notes = "低置信度候选：样本文本较少，请手动核对。"
-        if self.low_confidence is False:
+        if self.name.startswith("[") and self.name.endswith("]"):
+            prompt_notes = "动态变量角色候选：源码未找到默认名称，请结合台词补全真实姓名。"
+        elif self.low_confidence:
+            prompt_notes = "低置信度候选：样本文本较少，请手动核对。"
+        else:
             prompt_notes = ""
         return {
             "id": build_character_id(self.name),
@@ -89,6 +92,10 @@ class ProjectCharacterScanResult:
     scene_count: int = 0
     # 角色名 -> 源码文本里真实出现过的 `[var]` 插值（var 是该角色的 Character 变量）
     speaker_variables: dict[str, list[str]] = field(default_factory = dict)
+    # 角色名 -> 动态变量插值别名（如 default mc = "Alex" + Character("[mc]") 对应的 "[mc]"）
+    dynamic_aliases: dict[str, list[str]] = field(default_factory = dict)
+    # 未找到默认值的动态变量说话人（如 "[hero]"），保留为低置信度候选交给 AI 推断真实姓名
+    unresolved_dynamic_names: set[str] = field(default_factory = set)
     file_count: int = 0
     line_count: int = 0
 
@@ -103,7 +110,13 @@ class CharacterScanner(Base):
     """
 
     RE_CHARACTER_CALL = re.compile(
-        r"(?:define\s+)?(?P<var>[A-Za-z_]\w*)\s*=\s*Character\s*\(\s*(?:_\(\s*)?(?P<quote>['\"])(?P<name>.*?)(?P=quote)",
+        r"(?:(?:define(?:\s+[+-]?\d+)?|default)\s+)?(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<func>DynamicCharacter|Character)\s*\(",
+        re.MULTILINE,
+    )
+    # 收集 default / define 的字符串变量表，用于解析 Character("[alice_name]") / Character(alice_name)。
+    RE_STRING_VAR_DEF = re.compile(
+        r"^[ \t]*(?:default|define(?:[ \t]+[+-]?\d+)?)[ \t]+(?P<var>[A-Za-z_]\w*)[ \t]*=[ \t]*"
+        r"(?:_\([ \t]*)?(?P<quote>['\"])(?P<val>(?:\\.|[^'\"\n])*)(?P=quote)",
         re.MULTILINE,
     )
     RE_DIALOGUE_LINE = re.compile(
@@ -112,15 +125,27 @@ class CharacterScanner(Base):
         r"(?P<quote>\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')",
         re.MULTILINE,
     )
-    # `define airi = mom`：把已有 Character 变量换个名字引用。
+    # 直接字面量说话人："Alice" "Hello!"
+    RE_LITERAL_DIALOGUE_LINE = re.compile(
+        r"^[ \t]*(?P<squote>[\"'])(?P<speaker>(?:\\.|[^\"'\n])+)(?P=squote)"
+        r"(?:[ \t]+(?:@|[A-Za-z_]\w*|-[A-Za-z_]\w*))*[ \t]+"
+        r"(?P<quote>\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')",
+        re.MULTILINE,
+    )
+    # `define airi = mom` / `define -1 airi = mom` / `default airi = mom`：把已有 Character 变量换个名字引用。
     RE_CHARACTER_ALIAS = re.compile(
-        r"^\s*define\s+(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<target>[A-Za-z_]\w*)\s*(?:#.*)?$",
+        r"^\s*(?:define(?:\s+[+-]?\d+)?|default)\s+(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<target>[A-Za-z_]\w*)\s*(?:#.*)?$",
         re.MULTILINE,
     )
     RE_VARIABLE_IN_TEXT = re.compile(r"\[(\w+)\]")
+    RE_PURE_INTERPOLATION = re.compile(r"^\[([A-Za-z_]\w*)\]$")
+    RE_IDENT = re.compile(r"^[A-Za-z_]\w*$")
+    RE_LITERAL_SPEAKER_PUNCT = re.compile(r"[.?!,;:\n\r]")
     # label 是 Ren'Py 的场景块边界；同 label 内开口的角色才算同场。
     RE_LABEL = re.compile(r"^label\s+([\w.]+)", re.MULTILINE)
     RE_DIGITS = re.compile(r"\d")
+    # 未查到默认值的动态变量说话人，至少说过这么多句台词时保留为低置信度候选
+    DYNAMIC_MIN_LINES = 3
 
     # 扫描结果缓存：路径 -> (指纹, 结果)。指纹取所有 rpy 的 mtime+size，
     # 项目没改动时重复分析（世界观/角色卡多次生成）不再重扫源码。
@@ -255,10 +280,168 @@ class CharacterScanner(Base):
         entries.sort()
         return (len(files), tuple(entries))
 
+    @staticmethod
+    def _extract_balanced_parens(content: str, open_end: int, max_chars: int = 2000) -> str:
+        """从左括号后的位置提取匹配的括号内参数文本。"""
+        depth = 1
+        quote: str | None = None
+        escaped = False
+        limit = min(len(content), open_end + max_chars)
+        index = open_end
+        while index < limit:
+            ch = content[index]
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+            else:
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return content[open_end:index]
+            index += 1
+        return content[open_end:limit]
+
+    @staticmethod
+    def _split_top_level_args(args_text: str) -> list[str]:
+        """按顶层逗号拆分函数调用参数，忽略嵌套括号和引号内的逗号。"""
+        parts: list[str] = []
+        buf: list[str] = []
+        depth = 0
+        quote: str | None = None
+        escaped = False
+        for ch in args_text:
+            if quote is not None:
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+            elif ch in "([{":
+                depth += 1
+                buf.append(ch)
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                parts.append("".join(buf).strip())
+                buf = []
+            else:
+                buf.append(ch)
+        tail = "".join(buf).strip()
+        if tail:
+            parts.append(tail)
+        return parts
+
+    @staticmethod
+    def _find_top_level_equals(arg: str) -> int:
+        depth = 0
+        quote: str | None = None
+        escaped = False
+        for idx, ch in enumerate(arg):
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+            elif ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif ch == "=" and depth == 0:
+                if idx + 1 < len(arg) and arg[idx + 1] == "=":
+                    continue
+                if idx > 0 and arg[idx - 1] in ("!", "<", ">", "="):
+                    continue
+                return idx
+        return -1
+
+    @classmethod
+    def _parse_name_expr(cls, expr: str) -> tuple[str, str] | None:
+        """解析 Character 名称表达式：返回 ('string', raw) 或 ('var', ident)。"""
+        text = expr.strip()
+        if not text:
+            return None
+        # 解包 _("...") / __("...")
+        for prefix in ("_(", "__("):
+            if text.startswith(prefix) and text.endswith(")"):
+                text = text[len(prefix):-1].strip()
+                break
+        if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+            return ("string", text[1:-1])
+        # 支持 u"..." / r"..." 等前缀字面量
+        if len(text) >= 3 and text[0] in ("u", "U", "r", "R") and text[1] in ("'", '"') and text[-1] == text[1]:
+            return ("string", text[2:-1])
+        if cls.RE_IDENT.match(text) and text not in ("None", "True", "False"):
+            return ("var", text)
+        return None
+
+    @classmethod
+    def _parse_character_call_name(cls, func_name: str, args_text: str) -> tuple[str, str, bool] | None:
+        """解析 Character(...) / DynamicCharacter(...) 的名称参数。"""
+        args = cls._split_top_level_args(args_text)
+        if not args:
+            return None
+        name_expr: str | None = None
+        first_positional: str | None = None
+        for index, arg in enumerate(args):
+            eq_pos = cls._find_top_level_equals(arg)
+            if eq_pos > 0:
+                key = arg[:eq_pos].strip()
+                if key == "name":
+                    name_expr = arg[eq_pos + 1:].strip()
+                    break
+            elif index == 0:
+                first_positional = arg
+        chosen = name_expr if name_expr is not None else first_positional
+        if not chosen:
+            return None
+        parsed = cls._parse_name_expr(chosen)
+        if parsed is None:
+            return None
+        kind, value = parsed
+        return (kind, value, func_name == "DynamicCharacter")
+
+    def _valid_static_character_name(self, name: str) -> bool:
+        if not name:
+            return False
+        if should_skip_text(name) or self.looks_like_character_name(name) is False:
+            return False
+        if self._is_low_value_name(name):
+            return False
+        return True
+
+    def _valid_literal_speaker_name(self, name: str) -> bool:
+        if not name or len(name) > 40:
+            return False
+        if self.RE_LITERAL_SPEAKER_PUNCT.search(name):
+            return False
+        return self._valid_static_character_name(name)
+
     def scan_project(
         self,
         project_root: str | Path,
         progress: ScanProgress | None = None,
+        *,
+        force_rescan: bool = False,
     ) -> ProjectCharacterScanResult:
         """扫描项目根目录，返回角色名、样本台词与共现关系。"""
         root = Path(project_root)
@@ -275,7 +458,7 @@ class CharacterScanner(Base):
         cache_key = str(game_dir.resolve())
         fingerprint = self._fingerprint(files)
 
-        cached = self._CACHE.get(cache_key)
+        cached = None if force_rescan else self._CACHE.get(cache_key)
         if cached is not None and cached[0] == fingerprint:
             if progress is not None:
                 progress("已复用上次的角色扫描结果")
@@ -285,9 +468,10 @@ class CharacterScanner(Base):
         if progress is not None:
             progress(f"正在读取 {len(files)} 个脚本文件…")
 
-        # 第一遍：建立全局 var -> 角色名映射，同时缓存文件内容避免二次读盘。
+        # 第一遍：读取全部源码，收集字符串默认变量表 + Character/DynamicCharacter 原始定义。
         contents: dict[Path, str] = {}
-        speaker_map: dict[str, str] = {}
+        string_vars: dict[str, str] = {}
+        raw_char_defs: list[tuple[str, str, str, bool]] = []
         alias_pairs: list[tuple[str, str]] = []
         report_step = max(1, len(files) // 8)
         for position, path in enumerate(files, start = 1):
@@ -296,26 +480,91 @@ class CharacterScanner(Base):
             except Exception:
                 continue
             contents[path] = content
+            for vmatch in self.RE_STRING_VAR_DEF.finditer(content):
+                var_name = vmatch.group("var") or ""
+                cleaned_val = self.clean_character_name(vmatch.group("val") or "")
+                if var_name and cleaned_val:
+                    string_vars.setdefault(var_name, cleaned_val)
             for match in self.RE_CHARACTER_CALL.finditer(content):
-                raw_name = match.group("name") or ""
-                name = self.clean_character_name(raw_name)
-                if name == "":
+                var_name = match.group("var") or ""
+                func_name = match.group("func") or "Character"
+                args_text = self._extract_balanced_parens(content, match.end())
+                parsed = self._parse_character_call_name(func_name, args_text)
+                if parsed is None:
                     continue
-                if name.startswith("[") and name.endswith("]"):
-                    result.preserves.add(name)
-                    continue
-                if should_skip_text(name) or self.looks_like_character_name(name) is False:
-                    continue
-                if self._is_low_value_name(name):
-                    continue
-                speaker_map.setdefault(match.group("var"), name)
-                result.names.add(name)
+                kind, value, is_dynamic_call = parsed
+                raw_char_defs.append((var_name, kind, value, is_dynamic_call))
             alias_pairs.extend(
                 (match.group("var"), match.group("target"))
                 for match in self.RE_CHARACTER_ALIAS.finditer(content)
             )
             if progress is not None and (position % report_step == 0 or position == len(files)):
-                progress(f"正在读取脚本 {position}/{len(files)}，已识别 {len(result.names)} 个角色")
+                progress(f"正在读取脚本 {position}/{len(files)}，已采集 {len(raw_char_defs)} 条角色定义")
+
+        # 解析全局 var -> 角色名映射（含动态插值与变量名默认解析，不再直接 continue 丢弃）。
+        speaker_map: dict[str, str] = {}
+        dynamic_aliases_map: dict[str, set[str]] = defaultdict(set)
+        pending_dynamic_names: set[str] = set()
+
+        def register_dynamic_var(char_var: str, dyn_var: str) -> None:
+            tag = f"[{dyn_var}]"
+            result.preserves.add(tag)
+            default_val = string_vars.get(dyn_var, "")
+            if default_val and self._valid_static_character_name(default_val):
+                speaker_map.setdefault(char_var, default_val)
+                result.names.add(default_val)
+                dynamic_aliases_map[default_val].add(tag)
+            else:
+                speaker_map.setdefault(char_var, tag)
+                pending_dynamic_names.add(tag)
+                dynamic_aliases_map[tag].add(tag)
+
+        for var_name, kind, value, is_dynamic_call in raw_char_defs:
+            if not var_name:
+                continue
+            if kind == "var":
+                register_dynamic_var(var_name, value)
+                continue
+
+            cleaned = self.clean_character_name(value)
+            if cleaned == "":
+                continue
+
+            if is_dynamic_call and self.RE_IDENT.match(cleaned):
+                register_dynamic_var(var_name, cleaned)
+                continue
+
+            pure_match = self.RE_PURE_INTERPOLATION.match(cleaned)
+            if pure_match is not None:
+                register_dynamic_var(var_name, pure_match.group(1))
+                continue
+
+            # 混合文本内插值（例如 "Captain [last_name]"）尝试用默认值展开并记录插值标签
+            found_vars = self.RE_VARIABLE_IN_TEXT.findall(cleaned)
+            if found_vars:
+                resolved_text = cleaned
+                for inner_var in found_vars:
+                    tag = f"[{inner_var}]"
+                    result.preserves.add(tag)
+                    if inner_var in string_vars:
+                        resolved_text = resolved_text.replace(tag, string_vars[inner_var])
+                resolved_text = self.clean_character_name(resolved_text)
+                if "[" not in resolved_text and self._valid_static_character_name(resolved_text):
+                    speaker_map.setdefault(var_name, resolved_text)
+                    result.names.add(resolved_text)
+                    for inner_var in found_vars:
+                        dynamic_aliases_map[resolved_text].add(f"[{inner_var}]")
+                else:
+                    tag = f"[{found_vars[0]}]"
+                    speaker_map.setdefault(var_name, tag)
+                    pending_dynamic_names.add(tag)
+                    dynamic_aliases_map[tag].add(tag)
+                continue
+
+            if not self._valid_static_character_name(cleaned):
+                continue
+            speaker_map.setdefault(var_name, cleaned)
+            result.names.add(cleaned)
 
         # 别名可能先于目标定义或成链（a = b, b = mom），多轮解析到稳定为止。
         for _ in range(4):
@@ -330,9 +579,7 @@ class CharacterScanner(Base):
         if progress is not None:
             progress(f"已建立 {len(speaker_map)} 个角色映射，正在抽取台词…")
 
-        # 第二遍：全局映射抽取台词与共现关系。
-        # 先按源码顺序收集每个角色全部去重台词，最后再均匀抽样；只留前 N 条会让
-        # 样本全部来自第一个场景（DarkMagic 这类项目的台词散落在几十个文件里）。
+        # 第二遍：全局映射抽取台词与共现关系（含变量说话人与直接字面量说话人）。
         speaker_samples: dict[str, dict[str, str]] = defaultdict(dict)
         speaker_counts: Counter[str] = Counter()
         co_counters: dict[str, Counter] = defaultdict(Counter)
@@ -346,34 +593,57 @@ class CharacterScanner(Base):
                 result.preserves.add(f"[{var_name}]")
                 text_variables.add(var_name)
 
-            # 同场判定按 label 走：每句台词归到它上方最近的 label。
-            # 按文件统计会让同一个人和几十个路人都连上，图谱看不出结构。
             label_marks = [(match.start(), match.group(1)) for match in self.RE_LABEL.finditer(content)]
             label_starts = [item[0] for item in label_marks]
             scene_speakers: dict[str, list[str]] = defaultdict(list)
             scene_order: list[str] = []
+
+            def record_line(speaker_name: str, quoted: str, start_pos: int) -> None:
+                result.line_count += 1
+                speaker_counts[speaker_name] += 1
+                scene = self._scene_at(label_marks, label_starts, start_pos)
+                if speaker_name not in scene_speakers[scene]:
+                    scene_speakers[scene].append(speaker_name)
+                if scene not in scene_order:
+                    scene_order.append(scene)
+                text = quoted[1:-1] if len(quoted) >= 2 else quoted
+                sample = self.normalize_sample_line(text)
+                if sample == "" or should_skip_text(sample):
+                    return
+                speaker_samples[speaker_name].setdefault(sample.casefold(), sample)
+
             for match in self.RE_DIALOGUE_LINE.finditer(content):
                 speaker_var = match.group("speaker") or ""
                 speaker_name = speaker_map.get(speaker_var, "")
                 if speaker_name == "":
                     continue
+                record_line(speaker_name, match.group("quote") or "", match.start())
 
-                result.line_count += 1
-                speaker_counts[speaker_name] += 1
-
-                scene = self._scene_at(label_marks, label_starts, match.start())
-                if speaker_name not in scene_speakers[scene]:
-                    scene_speakers[scene].append(speaker_name)
-                if scene not in scene_order:
-                    scene_order.append(scene)
-
-                quoted = match.group("quote") or ""
-                text = quoted[1:-1] if len(quoted) >= 2 else quoted
-                sample = self.normalize_sample_line(text)
-                if sample == "" or should_skip_text(sample):
+            # 直接字面量说话人："Alice" "Hello!"
+            for match in self.RE_LITERAL_DIALOGUE_LINE.finditer(content):
+                raw_speaker = match.group("speaker") or ""
+                cleaned_speaker = self.clean_character_name(raw_speaker)
+                if not cleaned_speaker:
                     continue
-
-                speaker_samples[speaker_name].setdefault(sample.casefold(), sample)
+                pure_match = self.RE_PURE_INTERPOLATION.match(cleaned_speaker)
+                if pure_match is not None:
+                    dyn_var = pure_match.group(1)
+                    tag = f"[{dyn_var}]"
+                    result.preserves.add(tag)
+                    default_val = string_vars.get(dyn_var, "")
+                    if default_val and self._valid_literal_speaker_name(default_val):
+                        result.names.add(default_val)
+                        dynamic_aliases_map[default_val].add(tag)
+                        record_line(default_val, match.group("quote") or "", match.start())
+                    else:
+                        pending_dynamic_names.add(tag)
+                        dynamic_aliases_map[tag].add(tag)
+                        record_line(tag, match.group("quote") or "", match.start())
+                    continue
+                if not self._valid_literal_speaker_name(cleaned_speaker):
+                    continue
+                result.names.add(cleaned_speaker)
+                record_line(cleaned_speaker, match.group("quote") or "", match.start())
 
             for scene in scene_order:
                 names = scene_speakers[scene]
@@ -394,6 +664,12 @@ class CharacterScanner(Base):
         # 地名/界面标签（Dark Forest / The Unity / Time Recorder）。
         result.names &= set(speaker_counts)
 
+        # 未查到默认值的动态变量说话人：若实际说满阈值台词，则保留为低置信度候选供 AI 推断真名。
+        for dyn_name in sorted(pending_dynamic_names):
+            if speaker_counts.get(dyn_name, 0) >= self.DYNAMIC_MIN_LINES:
+                result.names.add(dyn_name)
+                result.unresolved_dynamic_names.add(dyn_name)
+
         result.speaker_samples = {
             key: self.select_evenly(list(values.values()), self.MAX_SAMPLES_PER_NAME)
             for key, values in speaker_samples.items()
@@ -403,7 +679,17 @@ class CharacterScanner(Base):
         for var_name, speaker_name in speaker_map.items():
             if var_name in text_variables and speaker_name in result.names:
                 variables[speaker_name].append(f"[{var_name}]")
+        for speaker_name, tags in dynamic_aliases_map.items():
+            if speaker_name in result.names:
+                for tag in tags:
+                    if tag not in variables[speaker_name]:
+                        variables[speaker_name].append(tag)
         result.speaker_variables = {key: sorted(values) for key, values in variables.items()}
+        result.dynamic_aliases = {
+            key: sorted(tags)
+            for key, tags in dynamic_aliases_map.items()
+            if key in result.names and tags
+        }
         result.co_occurrence = {
             key: dict(counter.most_common(self.CO_OCCURRENCE_LIMIT))
             for key, counter in co_counters.items()
@@ -490,10 +776,12 @@ class CharacterScanner(Base):
         items: list[CacheItem],
         project_root: str | Path | None,
         progress: ScanProgress | None = None,
+        *,
+        force_rescan: bool = False,
     ) -> list[CharacterCandidate]:
         """基于配置、缓存条目和项目源码构建角色候选。"""
         scan = (
-            self.scan_project(project_root, progress = progress)
+            self.scan_project(project_root, progress = progress, force_rescan = force_rescan)
             if project_root
             else ProjectCharacterScanResult()
         )
@@ -559,17 +847,18 @@ class CharacterScanner(Base):
             )
             count = line_count(name)
 
+            dyn_aliases = list(scan.dynamic_aliases.get(name, []))
             candidate = CharacterCandidate(
                 name = name,
-                aliases = [],
-                match_keywords = normalize_text_list([name] + scan.speaker_variables.get(name, [])),
+                aliases = [tag for tag in dyn_aliases if tag != name],
+                match_keywords = normalize_text_list([name] + dyn_aliases + scan.speaker_variables.get(name, [])),
                 sample_lines = sample_lines,
                 related_names = co_names[:8],
                 related_weights = dict(list(weights.items())[:self.CO_OCCURRENCE_LIMIT]),
                 name_translation = glossary_names.get(name, ""),
                 line_count = count,
                 sample_count = count,
-                low_confidence = max(count, len(sample_lines)) < self.LOW_CONFIDENCE_LINES,
+                low_confidence = (name in scan.unresolved_dynamic_names) or (max(count, len(sample_lines)) < self.LOW_CONFIDENCE_LINES),
                 relations = relation_edges.get(name, []),
                 avatar = self.resolve_avatar(avatar_index, name, scan.speaker_variables.get(name, [])),
             )

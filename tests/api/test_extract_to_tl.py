@@ -15,6 +15,7 @@ from api.routes.extract_to_tl import (
     has_existing_translations,
     is_effective_tl_rpy,
     router,
+    snapshot_router,
 )
 from api.routes.jobs import router as jobs_router
 from module.Config import Config
@@ -35,6 +36,7 @@ def extract_app(tmp_path, monkeypatch):
     app.state.config = config
     app.state.jobs = JobManager()
     app.include_router(router)
+    app.include_router(snapshot_router)
     app.include_router(jobs_router)
     with TestClient(app) as client:
         yield client, config, engine, project, game, paths, app.state.jobs
@@ -756,4 +758,39 @@ def test_restore_second_atomic_failure_keeps_partial_meta(extract_app, monkeypat
     assert (tl / "a.rpy").is_file()
     assert "甲" in (tl / "a.rpy").read_text(encoding="utf-8")
     assert not (tl / "b.rpy").exists()
+    assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_snapshot_routes_list_and_restore(extract_app):
+    client, _, engine, project, game, paths, _ = extract_app
+    tl = game / "tl" / "chinese"
+    (tl / "script.rpy").write_text("original\n", encoding="utf-8")
+    from module.Tool.TlBackupService import create_snapshot
+
+    created = create_snapshot(project, "chinese", "manual")
+    assert created is not None
+    (tl / "script.rpy").write_text("edited\n", encoding="utf-8")
+
+    listed = client.get("/api/extract/snapshots", params={"language": "chinese"})
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["language"] == "chinese"
+    assert any(item["snapshot_id"] == created["snapshot_id"] for item in body["snapshots"])
+
+    restored = client.post(
+        "/api/extract/snapshots/restore",
+        json={"snapshot_id": created["snapshot_id"], "language": "chinese"},
+    )
+    assert restored.status_code == 200, restored.text
+    payload = restored.json()
+    assert payload["restored_id"] == created["snapshot_id"]
+    assert payload["pre_restore_snapshot"]["reason"] == "pre_restore"
+    assert (tl / "script.rpy").read_text(encoding="utf-8") == "original\n"
+    assert engine.get_status() == Engine.Status.IDLE
+
+    missing = client.post(
+        "/api/extract/snapshots/restore",
+        json={"snapshot_id": "../evil", "language": "chinese"},
+    )
+    assert missing.status_code == 400
     assert engine.get_status() == Engine.Status.IDLE

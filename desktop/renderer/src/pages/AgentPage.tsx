@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Popover, Select } from 'antd';
-import { ArrowDown, Bot, History, Plus, RefreshCw, Settings, Square } from 'lucide-react';
+import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, Settings, Square } from 'lucide-react';
 import * as api from '../api';
 import { AgentMessageBody } from '../AgentMessageBody';
 import { budgetParts, isMachineApiFormat, languageFromTlPath, metricsParts, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../agentView.mjs';
-import type { AgentSnapshot, AgentThinkingLevel } from '../types';
+import type { AgentImageRef, AgentSnapshot, AgentThinkingLevel } from '../types';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog } from '../ui';
 import { useT, type TextKey } from '../i18n';
@@ -20,7 +20,61 @@ const TOOL_NAMES: Record<string, TextKey> = {
   apply_translation: 'agent_page_tool_apply_translation', list_skills: 'agent_page_tool_list_skills', read_skill: 'agent_page_tool_read_skill',
   read_translation_batch: 'agent_page_tool_read_translation_batch', write_translation_batch: 'agent_page_tool_write_translation_batch',
   run_onekey_pipeline: 'agent_page_tool_run_onekey_pipeline', set_stage: 'agent_page_tool_set_stage',
+  list_project_images: 'agent_page_tool_list_project_images', view_image: 'agent_page_tool_view_image',
+  view_scene: 'agent_page_tool_view_scene',
+  list_character_cards: 'agent_page_tool_list_character_cards', get_character_card: 'agent_page_tool_get_character_card',
+  upsert_character_card: 'agent_page_tool_upsert_character_card', delete_character_card: 'agent_page_tool_delete_character_card',
+  extract_characters_from_worldbook: 'agent_page_tool_extract_characters_from_worldbook',
+  import_characters_from_glossary: 'agent_page_tool_import_characters_from_glossary',
+  get_worldbook: 'agent_page_tool_get_worldbook', update_worldbook: 'agent_page_tool_update_worldbook',
+  list_project_files: 'agent_page_tool_list_project_files', read_project_file: 'agent_page_tool_read_project_file',
+  grep_project_files: 'agent_page_tool_grep_project_files',
+  edit_tl_file: 'agent_page_tool_edit_tl_file', list_tl_snapshots: 'agent_page_tool_list_tl_snapshots',
+  restore_tl_snapshot: 'agent_page_tool_restore_tl_snapshot',
+  list_glossary: 'agent_page_tool_list_glossary', upsert_glossary_entries: 'agent_page_tool_upsert_glossary_entries',
+  delete_glossary_entries: 'agent_page_tool_delete_glossary_entries',
+  list_preserve: 'agent_page_tool_list_preserve', upsert_preserve_entries: 'agent_page_tool_upsert_preserve_entries',
+  delete_preserve_entries: 'agent_page_tool_delete_preserve_entries', scan_preserve_variables: 'agent_page_tool_scan_preserve_variables',
+  get_app_workspace_state: 'agent_page_tool_get_app_workspace_state', read_recent_logs: 'agent_page_tool_read_recent_logs',
+  list_llm_traces: 'agent_page_tool_list_llm_traces', get_llm_trace: 'agent_page_tool_get_llm_trace',
+  update_agent_plan: 'agent_page_tool_update_agent_plan',
 };
+const MAX_ATTACHMENTS = 4;
+const IMAGE_FILE_NAME = /\.(png|jpe?g|webp|bmp|gif)$/i;
+
+type AgentAttachment = { path: string; name: string; width: number; height: number };
+
+function isImageFile(file: File): boolean {
+  return IMAGE_FILE_NAME.test(file.name);
+}
+
+function storedFilename(filePath: string): string {
+  return filePath.replace(/\\/g, '/').split('/').pop() || '';
+}
+
+function attachmentPreview(sessionId: string, filePath: string): string {
+  const filename = storedFilename(filePath);
+  return `${api.apiBase()}/api/agent/uploads?session_id=${encodeURIComponent(sessionId)}&filename=${encodeURIComponent(filename)}`;
+}
+
+function MessageImages(props: { images?: AgentImageRef[]; direct?: boolean }) {
+  const images = props.images ?? [];
+  if (!images.length) return null;
+  return (
+    <div className="agent-message-images">
+      {images.map((image, index) => {
+        const raw = image.src || '';
+        // 用户图是 /api/agent/uploads 相对路径；工具图的 src 已是 data: URL，直接给 img。
+        const src = !props.direct && raw.startsWith('/') ? `${api.apiBase()}${raw}` : raw;
+        return src ? (
+          <img key={`${image.name}-${index}`} loading="lazy" alt={image.name} title={image.name} src={src} />
+        ) : (
+          <span key={`${image.name}-${index}`} title={image.name}>{image.name}</span>
+        );
+      })}
+    </div>
+  );
+}
 // 空会话快捷任务；点击只填入草稿，不直接发送。首条是「由 Agent 自己翻译」的主路径。
 const SUGGESTIONS: { text: TextKey; description: TextKey }[] = [
   { text: 'agent_page_suggestion_translate', description: 'agent_page_suggestion_translate_desc' },
@@ -144,6 +198,18 @@ function confirmationSummary(t: (key: TextKey) => string, confirmation: AgentCon
       note: t('agent_page_fallback_note'),
     };
   }
+  if (confirmation.name === 'restore_tl_snapshot') {
+    const facts: [string, string][] = [
+      [t('agent_page_snapshot_id'), textValue(args.snapshot_id)],
+      [t('agent_page_language'), textValue(args.language) || text('language')],
+    ];
+    if (text('tl_dir')) facts.push([t('agent_page_tl_dir'), text('tl_dir')]);
+    return {
+      title: t('agent_page_restore_snapshot_confirmation_title'),
+      facts,
+      note: t('agent_page_restore_snapshot_note'),
+    };
+  }
   if (confirmation.name === 'start_translation') {
     return {
       title: t('agent_page_start_confirmation_title'),
@@ -218,6 +284,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const [refreshing, setRefreshing] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
   const [dontAskUnpack, setDontAskUnpack] = useState(false);
+  const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const autoConfirmedRef = useRef('');
   // 运行中点「新建任务」：先停止，等会话回到 idle 再清空（对齐 Qt5 _reset_after_worker）。
@@ -317,14 +384,59 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const thinking = (['OFF', 'LOW', 'MEDIUM', 'HIGH', 'MAX'].includes(thinkingValue) ? thinkingValue : 'OFF') as AgentThinkingLevel;
   const platformId = Number(values.agent_platform ?? -1);
   const platform = platforms.find(entry => entry.id === platformId);
-  const canSend = connected && session !== null && !loadError && !!platform && !busy && !pending && !state.saving && !!draft.trim();
+  const canSend = connected && session !== null && !loadError && !!platform && !busy && !pending && !state.saving && (!!draft.trim() || attachments.length > 0);
   const canOnekey = connected && session !== null && !loadError && !!platform && !busy && !pending && !state.saving;
   const send = async (text?: string) => {
-    const content = (typeof text === 'string' ? text : draft).trim();
+    const typed = (typeof text === 'string' ? text : draft).trim();
+    const queued = attachments;
+    const content = typed || (queued.length > 0 ? t('agent_page_image_only_message') : '');
     if (!connected || session === null || loadError || !platform || busy || pending || state.saving || !content) return;
     followRef.current = true;
-    const sent = await perform(() => api.sendAgentMessage(content, thinking));
-    if (sent && mountedRef.current) { setDraft(''); inputRef.current?.focus(); }
+    const sent = await perform(() => api.sendAgentMessage(content, thinking, queued.map(item => item.path)));
+    if (sent && mountedRef.current) { setDraft(''); setAttachments([]); inputRef.current?.focus(); }
+  };
+  const rememberAttachment = (item: AgentAttachment) => {
+    setAttachments(current => {
+      if (current.some(entry => entry.path === item.path)) return current;
+      if (current.length >= MAX_ATTACHMENTS) return current;
+      return [...current, item];
+    });
+  };
+  const reportUploadFailure = (error: unknown) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    state.pushToast('error', t('agent_page_upload_failed').replace('{reason}', reason));
+  };
+  const uploadDroppedFiles = async (files: File[]) => {
+    if (!session || !files.length) return;
+    const room = MAX_ATTACHMENTS - attachments.length;
+    if (room <= 0 || files.length > room) state.pushToast('error', t('agent_page_image_too_many'));
+    for (const file of files.slice(0, Math.max(0, room))) {
+      try {
+        rememberAttachment(await api.uploadAgentImage(session.session_id, file, file.name || 'image.png'));
+      } catch (error) {
+        reportUploadFailure(error);
+      }
+    }
+  };
+  const attachFromDialog = async () => {
+    if (!session) return;
+    if (attachments.length >= MAX_ATTACHMENTS) {
+      state.pushToast('error', t('agent_page_image_too_many'));
+      return;
+    }
+    const picked = await window.renpy?.pickFile?.({
+      filters: [{ name: t('agent_page_attach_image'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] }],
+    });
+    if (!picked || !mountedRef.current) return;
+    if (!window.renpy?.agentUploadByPath) {
+      reportUploadFailure(new Error('agentUploadByPath'));
+      return;
+    }
+    try {
+      rememberAttachment(await window.renpy.agentUploadByPath(session.session_id, picked));
+    } catch (error) {
+      if (mountedRef.current) reportUploadFailure(error);
+    }
   };
   useEffect(() => {
     if (!resetAfterStopRef.current || session?.status !== 'idle' || !connected) return;
@@ -672,14 +784,27 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                     <div className="agent-plain-text">{message.reasoning}</div>
                   </details>
                 ) : null}
-                {message.tools?.map((tool, index) => {
+                {(() => {
+                  const tools = message.tools ?? [];
+                  let imageHost = tools.length - 1;
+                  for (let toolIndex = tools.length - 1; toolIndex >= 0; toolIndex -= 1) {
+                    const name = tools[toolIndex].name;
+                    if (name === 'view_image' || name === 'view_scene') {
+                      imageHost = toolIndex;
+                      break;
+                    }
+                  }
+                  return tools.map((tool, index) => {
                   const info = toolStatusInfo(tool);
                   return (
-                    // 失败时默认展开，让错误原因直接可见；其余状态折叠，点击查看参数和结果。
-                    <details className="agent-detail agent-tool" key={index} data-status={info.tone} open={info.tone === 'failed'}>
+                    <Fragment key={index}>
+                    {/* 模型调这批工具前说的话放在卡片上方，和工具按时间顺序排列。 */}
+                    {tool.note ? <AgentMessageBody text={tool.note} /> : null}
+                    {/* 失败时默认展开，让错误原因直接可见；其余状态折叠，点击查看参数和结果。 */}
+                    <details className="agent-detail agent-tool" data-status={info.tone} open={info.tone === 'failed'}>
                       <summary>
                         <span className="agent-tool-name" title={tool.name}>{TOOL_NAMES[tool.name] ? t(TOOL_NAMES[tool.name]) : tool.name}</span>
-                        <span className="agent-tool-status">{info.label}</span>
+                        <span className="agent-tool-status">{t(info.key)}</span>
                       </summary>
                       {tool.message ? <p className="agent-tool-message">{tool.message}</p> : null}
                       {tool.status === 'running' && tool.progress ? (
@@ -704,9 +829,13 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                           <pre>{JSON.stringify(tool.data, null, 2)}</pre>
                         </>
                       ) : null}
+                      {index === imageHost ? <MessageImages images={message.tool_images} direct /> : null}
                     </details>
+                    </Fragment>
                   );
-                })}
+                });
+                })()}
+                <MessageImages images={message.images} />
                 {message.role === 'assistant' ? <AgentMessageBody text={message.content} /> : <div className="agent-plain-text">{message.content}</div>}
                 {message.status === 'running' && !message.content ? (
                   <span className="agent-processing">
@@ -836,7 +965,37 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
         );
       })() : null}
 
-      <form className="agent-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+      <form
+        className="agent-composer"
+        onSubmit={event => { event.preventDefault(); void send(); }}
+        onDragOver={event => event.preventDefault()}
+        onDrop={event => {
+          event.preventDefault();
+          void uploadDroppedFiles(Array.from(event.dataTransfer.files).filter(isImageFile));
+        }}
+        onPaste={event => {
+          const files = Array.from(event.clipboardData.files).filter(isImageFile);
+          if (!files.length) return;
+          event.preventDefault();
+          void uploadDroppedFiles(files);
+        }}
+      >
+        {attachments.length && session ? (
+          <div className="agent-attachments">
+            {attachments.map(item => (
+              <div className="agent-attachment" key={item.path}>
+                <img alt={item.name} title={item.name} src={attachmentPreview(session.session_id, item.path)} />
+                <button
+                  type="button"
+                  aria-label={item.name}
+                  onClick={() => setAttachments(current => current.filter(entry => entry.path !== item.path))}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <textarea
           ref={inputRef}
           aria-label={t('agent_page_input_aria')}
@@ -866,14 +1025,24 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                       ? t('agent_page_hint_no_platform')
                       : t('agent_page_send_hint')}
           </span>
-          {busy ? (
-            <Button type="default" disabled={!connected || pending || session?.status === 'stopping'} onClick={() => void perform(api.stopAgent)} icon={<Square size={14} strokeWidth={1.75} />}>
-              {t('agent_page_stop')}</Button>
-          ) : (
-            <Button htmlType="submit" disabled={!canSend}>
-              {pending ? t('agent_page_sending') : t('agent_page_send')}
+          <span className="agent-composer-actions">
+            <Button
+              type="default"
+              icon={<ImagePlus size={14} strokeWidth={1.75} />}
+              disabled={!connected || session === null || !!loadError || pending}
+              onClick={() => void attachFromDialog()}
+            >
+              {t('agent_page_attach_image')}
             </Button>
-          )}
+            {busy ? (
+              <Button type="default" disabled={!connected || pending || session?.status === 'stopping'} onClick={() => void perform(api.stopAgent)} icon={<Square size={14} strokeWidth={1.75} />}>
+                {t('agent_page_stop')}</Button>
+            ) : (
+              <Button htmlType="submit" disabled={!canSend}>
+                {pending ? t('agent_page_sending') : t('agent_page_send')}
+              </Button>
+            )}
+          </span>
         </div>
       </form>
 

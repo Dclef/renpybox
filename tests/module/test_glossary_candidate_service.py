@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -799,12 +800,26 @@ def test_progress_events_follow_shared_contract(monkeypatch):
         "_collect_corpus",
         lambda self: ([make_item(index, text) for index, text in enumerate(texts)], []),
     )
-    monkeypatch.setattr(service_module, "AgentRequester", FakeRequester)
+    class PromptAwareRequester(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
+            prompt = messages[0]["content"]
+            self.prompts.append(prompt)
+            if "LUMA" in prompt:
+                return SimpleNamespace(
+                    success=True,
+                    text='{"src": "LUMA", "type": "角色", "line": 0, "evidence": "角色定义中的显示名"}',
+                    error_code="",
+                    error_message="",
+                )
+            return SimpleNamespace(
+                success=True,
+                text='{"src": "Leo", "type": "角色", "line": 1}',
+                error_code="",
+                error_message="",
+            )
+
+    monkeypatch.setattr(service_module, "AgentRequester", PromptAwareRequester)
     monkeypatch.setattr(service_module.GlossaryCandidateService, "CHUNK_MAX_ITEMS", 1)
-    FakeRequester.responses = [
-        '{"src": "LUMA", "type": "角色", "line": 0, "evidence": "角色定义中的显示名"}',
-        '{"src": "Leo", "type": "角色", "line": 1}',
-    ]
 
     service = make_service(event_callback=events.append)
     result = service.run()
@@ -1047,3 +1062,251 @@ def test_agent_failure_message_keeps_reason_and_redacts_key(monkeypatch):
     assert "sk-***" in result.error_message
     assert "\n" not in result.error_message
     assert len(result.error_message) < 220
+
+
+def test_sliding_window_keeps_shared_character_without_exploding(tmp_path):
+    game = tmp_path / "game"
+    game.mkdir()
+    lines = ['define h = Character("Hero")']
+    lines.extend(f'h "Hero walked to the gate {index}."' for index in range(3000))
+    (game / "script.rpy").write_text("\n".join(lines), encoding="utf-8")
+    service = make_service(target_path=str(game))
+
+    rows, warnings = service._collect_corpus()
+    chunks = service._build_chunks(rows)
+
+    assert not warnings
+    assert len(rows) >= 3000
+    assert len(chunks) < 80
+    assert {row["id"] for row in rows} <= {row["id"] for chunk in chunks for row in chunk}
+    dialogue_chunks = [chunk for chunk in chunks if any(row.get("kind") == "dialogue" for row in chunk)]
+    assert len(dialogue_chunks) >= 2
+    for chunk in chunks:
+        assert len(chunk) <= service.CHUNK_MAX_ITEMS
+        definitions = [row for row in chunk if row.get("kind") == "character-definition"]
+        assert len(definitions) == len({row["id"] for row in definitions})
+        assert len({row["text"] for row in definitions}) == len(definitions)
+        text_size = sum(len(row["text"]) + len(str(row.get("statement") or "")) for row in chunk)
+        assert text_size <= service.CHUNK_MAX_CHARS or len(chunk) == 1
+    for previous, following in zip(dialogue_chunks, dialogue_chunks[1:]):
+        previous_ids = [row["id"] for row in previous if row.get("kind") == "dialogue"]
+        following_ids = {row["id"] for row in following if row.get("kind") == "dialogue"}
+        if len(previous_ids) > service.CHUNK_LINE_OVERLAP:
+            overlap = set(previous_ids[-service.CHUNK_LINE_OVERLAP:]) & following_ids
+            assert overlap == set(previous_ids[-service.CHUNK_LINE_OVERLAP:])
+    assert service._context_limited_count == 0
+
+
+def test_definition_header_stops_at_quarter_of_the_chunk():
+    service = make_service()
+    service.CHUNK_MAX_ITEMS = 8
+    rows = []
+    for index in range(6):
+        rows.append({
+            "id": index,
+            "text": f'define p{index} = Character("Person{index}")',
+            "source": "defs.rpy",
+            "line": index + 1,
+            "kind": "character-definition",
+            "speaker": "",
+            "definition_name": f"p{index}",
+        })
+    # p5 出现两次，p0 / p1 各一次。表头条数上限是 2，截断后必须留下频次最高的 p5。
+    for index, speaker in enumerate(("p5", "p5", "p0")):
+        extra = " p1" if speaker == "p0" else ""
+        rows.append({
+            "id": 6 + index,
+            "text": f"The party met at gate {index}.",
+            "source": "story.rpy",
+            "line": index + 1,
+            "kind": "dialogue",
+            "speaker": speaker,
+            "statement": f'{speaker}{extra} "The party met at gate {index}."',
+        })
+
+    chunks = service._build_chunks(rows)
+    story = next(chunk for chunk in chunks if any(row.get("kind") == "dialogue" for row in chunk))
+    header = [row for row in story if row.get("kind") == "character-definition"]
+
+    assert len(header) <= int(service.CHUNK_MAX_ITEMS * service.CHUNK_HEADER_RATIO)
+    assert header[0]["definition_name"] == "p5"
+    assert service._context_limited_count >= 1
+    assert len({row["id"] for row in header}) == len(header)
+
+
+def test_chunk_cap_samples_story_files_instead_of_the_prefix(monkeypatch):
+    rows = []
+    index = 0
+    for number in range(40):
+        rows.append({
+            "id": index,
+            "text": f'define extra_{number} = Character("Npc{number}")',
+            "source": "aaa_defs.rpy",
+            "line": number + 1,
+            "kind": "character-definition",
+            "speaker": "",
+            "definition_name": f"extra_{number}",
+        })
+        index += 1
+    story_files = [f"story/chapter_{number}.rpy" for number in range(4)]
+    for name in story_files:
+        for line in range(20):
+            rows.append({
+                "id": index,
+                "text": f"Someone walked through the gate {line}.",
+                "source": name,
+                "line": line + 1,
+                "kind": "dialogue",
+                "speaker": "e",
+            })
+            index += 1
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: (rows, []),
+    )
+    monkeypatch.setattr(service_module, "AgentRequester", FakeRequester)
+    logged = []
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "warning",
+        lambda self, msg, *args, **kwargs: logged.append(str(msg)),
+    )
+    events = []
+    service = make_service(event_callback=events.append)
+    service.MAX_LLM_CHUNKS = 4
+    service.CHUNK_MAX_ITEMS = 5
+    service.CHUNK_CONCURRENCY = 1
+
+    result = service.run()
+
+    requested = []
+    for instance in FakeRequester.instances:
+        for prompt in instance.prompts:
+            payload = [json.loads(line) for line in prompt.split("输入：\n", 1)[1].splitlines()]
+            requested.append(next(row["source"] for row in payload if row.get("kind") == "dialogue"))
+    assert set(requested) == set(story_files)
+    assert "aaa_defs.rpy" not in requested
+    snapshot = events[-1]
+    assert snapshot["truncated_chunks"] > 0
+    assert snapshot["total_chunks"] == 4
+    assert snapshot["planned_chunks"] == snapshot["total_chunks"] + snapshot["truncated_chunks"]
+    assert snapshot["pending_chunks"] == 0
+    assert snapshot["completed_chunks"] == snapshot["total_chunks"]
+    assert result["llm_chunks_total"] == 4
+    assert result["llm_chunks_planned"] == snapshot["planned_chunks"]
+    assert result["coverage_complete"] is False
+    assert any("未分析部分不算完成" in warning for warning in result["warnings"])
+    assert any("MAX_LLM_CHUNKS" in message and "未发送" in message for message in logged)
+
+
+def test_estimate_does_not_call_the_model(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "story.rpy").write_text(
+        'define h = Character("Hero")\n' + "\n".join(f'h "Hero line {index}."' for index in range(120)),
+        encoding="utf-8",
+    )
+
+    def forbid(*_args, **_kwargs):
+        raise AssertionError("estimate must not construct a requester")
+
+    monkeypatch.setattr(service_module, "AgentRequester", forbid)
+    result = make_service(target_path=str(game)).estimate()
+
+    assert result["files_count"] == 1
+    assert result["items_count"] > 100
+    assert 1 <= result["planned_chunks"] < 80
+    assert result["reused_chunks"] == 0
+    assert result["to_request_chunks"] == result["planned_chunks"]
+    assert result["truncated_chunks"] == 0
+    assert result["estimated_input_chars"] > 0
+    assert result["estimated_input_tokens"] == result["estimated_input_chars"] // 3
+    assert result["sample_files"] == ["story.rpy"]
+    assert isinstance(result["warnings"], list)
+
+
+def test_recent_chunks_keep_reasoning_and_trace_id(monkeypatch):
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+
+    class Thinker(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
+            if callable(on_reasoning_delta):
+                on_reasoning_delta("seen Luma")
+            return SimpleNamespace(
+                success=True,
+                text='{"src": "LUMA", "type": "角色", "line": 0, "evidence": "LUMA waved."}',
+                error_code="",
+                error_message="",
+            )
+
+    monkeypatch.setattr(service_module, "AgentRequester", Thinker)
+    events = []
+    service = make_service(event_callback=events.append)
+    result = service.run()
+    recent = events[-1]["recent_chunks"]
+
+    assert result["entries"][0]["src"] == "LUMA"
+    assert len(recent) == 1
+    row = recent[0]
+    assert row["index"] == 1
+    assert isinstance(row["trace_id"], str) and row["trace_id"]
+    assert row["status"] == "ok"
+    assert row["reasoning_excerpt"] == "seen Luma"
+    assert row["candidate_count"] == 1
+    assert row["rejected_count"] == 0
+    assert row["warning_reason"] == ""
+    assert row["sources"] == ["script.rpy"]
+    assert row["elapsed_seconds"] >= 0
+    assert service.progress._reasoning == {}
+
+
+def test_request_chunk_uses_llm_trace_when_the_module_exists(monkeypatch):
+    import module.Engine.LlmTrace as trace_module
+
+    calls = []
+
+    class Store:
+        def begin(self, **kwargs):
+            calls.append(("begin", kwargs))
+            return "trace-abc"
+
+        def append_think(self, trace_id, delta):
+            calls.append(("think", {"trace_id": trace_id, "delta": delta}))
+
+        def finish(self, trace_id, **kwargs):
+            calls.append(("finish", {"trace_id": trace_id, **kwargs}))
+
+    # 模块一旦被导入，再换 sys.modules 不会改掉包属性上的旧模块。
+    monkeypatch.setattr(trace_module, "get_llm_trace_store", lambda: Store())
+    seen = {}
+
+    class Recording(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None, record_trace=None):
+            seen["record_trace"] = record_trace
+            if callable(on_reasoning_delta):
+                on_reasoning_delta("because Luma")
+            return SimpleNamespace(success=True, text="[]", error_code="", error_message="")
+
+    service = make_service()
+    service.progress.chunk_started(0)
+    success, payload = service._request_chunk(0, [make_item(0, "LUMA waved.")], Recording(None, PLATFORM))
+
+    assert success is True and payload == []
+    assert seen["record_trace"] is False
+    assert calls[0][0] == "begin"
+    assert calls[0][1]["caller"] == "glossary"
+    assert any(name == "think" and payload.get("trace_id") == "trace-abc" and payload.get("delta") == "because Luma" for name, payload in calls)
+    assert calls[-1][0] == "finish"
+    assert calls[-1][1]["trace_id"] == "trace-abc"
+    assert calls[-1][1]["status"] == "warning"
+    note = service._chunk_outcomes[0]
+    service.progress.chunk_finished(0, True, outcome=note)
+    recent = service.progress.snapshot()["recent_chunks"][0]
+    assert recent["trace_id"] == "trace-abc"
+    assert recent["status"] == "warning"
+    assert recent["reasoning_excerpt"] == "because Luma"

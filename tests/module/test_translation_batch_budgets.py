@@ -51,6 +51,15 @@ def test_output_budget_respects_declared_provider_limit():
     assert task._output_token_limit() == 4096
 
 
+@pytest.mark.parametrize("level", [ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH])
+def test_claude_thinking_budget_meets_api_minimum(level):
+    # Anthropic 要求 budget_tokens ≥ 1024，低档以前给 384/768 会被直接拒绝。
+    task = requester(Base.APIFormat.ANTHROPIC, "claude-sonnet-4-0", output=4096)
+    args = task.generate_anthropic_args([{"role": "user", "content": "hello"}], level, {})
+    assert args["thinking"]["budget_tokens"] >= 1024
+    assert args["max_tokens"] > args["thinking"]["budget_tokens"]
+
+
 def test_oversized_complete_prompt_does_not_enter_network_retry(monkeypatch):
     task = requester(output=512)
     task.platform["context_window_tokens"] = 1024

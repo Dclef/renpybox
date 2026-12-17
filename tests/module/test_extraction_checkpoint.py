@@ -280,6 +280,45 @@ def test_force_or_resume_false_starts_from_scratch(tmp_path, monkeypatch, option
     assert calls == [0, 1, 2, 3] and result['reused_chunks'] == 0
 
 
+@pytest.mark.parametrize('options', [{'force': True}, {'resume': False}, {}])
+def test_estimate_never_writes_or_clears_checkpoint(tmp_path, monkeypatch, options):
+    first = make_service(tmp_path, monkeypatch)
+    first.MAX_LLM_CHUNKS = 1
+    first.run()
+    path = first._checkpoint.path
+    before = path.read_bytes()
+    estimate = make_service(tmp_path, monkeypatch, **options).estimate()
+    assert estimate['reused_chunks'] == (0 if options else 1)
+    assert estimate['to_request_chunks'] == (4 if options else 3)
+    assert path.read_bytes() == before
+    assert sorted(item.name for item in path.parent.iterdir() if item.suffix == '.json') == [path.name]
+    calls = []
+    result = make_service(tmp_path, monkeypatch, calls=calls).run()
+    assert calls == [1, 2, 3] and result['reused_chunks'] == 1
+
+
+def test_estimate_on_missing_checkpoint_creates_nothing(tmp_path, monkeypatch):
+    estimate = make_service(tmp_path, monkeypatch).estimate()
+    assert estimate['reused_chunks'] == 0 and estimate['to_request_chunks'] == 4
+    cache = tmp_path / 'service-cache'
+    assert not cache.exists() or not any(cache.rglob('*.json'))
+
+
+def test_header_context_limit_is_a_warning_not_partial(tmp_path, monkeypatch):
+    service = make_service(tmp_path, monkeypatch)
+
+    def build_chunks(items):
+        service._context_limited_count = 2
+        return [[item] for item in items]
+
+    service._build_chunks = build_chunks
+    result = service.run()
+    assert result['status'] == 'completed' and result['coverage_complete'] is True
+    assert result['coverage_percent'] == 100
+    assert any('2' in warning for warning in result['warnings'])
+    assert result['checkpoint_status'] == 'complete'
+
+
 def test_forged_cached_source_is_revalidated_against_current_chunk(tmp_path, monkeypatch):
     first = make_service(tmp_path, monkeypatch)
     first.MAX_LLM_CHUNKS = 1

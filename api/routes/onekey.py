@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.jobs import Job
+from base.LogManager import LogManager
 from module.Cache.CacheManager import CacheManager
 from module.Engine.Engine import Engine
 from module.Extract.ReplaceGenerator import (
@@ -34,6 +35,7 @@ from module.OneKey.flow import (
     detect_game_status,
     existing_translation_summary,
     extract_project_text,
+    incremental_in_place_enabled,
     prepare_extraction_paths,
     resolve_extraction_incremental,
 )
@@ -106,6 +108,15 @@ def _safe_language(language: str) -> str:
     ):
         raise HTTPException(status_code=400, detail="语言目录名非法")
     return text
+
+
+def _directory_has_rpy(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    try:
+        return any(path.is_file() and path.suffix.lower() == ".rpy" for path in directory.rglob("*"))
+    except OSError:
+        return False
 
 
 def _resolve_game_snapshot(config: Any, game_dir: str, language: str) -> tuple[RenpyProjectPaths, str]:
@@ -402,6 +413,26 @@ def _confined_scan_paths(
             break
     return source_root, tl_root
 
+
+def _scope_has_tl_rpy(scope_root: str) -> bool:
+    """项目内已有官方/手工 tl 脚本时，禁翻扫描不能因为源码被打包就直接失败。"""
+    raw = str(scope_root or "").strip()
+    if raw == "":
+        return False
+    root = Path(raw)
+    for tl_dir in (root / "game" / "tl", root / "tl"):
+        if not tl_dir.is_dir():
+            continue
+        try:
+            for file in tl_dir.rglob("*.rpy"):
+                if "_filtered_suspicious" in [part.lower() for part in file.parts]:
+                    continue
+                if file.is_file():
+                    return True
+        except OSError:
+            continue
+    return False
+
 def _glossary_rows(repository: Any, live_config: Any) -> tuple[list[dict[str, Any]], Any]:
     """读取当前词库全量行（正式 + 候选），用于判断哪些 src 已存在。"""
     state = repository.load(live_config)
@@ -459,7 +490,6 @@ def _prepare_lexicon_after_extract(
         existing_src_keys,
         merge_preserve_entries,
         prepare_glossary,
-        prepare_preserve,
         select_new_entries,
     )
 
@@ -592,48 +622,48 @@ def _prepare_lexicon_after_extract(
     preserve_enabled = False
     preserve_error = ""
 
-    if want_preserve and confined_source is None:
-        # 项目内没有源码：禁翻也不许回退扫描旧项目。
+    tl_scripts_ready = _scope_has_tl_rpy(scan_scope_root)
+    if want_preserve and confined_source is None and not tl_scripts_ready:
+        # 项目内没有源码、也没有可复用的 tl：不许回退扫描旧项目。
         preserve_status = PREP_FAILED
         preserve_error = Localizer.get().onekey_lexicon_game_dir_unresolved
         warnings.append(preserve_error)
     elif want_preserve:
         # 已有行完整复制，enabled / regex / 嵌套 metadata 都不能在这一步丢掉。
+        # 扫描走受限配置：源码与 tl/<lang> 都只落在本次项目内。
         existing_preserve = [
             dict(item)
             for item in (getattr(scan_config, "text_preserve_data", None) or [])
             if isinstance(item, Mapping) and str(item.get("src", "") or "").strip()
         ]
         try:
-            # 只在本次项目内解析出的源码根上扫描，绝不回退到旧项目。
-            preserve = prepare_preserve(
-                scan_config,
-                existing_preserve,
-                cancel_check = check_cancel,
-                scan_paths = [confined_source],
-            )
+            scanned = LexiconOps.scan_preserve_variables(scan_config, check_cancel)
         except InterruptedError:
             raise
         except Exception as exc:
-            preserve = None
+            scanned = None
             preserve_status = PREP_FAILED
             preserve_error = Localizer.get().onekey_preserve_failed.format(error = exc)
             warnings.append(preserve_error)
-        if preserve is not None:
-            preserve_status = preserve.status
-            preserve_scanned = preserve.scanned
-            preserve_enabled = bool(preserve.enabled)
-            preserve_error = preserve.error
-            warnings.extend(preserve.warnings)
+        if scanned is not None:
+            scanned_entries = [
+                dict(item)
+                for item in (scanned.get("entries") or [])
+                if isinstance(item, Mapping)
+            ]
+            preserve_status = "completed"
+            preserve_scanned = int(scanned.get("found_count", len(scanned_entries)) or 0)
+            preserve_enabled = bool(scanned.get("enabled", False)) or bool(existing_preserve)
             known_preserve = {
                 LexiconOps.normalize_preserve_src(str(item.get("src", "") or ""))
                 for item in existing_preserve
             }
             # 只保留本次新扫到的条目；写盘时与当前表合并，避免覆盖并发编辑。
             preserve_new = [
-                dict(item)
-                for item in preserve.entries
-                if LexiconOps.normalize_preserve_src(str(item.get("src", "") or ""))
+                {"src": str(item.get("src", "") or "").strip(), "comment": ""}
+                for item in scanned_entries
+                if str(item.get("src", "") or "").strip()
+                and LexiconOps.normalize_preserve_src(str(item.get("src", "") or ""))
                 not in known_preserve
             ]
 
@@ -1011,12 +1041,14 @@ async def prepare(request: Request, body: PrepareBody) -> dict:
         def extract_progress(msg: str, pct: int) -> None:
             progress(msg, max(45, min(85, 45 + int(pct * 0.4))), stage="extract")
 
+        in_place = bool(incremental and incremental_in_place_enabled(config))
         success, extract_message, result = extract_project_text(
             game_root,
             language,
             incremental=incremental,
             exe_path=exe_path,
-            output_to_separate_folder=True,
+            output_to_separate_folder=not in_place,
+            in_place=in_place,
             progress_callback=extract_progress,
             cancel_check=lambda: job.cancel_event.is_set(),
         )
@@ -1027,9 +1059,13 @@ async def prepare(request: Request, body: PrepareBody) -> dict:
 
         # 与 Qt5 一致：抽取成功后才配置翻译路径并备份旧增量输出缓存，
         # 抽取失败或取消时不能挪走用户尚未应用的 <lang>_new 译文。
+        # 原地合并已经写回 tl/<lang>，翻译输入必须是主目录，不能再指向 _new。
         check_cancel()
         progress("正在配置翻译路径", 90, stage="paths")
-        prepared = prepare_extraction_paths(config, game_root, language, incremental=incremental)
+        use_incremental_paths = bool(incremental and not in_place)
+        prepared = prepare_extraction_paths(
+            config, game_root, language, incremental=use_incremental_paths,
+        )
 
         # 把路径写回共享配置（仍锁定在快照项目）；不再二次备份增量缓存。
         with CacheManager.LOCK:
@@ -1037,7 +1073,7 @@ async def prepare(request: Request, body: PrepareBody) -> dict:
             if _project_identity(live_config) != owner_identity:
                 raise RuntimeError("项目或翻译路径已切换，本次路径配置未写入")
             configured = copy.deepcopy(live_config)
-            if incremental:
+            if use_incremental_paths:
                 configure_incremental_translation_paths(
                     configured, game_root, language, Path(prepared["incremental_dir"]),
                 )
@@ -1054,7 +1090,10 @@ async def prepare(request: Request, body: PrepareBody) -> dict:
             "game_dir": game_dir,
             "project_root": game_root,
             "language": language,
-            "incremental": incremental,
+            # 原地合并后译文走主目录，应用也按全量走；前端据此决定是否带 _new 路径。
+            "incremental": bool(incremental and not in_place),
+            "in_place": bool(incremental and in_place),
+            "snapshot": getattr(result, "snapshot", None) if result is not None else None,
             "skipped_extraction": False,
             "detect_status": "ready",
             "message": extract_message,
@@ -1072,6 +1111,11 @@ async def prepare(request: Request, body: PrepareBody) -> dict:
         if result is not None:
             payload["incremental_dir"] = str(getattr(result, "incremental_dir", None) or prepared["incremental_dir"] or "")
             payload["tl_dir"] = str(getattr(result, "tl_dir", None) or prepared["main_tl_dir"])
+            payload["snapshot"] = getattr(result, "snapshot", None)
+        if incremental and in_place:
+            payload["incremental_dir"] = None
+            payload["input_folder"] = str(getattr(config, "input_folder", "") or payload.get("tl_dir") or "")
+            payload["output_folder"] = str(getattr(config, "output_folder", "") or payload.get("main_output_dir") or "")
 
         # 抽取完成后准备词库：术语走 Agent，禁翻表独立扫描。
         # 整段包在 try 里：词库准备失败绝不能把已成功的抽取判成失败。
@@ -1161,8 +1205,38 @@ async def apply(request: Request, body: ApplyBody) -> dict:
     ):
         if expected.resolve() != expected or (supplied and Path(supplied).resolve() != expected):
             raise HTTPException(status_code=400, detail="应用路径与当前项目不一致，或目录包含符号链接")
+    checked_paths = [str(output_dir)]
+    skip_duplicate_merge = False
+    fallback_note = ""
     if not output_dir.is_dir():
-        raise HTTPException(status_code=400, detail="找不到翻译输出目录")
+        main_tl = Path(input_dir) if input_dir is not None else paths.tl_language_dir
+        if incremental:
+            checked_paths = [str(output_dir), str(main_output), str(main_tl)]
+            if _directory_has_rpy(main_output):
+                LogManager.get().info(
+                    "增量输出目录不存在，改用主翻译目录并校验应用："
+                    f"{main_output}；已检查：{'；'.join(checked_paths)}"
+                )
+                incremental = False
+                output_dir = main_output
+                fallback_note = "增量输出目录不存在，已改用主翻译目录并校验应用"
+            elif _directory_has_rpy(main_tl):
+                LogManager.get().info(
+                    "增量输出目录不存在，主翻译目录已有译文，跳过重复合并："
+                    f"{main_tl}；已检查：{'；'.join(checked_paths)}"
+                )
+                skip_duplicate_merge = True
+                fallback_note = "增量输出目录不存在，主 TL 已有译文，已跳过重复合并"
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="找不到翻译输出目录。已检查：" + "；".join(checked_paths),
+                )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="找不到翻译输出目录。已检查：" + "；".join(checked_paths),
+            )
     engine = _acquire_engine()
     manager = request.app.state.jobs
     try:
@@ -1197,6 +1271,17 @@ async def apply(request: Request, body: ApplyBody) -> dict:
 
     def compute() -> dict:
         check_cancel()
+        if skip_duplicate_merge:
+            return {
+                "project_key": project_key,
+                "message": fallback_note,
+                "stage": "done",
+                "incremental": True,
+                "skipped_merge": True,
+                "checked_paths": checked_paths,
+                "payload": {},
+                "worker_active": True,
+            }
         extractor = UnifiedExtractor()
         if incremental:
             if input_dir is None:
@@ -1238,14 +1323,18 @@ async def apply(request: Request, body: ApplyBody) -> dict:
             live_paths = RenpyProjectPaths.from_config(live_config)
             if live_paths is not None and live_paths.project_key == project_key:
                 _persist_project_paths(live_config, config)
-        return {
+        done = {
             "project_key": project_key,
-            "message": message,
+            "message": message if not fallback_note else f"{fallback_note}。{message}",
             "stage": "done",
             "incremental": incremental,
             "payload": payload or {},
             "worker_active": True,
         }
+        if fallback_note:
+            done["fallback"] = fallback_note
+            done["checked_paths"] = checked_paths
+        return done
 
     async def worker(_: Job) -> dict:
         try:

@@ -1322,8 +1322,149 @@ def count_rpy_files_without_tl(root: Path) -> int:
     return count
 
 
-def scan_preserve_variables(config: Any, cancel_callback=None) -> dict[str, Any]:
-    """扫描 [variable]；返回 {entries, game_path, cleared}。"""
+def _preserve_existing_entries(config: Any) -> list[dict[str, Any]]:
+    """复制配置里已有的禁翻行（兼容 text_preserve_data 与项目资产 do_not_translate_data），保留禁用、备注和手工字段。"""
+    raw = list(getattr(config, "do_not_translate_data", None) or []) + list(
+        getattr(config, "text_preserve_data", None) or []
+    )
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, Mapping):
+            src = str(item.get("src", item.get("source", "")) or "").strip()
+            if not src:
+                continue
+            row = dict(item)
+            row["src"] = src
+        elif isinstance(item, str) and item.strip():
+            src = item.strip()
+            row = {"src": src, "comment": ""}
+        else:
+            continue
+        key = normalize_preserve_src(src)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        entries.append(row)
+    return entries
+
+
+def _add_preserve_tl_dir(dirs: list[Path], seen: set[str], path: Path | None) -> None:
+    if path is None or not path.exists():
+        return
+    if path.is_file():
+        path = path.parent
+    if not path.is_dir():
+        return
+    if path.name.lower() == "tl":
+        try:
+            children = sorted(
+                (child for child in path.iterdir() if child.is_dir()),
+                key=lambda item: item.name.lower(),
+            )
+        except OSError:
+            return
+        for child in children:
+            if child.name.lower() == "_filtered_suspicious":
+                continue
+            _add_preserve_tl_dir(dirs, seen, child)
+        return
+    if path.parent.name.lower() != "tl":
+        return
+    try:
+        key = str(path.resolve()).lower()
+    except OSError:
+        key = str(path).lower()
+    if key in seen:
+        return
+    seen.add(key)
+    dirs.append(path)
+    sibling = path.parent / f"{path.name}_new"
+    if sibling.is_dir():
+        try:
+            sibling_key = str(sibling.resolve()).lower()
+        except OSError:
+            sibling_key = str(sibling).lower()
+        if sibling_key not in seen:
+            seen.add(sibling_key)
+            dirs.append(sibling)
+
+
+def _preserve_tl_dirs(config: Any, source_root: Path | None) -> list[Path]:
+    """当前项目里可补充扫描的 tl/<lang>（含同级 ``<lang>_new``）。"""
+    dirs: list[Path] = []
+    seen: set[str] = set()
+    raw_tl = str(getattr(config, "renpy_tl_folder", "") or "").strip()
+    if raw_tl:
+        _add_preserve_tl_dir(dirs, seen, Path(raw_tl))
+    roots: list[Path] = []
+    if source_root is not None:
+        roots.append(source_root)
+    for attribute in ("renpy_game_folder", "renpy_project_path", "input_folder"):
+        raw = str(getattr(config, attribute, "") or "").strip()
+        if raw:
+            roots.append(Path(raw))
+    for root in roots:
+        if not root.exists():
+            continue
+        if root.is_file():
+            root = root.parent
+        _add_preserve_tl_dir(dirs, seen, root / "tl")
+        _add_preserve_tl_dir(dirs, seen, root / "game" / "tl")
+        _add_preserve_tl_dir(dirs, seen, root)
+    return dirs
+
+
+def _read_preserve_variables(rpy_file: Path, found: set[str]) -> None:
+    try:
+        content = rpy_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        raise LexiconOpsError(f"变量源码读取失败：{rpy_file}") from exc
+    for var_name in RE_VARIABLE_IN_TEXT.findall(content):
+        found.add(f"[{var_name}]")
+
+
+def _scan_tl_preserve_variables(
+    tl_dirs: Sequence[Path],
+    found: set[str],
+    cancel_callback=None,
+) -> None:
+    for tl_dir in tl_dirs:
+        for rpy_file in tl_dir.rglob("*.rpy"):
+            if cancel_callback:
+                cancel_callback()
+            parts = [part.lower() for part in rpy_file.parts]
+            if "_filtered_suspicious" in parts or ".backups" in parts:
+                continue
+            _read_preserve_variables(rpy_file, found)
+
+
+def _merge_preserve_scan(
+    existing: Sequence[Mapping[str, Any]],
+    found: set[str],
+) -> list[dict[str, Any]]:
+    """保留已有行（含禁用项），只追加新的 [variable]。"""
+    merged = [dict(item) for item in existing]
+    seen = {
+        key
+        for key in (normalize_preserve_src(str(item.get("src", "") or "")) for item in merged)
+        if key
+    }
+    for src in sorted(found):
+        key = normalize_preserve_src(src)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append({"src": src})
+    return merged
+
+
+def scan_preserve_variables(config: Any, cancel_callback=None, *, merge: bool = True) -> dict[str, Any]:
+    """扫描 [variable]；返回 {entries, game_path, cleared}。
+
+    ``merge=True``（默认）把新发现的变量并入已有禁翻表，保留手工条目和已禁用行。
+    源码没有 .rpy（已打包或仅有官方 tl）时，会改扫现有 ``tl/<lang>``。
+    """
     candidates = list_preserve_scan_candidates(config)
     if not candidates:
         raise LexiconOpsError("没有可用于扫描的文件夹，请先设置输入/输出或游戏目录")
@@ -1348,37 +1489,66 @@ def scan_preserve_variables(config: Any, cancel_callback=None) -> dict[str, Any]
         raise LexiconOpsError("无法确定要扫描的文件夹")
 
     found_preserves: set[str] = set()
+    source_rpy_count = 0
     try:
+        source_rpy_count = count_rpy_files_without_tl(game_path)
         for rpy_file in game_path.rglob("*.rpy"):
             if cancel_callback:
                 cancel_callback()
             if "tl" in [part.lower() for part in rpy_file.parts]:
                 continue
-            try:
-                content = rpy_file.read_text(encoding="utf-8", errors="ignore")
-                for var_name in RE_VARIABLE_IN_TEXT.findall(content):
-                    found_preserves.add(f"[{var_name}]")
-            except OSError as exc:
-                raise LexiconOpsError(f"变量源码读取失败：{rpy_file}") from exc
+            _read_preserve_variables(rpy_file, found_preserves)
+        # 源码缺失或已打包时回退到 tl；有源码时也补充扫描已有译文里的 [variable]。
+        tl_dirs = _preserve_tl_dirs(config, game_path if source_rpy_count <= 0 else game_path)
+        if source_rpy_count <= 0 or tl_dirs:
+            _scan_tl_preserve_variables(tl_dirs, found_preserves, cancel_callback)
+    except LexiconOpsError:
+        raise
     except Exception as exc:
         raise LexiconOpsError(f"扫描失败: {exc}") from exc
 
-    if not found_preserves:
+    existing = _preserve_existing_entries(config) if merge else []
+    scanned_entries = [{"src": text} for text in sorted(found_preserves)]
+    if merge:
+        entries = _merge_preserve_scan(existing, found_preserves)
+    else:
+        entries = scanned_entries
+
+    tl_note = ""
+    if source_rpy_count <= 0:
+        tl_note = "；已回退扫描 tl"
+    if not entries:
         return {
             "entries": [],
             "game_path": str(game_path),
             "cleared": True,
             "enabled": False,
-            "message": f"未找到变量引用，已清空禁翻表（扫描：{game_path}）",
+            "found_count": len(found_preserves),
+            "message": f"未找到变量引用，已清空禁翻表（扫描：{game_path}{tl_note}）",
         }
-
-    entries = [{"src": text} for text in sorted(found_preserves)]
+    if merge and existing and not found_preserves:
+        return {
+            "entries": entries,
+            "game_path": str(game_path),
+            "cleared": False,
+            "enabled": True,
+            "found_count": 0,
+            "message": f"未找到新的变量引用，已保留原有禁翻表 {len(entries)} 条（扫描：{game_path}{tl_note}）",
+        }
+    if merge and existing:
+        message = (
+            f"找到 {len(found_preserves)} 条变量引用，合并后保留 {len(entries)} 条"
+            f"（扫描：{game_path}{tl_note}）"
+        )
+    else:
+        message = f"找到 {len(entries)} 条变量引用（扫描：{game_path}{tl_note}）"
     return {
         "entries": entries,
         "game_path": str(game_path),
         "cleared": False,
         "enabled": True,
-        "message": f"找到 {len(entries)} 条变量引用（扫描：{game_path}）",
+        "found_count": len(found_preserves),
+        "message": message,
     }
 
 

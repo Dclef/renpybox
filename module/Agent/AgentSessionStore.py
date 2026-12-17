@@ -30,12 +30,22 @@ def _now() -> float:
     return round(time.time(), 3)
 
 
+def _title_text(content: Any) -> str:
+    """list content 取第一个 text part，避免标题变成整段 repr。"""
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                return str(part.get("text") or "")
+        return ""
+    return str(content or "")
+
+
 def session_title(messages: list[dict[str, Any]]) -> str:
     """用第一条用户消息当标题；没有就退回「新会话」。"""
     for message in messages or ():
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        text = str(message.get("content") or "").strip()
+        text = _title_text(message.get("content")).strip()
         if not text:
             continue
         # 折叠换行，标题只占一行。

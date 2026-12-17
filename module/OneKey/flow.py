@@ -772,6 +772,56 @@ def prepare_extraction_paths(config, game_dir: str, tl_name: str, *, incremental
     }
 
 
+def incremental_in_place_enabled(config) -> bool:
+    """未声明字段时默认原地合并。配置类的显式字段由后续波次补上。"""
+    return bool(getattr(config, "renpy_incremental_in_place", True))
+
+
+def snapshot_tl_before_write(project_root, language: str, reason: str) -> dict | None:
+    """覆盖或合并写入 tl/<lang> 之前打快照。失败时抛出明确异常，调用方不得继续写入。"""
+    from module.Tool.TlBackupService import create_snapshot
+
+    try:
+        return create_snapshot(project_root, language, reason)
+    except Exception as exc:
+        raise RuntimeError(f"翻译目录快照失败，已中止写入：{exc}") from exc
+
+
+def _directory_has_files(directory: Path) -> bool:
+    try:
+        return any(path.is_file() for path in directory.rglob("*"))
+    except OSError:
+        return True
+
+
+def remove_incremental_work_dirs(project_root, language: str, *, only_if_empty: bool) -> None:
+    """清理 ``tl/<lang>_new`` 与翻译输出 ``<lang>_new``。
+
+    ``only_if_empty`` 只管 tl 侧：非空目录只在已合并后删除。输出侧可能存着已翻译但未应用的译文，
+    合并 tl 用不到它，所以无论如何只在为空时清理。
+    """
+    paths = RenpyProjectPaths.from_path(project_root, language)
+    if paths is None:
+        return
+    root = paths.project_root.resolve()
+    targets = (
+        (paths.tl_root / f"{paths.language}_new", only_if_empty),
+        (paths.translation_output_dir.parent / f"{paths.language}_new", True),
+    )
+    for directory, keep_non_empty in targets:
+        if not directory.is_dir():
+            continue
+        try:
+            resolved = directory.resolve()
+        except OSError:
+            continue
+        if resolved == root or root not in resolved.parents:
+            continue
+        if keep_non_empty and _directory_has_files(resolved):
+            continue
+        shutil.rmtree(resolved, ignore_errors=True)
+
+
 def extract_project_text(
     game_dir: str,
     tl_name: str,
@@ -782,10 +832,16 @@ def extract_project_text(
     progress_callback=None,
     cancel_check=None,
     extractor=None,
+    in_place: bool | None = None,
 ):
-    """调用 UnifiedExtractor 抽取文本，返回 (success, message, result)。"""
+    """调用 UnifiedExtractor 抽取文本，返回 (success, message, result)。
+
+    ``in_place=True`` 时增量结果直接写回 ``tl/<lang>``，并清掉空的或本次合并留下的 ``_new``。
+    未显式传入时保持调用方给出的 ``output_to_separate_folder``。
+    """
     from module.Extract.UnifiedExtractor import UnifiedExtractor
 
+    place = bool(in_place)
     unified = extractor or UnifiedExtractor()
     if cancel_check is not None and hasattr(unified, "set_cancel_callback"):
         unified.set_cancel_callback(cancel_check)
@@ -796,8 +852,18 @@ def extract_project_text(
                 pct,
             )
         )
+    snapshot = None
     try:
-        if incremental:
+        if incremental and place:
+            snapshot = snapshot_tl_before_write(game_dir, tl_name, "incremental_extract")
+            result = unified.extract_incremental(
+                game_dir,
+                tl_name,
+                exe_path,
+                use_official=bool(exe_path),
+                output_to_separate_folder=False,
+            )
+        elif incremental:
             result = unified.extract_incremental(
                 game_dir,
                 tl_name,
@@ -806,6 +872,7 @@ def extract_project_text(
                 output_to_separate_folder=output_to_separate_folder,
             )
         else:
+            snapshot = snapshot_tl_before_write(game_dir, tl_name, "full_extract")
             result = unified.extract_regular(
                 game_dir,
                 tl_name,
@@ -814,6 +881,13 @@ def extract_project_text(
             )
         if not result.success and result.message and not getattr(result, "cancelled", False):
             LogManager.get().error(f"文本提取失败: {result.message}")
+        if place and incremental and getattr(result, "success", False) and not getattr(result, "cancelled", False):
+            remove_incremental_work_dirs(game_dir, tl_name, only_if_empty=True)
+        if snapshot is not None:
+            try:
+                result.snapshot = snapshot
+            except Exception:
+                pass
         return result.success, _localize_extraction_result(result, incremental), result
     finally:
         unified.set_progress_callback(None)
@@ -886,6 +960,7 @@ def apply_incremental_translation(
             )
         )
     try:
+        snapshot = snapshot_tl_before_write(game_dir, tl_name, "incremental_apply")
         merge_result = extractor.merge_incremental_folder(
             game_dir, tl_name, output_dir, clean_duplicates=bool(clean_duplicates),
         )
@@ -912,7 +987,7 @@ def apply_incremental_translation(
         if progress_callback is not None:
             progress_callback(Localizer.get().onekey_restoring_translation_paths, 96)
         configure_main_translation_paths(config, game_dir, tl_name, remember_run=True)
-        payload = {"main_output": str(main_output)}
+        payload = {"main_output": str(main_output), "snapshot": snapshot}
         payload.update(_replace_fallback(game_dir, tl_name))
         return True, _with_replace_message(
             Localizer.get().onekey_incremental_translation_applied, payload,
@@ -932,6 +1007,9 @@ def apply_full_translation(
     progress_callback=None,
 ) -> tuple[bool, str, dict | None]:
     """事务性覆盖主 TL，并可选恢复主路径。"""
+    snapshot = None
+    if project_root and project_language:
+        snapshot = snapshot_tl_before_write(project_root, project_language, "full_apply")
     success_count = apply_translation_files_transactionally(output_files, output_dir, input_dir)
     if progress_callback is not None:
         progress_callback(Localizer.get().onekey_restoring_translation_paths, 96)
@@ -939,7 +1017,7 @@ def apply_full_translation(
         configure_main_translation_paths(
             config, project_root, project_language, remember_run=False,
         )
-    payload: dict = {"count": success_count}
+    payload: dict = {"count": success_count, "snapshot": snapshot}
     if project_root and project_language:
         payload.update(_replace_fallback(project_root, project_language))
     return True, _with_replace_message(

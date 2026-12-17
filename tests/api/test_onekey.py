@@ -227,11 +227,12 @@ def test_detect_empty_path(onekey_app):
     assert response.status_code == 400
 
 
-@pytest.mark.parametrize("incremental", [False, True])
-def test_real_prepare_and_apply_without_game_executable(onekey_app, incremental):
+@pytest.mark.parametrize("incremental,in_place", [(False, True), (True, True), (True, False)])
+def test_real_prepare_and_apply_without_game_executable(onekey_app, incremental, in_place):
     """临时项目走真实检测、补充抽取与事务应用，不启动游戏或模型。"""
     client, config, engine, project, game = onekey_app
     (game / "script.rpy").write_text('label start:\n    show text "Standalone display text"\n    "hello"\n', encoding="utf-8")
+    config.renpy_incremental_in_place = in_place
     config.save(strict=True)
     source_before = (game / "script.rpy").read_bytes()
     response = client.post("/api/onekey/prepare", json={
@@ -249,8 +250,14 @@ def test_real_prepare_and_apply_without_game_executable(onekey_app, incremental)
     output.mkdir(parents=True, exist_ok=True)
     translated = 'translate chinese strings:\n    old "hello"\n    new "你好"\n'
     (output / "verified.rpy").write_text(translated, encoding="utf-8")
+    # 请求体与 OneKeyTranslatePage.runApply 一致：增量时带上 prepare 返回的目录。
+    ready = job["result"]
+    use_incremental = bool(ready["incremental"])
     response = client.post("/api/onekey/apply", json={
-        "game_dir": str(project), "language": "chinese", "confirm": True, "incremental": incremental,
+        "game_dir": str(project), "language": "chinese", "confirm": True, "incremental": use_incremental,
+        "incremental_output": ready["output_dir"] if use_incremental else None,
+        "incremental_target": ready["incremental_dir"] if use_incremental else None,
+        "main_output": ready["main_output_dir"],
     })
     assert response.status_code == 200, response.text
     job = _finish(client, response.json()["job"]["id"], timeout=15)
@@ -528,9 +535,32 @@ def test_preserve_does_not_fall_back_when_project_has_no_source(
     assert job["status"] == "done", job
     lexicon = job["result"]["lexicon"]
 
-    assert lexicon["preserve"]["status"] == "failed", lexicon
+    # 源码已删除时仍可扫本项目 tl；空译文不得改去扫旧项目。
     srcs = [item["src"] for item in (config.text_preserve_data or [])]
     assert "[old_only]" not in srcs, "项目内没有源码时不得扫描旧项目"
+    assert lexicon["preserve"]["added"] == 0
+
+
+def test_preserve_reads_official_tl_when_source_rpy_is_gone(onekey_app, monkeypatch, tmp_path):
+    """先官方提取再用 box：源码 .rpy 已不在时，仍从本项目 tl 抽出 [variable]。"""
+    client, config, _project, game_b, _stale_game, payload = _prepare_cross_project_preserve(
+        onekey_app, monkeypatch, tmp_path, skip_extraction=True,
+    )
+    (game_b / "script.rpy").unlink()
+    tl = game_b / "tl" / "chinese"
+    tl.mkdir(parents=True, exist_ok=True)
+    (tl / "script.rpy").write_text('old "Hi [from_tl]"\nnew "你好 [from_tl]"\n', encoding="utf-8")
+
+    response = client.post("/api/onekey/prepare", json=payload)
+    assert response.status_code == 200, response.text
+    job = _finish(client, response.json()["job"]["id"], timeout=20)
+    assert job["status"] == "done", job
+    lexicon = job["result"]["lexicon"]
+    assert lexicon["preserve"]["status"] == "completed", lexicon
+    srcs = [item["src"] for item in config.text_preserve_data]
+    assert "[from_tl]" in srcs
+    assert "[old_only]" not in srcs
+
 
 def test_prepare_skip_extraction_scans_game_b_not_stale_game_a(onekey_app, monkeypatch, tmp_path):
     client, config, _, project, game_a = onekey_app
@@ -538,7 +568,7 @@ def test_prepare_skip_extraction_scans_game_b_not_stale_game_a(onekey_app, monke
     captured: dict = {}
     _patch_end_to_end_lexicon(monkeypatch, written)
     _patch_scan_capture(monkeypatch, written, captured)
-    game_b = _make_game_b(project)
+    _make_game_b(project)
     # 请求前把配置指向另一个项目 A（项目外），验证词库阶段不会读它。
     stale_game = tmp_path / "stale_game_a"
     stale_tl = stale_game / "tl" / "chinese"

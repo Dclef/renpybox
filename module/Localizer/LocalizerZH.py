@@ -828,6 +828,38 @@ class LocalizerZH():
     agent_inspection_action_refresh_replace_fallback: str = "重新生成 replace_text 兜底补丁"
     agent_inspection_action_review_translation: str = "检查并应用翻译结果"
     agent_inspection_action_check_project_files: str = "检查项目目录中是否有可处理脚本"
+    agent_tool_list_project_images_description: str = (
+        "列出当前项目 game 目录下的界面贴图（默认 gui 目录），返回相对路径、尺寸与是否透明底。不改文件。"
+    )
+    agent_tool_list_project_images_folder_description: str = (
+        "相对 game 目录的子目录，省略时为 gui。不允许绝对路径或 ..。"
+    )
+    agent_tool_view_image_description: str = (
+        "查看工程内一张图片（整页，不缩放）。图片会附在下一条消息里；只在需要看图时调用，一次最多两张。"
+    )
+    agent_tool_view_image_path_description: str = "相对 game 目录的图片路径，例如 gui/button/start.png。"
+    agent_tool_view_scene_description: str = (
+        "按台词原文还原这句话出现时的静态画面（背景与立绘），并附上背景图。只做静态还原，不启动游戏。"
+    )
+    agent_tool_view_scene_text_description: str = "要还原的台词原文。"
+    agent_tool_view_scene_label_description: str = "可选。同一句原文多次出现时，用 label 消歧。"
+    agent_tool_view_scene_file_description: str = (
+        "源脚本相对 game 目录的路径。翻译索引不能按原文反查文件，所以必须给出。"
+    )
+    agent_tool_image_attached: str = "已附上图片，请结合图片内容回答。"
+    agent_tool_image_whole_view_note: str = "整页视图，未缩放；需要局部细节请用文字描述位置让用户截图。"
+    agent_tool_vision_required: str = (
+        "当前 Agent 接口配置禁用了图片输入，无法看图。请改用支持图片输入的接口，或在配置中启用该接口的 vision 选项。"
+    )
+    agent_tool_image_invalid_path: str = "图片路径不在当前项目 game 目录内。"
+    agent_tool_image_unsupported: str = "只支持 png、jpg、jpeg、webp、bmp、gif。"
+    agent_tool_image_not_found: str = "找不到这张图片。"
+    agent_tool_image_text_required: str = "需要台词原文。"
+    agent_tool_image_file_required: str = "需要源脚本相对路径。当前索引不能按原文反查文件。"
+    agent_tool_image_line_not_found: str = "源脚本里找不到这句台词。"
+    agent_tool_image_listed: str = "目录 {folder} 共 {total} 张图片。"
+    agent_tool_image_viewed: str = "{path}（{width}×{height}）"
+    agent_tool_image_scene_restored: str = "已还原 {file} 第 {line} 行的画面。"
     agent_system_prompt: str = (
         "你是 RenpyBox 的项目助手。只使用当前提供的工具完成任务。\n"
         "安全规则：只有用户明确提供路径时才能调用 set_project(path)；其他工具没有路径参数，"
@@ -878,8 +910,44 @@ class LocalizerZH():
         "不要自动回填。用户点停止后不要在同一轮重启翻译。"
         "read_translation_batch 返回的 glossary 与 do_not_translate 是本批必须遵守的约束："
         "术语一律按给定译法，禁翻项逐字符原样保留。若写回时条目因术语不符被退回，"
-        "按返回的 glossary_failures 清单修正后重新写回，不要原样重试。"
+        "按返回的 glossary_failures 清单修正后重新写回，不要原样重试。\n"
+        "看图规则：list_project_images 只列清单不看图；view_image / view_scene 返回的图片附在下一条消息里，看完后用文字描述结论，不要反复调用同一张图；一次最多看两张，不要求切片或放大，局部细节让用户截图。用户发来的图片同理。\n"
+        "本地化工程 Harness 能力：你可直接调用只读源码探索（list_project_files / read_project_file / grep_project_files）、"
+        "软件状态与 LLM 思考日志观测（get_app_workspace_state / read_recent_logs / list_llm_traces / get_llm_trace）、"
+        "角色卡与世界观全量读写（list_character_cards / get_character_card / upsert_character_card / delete_character_card / "
+        "extract_characters_from_worldbook / import_characters_from_glossary / get_worldbook / update_worldbook）、"
+        "词库直接读写（list_glossary / upsert_glossary_entries / delete_glossary_entries / list_preserve / upsert_preserve_entries / "
+        "delete_preserve_entries / scan_preserve_variables）、受自动快照保护的 tl 编辑与回档（edit_tl_file / list_tl_snapshots / "
+        "restore_tl_snapshot）以及任务计划清单（update_agent_plan）。复杂排查或批量修改时遵循：先查状态/源码/trace → 列计划 → 备份保护下修改 → 核验结果；绝不直接修改 game 源码。"
     )
+
+    # Agent Harness 工具描述
+    agent_tool_list_character_cards_description: str = "列出当前项目的正式角色卡与待审核草稿摘要。"
+    agent_tool_get_character_card_description: str = "按 ID、原名或别名读取单张完整角色卡。"
+    agent_tool_upsert_character_card_description: str = "新增或更新单张或多张正式角色卡并落盘到项目资产。"
+    agent_tool_delete_character_card_description: str = "按 ID 或名称删除指定正式角色卡。"
+    agent_tool_extract_characters_from_worldbook_description: str = "从当前项目世界观文本中提取缺失角色并补建角色卡。"
+    agent_tool_import_characters_from_glossary_description: str = "从术语表批量转建角色卡（默认筛选角色类条目，也可指定 selected_srcs）。"
+    agent_tool_get_worldbook_description: str = "读取当前项目的正式世界观与世界观草稿。"
+    agent_tool_update_worldbook_description: str = "局部更新世界观指定字段并落盘，不覆盖角色卡。"
+    agent_tool_list_project_files_description: str = "只读列出项目目录内匹配 glob 的文件（严格限制在项目根内）。"
+    agent_tool_read_project_file_description: str = "只读按行读取项目内文本文件（单次最多 300 行，严格拦截路径穿越）。"
+    agent_tool_grep_project_files_description: str = "只读在项目文本文件中正则搜索关键词或角色名。"
+    agent_tool_edit_tl_file_description: str = "受自动快照保护地修改 game/tl/<语言>/ 下的译文文件（严禁改源码；缓存与输出请用 write_translation_batch）。"
+    agent_tool_list_tl_snapshots_description: str = "列出当前项目的 tl 目录自动快照列表。"
+    agent_tool_restore_tl_snapshot_description: str = "从指定快照回档 tl 目录（回档前会自动备份当前状态为 pre_restore 快照）。"
+    agent_tool_list_glossary_description: str = "查询当前项目术语表条目（支持关键字搜索与分页）。"
+    agent_tool_upsert_glossary_entries_description: str = "批量新增或更新术语表条目并保存到项目资产。"
+    agent_tool_delete_glossary_entries_description: str = "按原文列表删除术语表条目。"
+    agent_tool_list_preserve_description: str = "查询当前项目禁翻表条目（支持关键字搜索与分页）。"
+    agent_tool_upsert_preserve_entries_description: str = "批量新增或更新禁翻表条目并保存到项目资产。"
+    agent_tool_delete_preserve_entries_description: str = "按原文列表删除禁翻表条目。"
+    agent_tool_scan_preserve_variables_description: str = "扫描源码与已有 tl 中的 [variable] 插值变量，默认非破坏性合并进禁翻表。"
+    agent_tool_get_app_workspace_state_description: str = "汇总当前工程状态：项目路径、引擎状态、关键开关、tl/快照、词库/角色卡/世界观与近期 LLM 追踪。"
+    agent_tool_read_recent_logs_description: str = "读取 app.log 最近 N 行，可按 ALL/INFO/WARNING/ERROR/DEBUG/LLM/THINK 筛选。"
+    agent_tool_list_llm_traces_description: str = "列出近期 AI 调用追踪记录，可按 caller 与 status 筛选以排查漏提或异常。"
+    agent_tool_get_llm_trace_description: str = "查看单条 AI 调用的完整 chunk 原文、完整思考过程（think）、原始返回与告警原因。"
+    agent_tool_update_agent_plan_description: str = "记录或更新当前多步任务的执行清单与各步骤状态。"
 
     # Agent 运行时
     agent_request_schema_only: str = "仅用于请求 schema。"

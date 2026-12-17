@@ -1,6 +1,11 @@
+import io
 import threading
+from dataclasses import replace
+
+from PIL import Image
 
 from base.Base import Base
+from module.Agent.AgentImage import IMAGE_CHARS_FOR_BUDGET, prepare_image
 from module.Agent.AgentService import AgentService
 from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
@@ -488,3 +493,161 @@ def test_metrics_accumulate_across_messages_in_one_task(monkeypatch) -> None:
     assert after_second["total_tokens"] == 780
     # 活跃时长跨轮累计，空闲时间不计入。
     assert after_second["elapsed_seconds"] >= after_first["elapsed_seconds"]
+
+
+def _tiny_image():
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), (3, 3, 3)).save(buffer, format="PNG")
+    return prepare_image(buffer.getvalue(), name="tiny.png")
+
+
+def test_run_without_images_keeps_string_content(monkeypatch) -> None:
+    monkeypatch.setattr(
+        TaskRequester,
+        "request_tools",
+        lambda *_args, **_kwargs: AgentRequestResult(True, text="好"),
+    )
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+
+    service.run("查看项目")
+    assert isinstance(service.messages[1]["content"], str)
+    assert service.messages[1]["content"] == "查看项目"
+
+    service.messages = []
+    service.run("查看项目", images=[])
+    assert isinstance(service.messages[1]["content"], str)
+    assert service.messages[1]["content"] == "查看项目"
+
+
+def test_run_with_image_uses_two_part_content(monkeypatch) -> None:
+    monkeypatch.setattr(
+        TaskRequester,
+        "request_tools",
+        lambda *_args, **_kwargs: AgentRequestResult(True, text="看到了"),
+    )
+    image = _tiny_image()
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+
+    service.run("看图", images=[image])
+
+    content = service.messages[1]["content"]
+    assert isinstance(content, list)
+    assert len(content) == 2
+    assert content[0] == {"type": "text", "text": "看图"}
+    assert content[1] == {"type": "agent_image", "image": image}
+
+
+def test_tool_result_images_stay_out_of_model_message_and_dict() -> None:
+    image = _tiny_image()
+    result = ToolResult(True, "看到了", {"path": "gui/a.png"}, images=[image])
+
+    assert result.images == [image]
+    assert "images" not in result.as_dict()
+    assert image.data_url not in result.model_message()
+    assert image.data not in result.model_message()
+
+
+def test_estimate_tokens_counts_each_image_as_fixed_budget() -> None:
+    image = replace(
+        _tiny_image(),
+        data="A" * 80_000,
+        data_url="data:image/webp;base64," + ("A" * 80_000),
+    )
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "hi"},
+            {"type": "agent_image", "image": image},
+            {"type": "agent_image", "image": image},
+        ],
+    }]
+
+    tokens = service._estimate_tokens(messages)
+    service.messages = messages
+
+    assert tokens < 5_000
+    assert service._context_size() < 20_000
+    assert service._context_size() >= len("hi") + IMAGE_CHARS_FOR_BUDGET * 2
+
+
+class _SummaryRequester:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def request_text(self, messages, **_kwargs):
+        self.calls.append(messages)
+        return AgentRequestResult(True, text="摘要完毕")
+
+
+def test_summarize_replaces_images_before_request() -> None:
+    image = _tiny_image()
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+    requester = _SummaryRequester()
+    service._requester = requester
+    chunk = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "看"},
+            {"type": "agent_image", "image": image},
+        ],
+    }]
+
+    assert service._summarize(chunk) == "摘要完毕"
+
+    sent_user = requester.calls[0][1]
+    assert sent_user["content"][1] == {"type": "text", "text": "[image]"}
+    assert image.data not in str(requester.calls[0])
+    assert chunk[0]["content"][1]["image"] is image
+
+
+def test_tool_images_are_appended_as_the_next_user_message(monkeypatch) -> None:
+    from module.Localizer.Localizer import Localizer
+
+    image = _tiny_image()
+
+    class _ImageDispatcher:
+        def __init__(self) -> None:
+            self.tools = {
+                "view_image": ToolDef(
+                    "view_image",
+                    "view",
+                    {"type": "object", "properties": {"path": {"type": "string"}}, "additionalProperties": False},
+                    lambda **_kwargs: ToolResult(True, "ok"),
+                )
+            }
+
+        def execute(self, name, arguments, **_options):
+            return ToolResult(True, "看到了", {"path": "gui/a.png"}, images=[image])
+
+    responses = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("c1", "view_image", {"path": "gui/a.png"})]),
+        AgentRequestResult(True, text="看到了"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(responses))
+    events = []
+    service = AgentService(config_loader=_agent_config, dispatcher=_ImageDispatcher())
+
+    result = service.run("看图", callback=lambda event, payload: events.append((event, payload)))
+
+    assert result.success is True
+    image_messages = [
+        message for message in service.messages
+        if message.get("role") == "user" and isinstance(message.get("content"), list)
+    ]
+    assert len(image_messages) == 1
+    assert image_messages[0]["content"][0]["text"] == f"[view_image] {Localizer.get().agent_tool_image_attached}"
+    assert image_messages[0]["content"][1]["image"] is image
+    assert ("tool_images", {
+        "name": "view_image",
+        "images": [{
+            "name": image.name,
+            "width": image.width,
+            "height": image.height,
+            "data_url": image.data_url,
+        }],
+    }) in events
+    tool_images = next(payload for event, payload in events if event == "tool_images")
+    assert tool_images["images"][0]["data_url"].startswith("data:image/webp;base64,")
+    tool_message = next(message for message in service.messages if message.get("role") == "tool")
+    assert image.data_url not in tool_message["content"]

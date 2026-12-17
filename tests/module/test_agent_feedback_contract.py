@@ -77,7 +77,7 @@ def test_user_template_like_basenames_keep_story(tmp_path, basename):
     assert any("Help saved Mouse" in row["text"] for row in rows)
 
 
-def test_each_dialogue_request_has_transitive_cross_file_definitions(tmp_path):
+def test_each_dialogue_request_has_direct_cross_file_definitions(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
     (game / "names.rpy").write_text('init python:\n    HERO = "Luma"\ndefault hero_name = HERO\ndefine e = Character(hero_name)\n', encoding="utf-8")
@@ -90,15 +90,17 @@ def test_each_dialogue_request_has_transitive_cross_file_definitions(tmp_path):
     assert not warnings
     assert len(chunks) > 3
     assert {row["id"] for chunk in chunks for row in chunk} == {row["id"] for row in rows}
-    expected = {'HERO = "Luma"', 'default hero_name = HERO', 'define e = Character(hero_name)'}
+    # 单跳只带对白直接引用的定义。HERO = "Luma" 是 hero_name 的下一跳，留在定义文件自己的窗口里。
+    direct = {'default hero_name = HERO', 'define e = Character(hero_name)'}
     for chunk in chunks:
         assert len(chunk) <= 8
         assert sum(len(row["text"]) for row in chunk) <= 600
         if any(row.get("speaker") == "e" for row in chunk):
-            assert expected <= {row["text"] for row in chunk}
-            assert {row["line"] for row in chunk if row["source"] == "names.rpy"} >= {2, 3, 4}
+            assert direct <= {row["text"] for row in chunk}
+            assert {row["line"] for row in chunk if row["source"] == "names.rpy"} >= {3, 4}
         decoded = payload(svc._build_prompt(chunk))
         assert decoded == chunk
+    assert any(row["text"] == 'HERO = "Luma"' for chunk in chunks for row in chunk)
     assert svc._context_limited_count == 0
 
 
@@ -384,7 +386,12 @@ def test_chunk_cap_keeps_unsent_work_visible(monkeypatch):
     assert result["llm_chunks_total"] == 2
     assert result["llm_chunks_planned"] == 8 and result["llm_chunks_pending"] == 6
     assert result["coverage_percent"] == 25 and not result["coverage_complete"]
-    assert events[-1]["total_chunks"] == 8 and events[-1]["pending_chunks"] == 6
+    # 进度分母是这次实际执行的块，未发送的块记在 truncated_chunks，不再撑大 pending。
+    assert events[-1]["total_chunks"] == 2
+    assert events[-1]["planned_chunks"] == 8
+    assert events[-1]["truncated_chunks"] == 6
+    assert events[-1]["pending_chunks"] == 0
+    assert events[-1]["completed_chunks"] == 2
 
 
 def test_context_overflow_is_reported_without_dropping_source(tmp_path):
@@ -397,8 +404,9 @@ def test_context_overflow_is_reported_without_dropping_source(tmp_path):
     chunks = svc._build_chunks(rows)
     assert {row["id"] for chunk in chunks for row in chunk} == {row["id"] for row in rows}
     result = svc.run()
-    assert result["status"] == "partial" and not result["coverage_complete"]
-    assert result["coverage_percent"] < 100, "incomplete context is not complete coverage"
+    # 所有分块都成功时，块首语境预算截断只作为警告提示，不应标成 partial 导致 99% 与断点无法继续。
+    assert result["status"] == "completed" and result["coverage_complete"] is True
+    assert result["coverage_percent"] == 100
     assert any("语境" in warning or "context" in warning for warning in result["warnings"])
 
 
@@ -443,9 +451,12 @@ def test_unicode_speaker_attributes_and_renpy_say_keep_definitions(tmp_path):
     spoken = next(row for row in rows if row["source"] == "story.rpy" and row["line"] == 1)
     assert spoken["speaker"] == "人物"
     svc.CHUNK_MAX_ITEMS = 4
-    for chunk in svc._build_chunks(rows):
+    chunks = svc._build_chunks(rows)
+    for chunk in chunks:
         if any(row["source"] == "story.rpy" for row in chunk):
-            assert {'default 姓名 = "田中"', 'define 人物 = Character(姓名)'} <= {row["text"] for row in chunk}
+            # 对白直接引用说话人「人物」。姓名 = "田中" 要再跳一层，不复制进每个对白块。
+            assert 'define 人物 = Character(姓名)' in {row["text"] for row in chunk}
+    assert any('default 姓名 = "田中"' in row["text"] for chunk in chunks for row in chunk)
 
 
 def test_serialized_prompt_budget_includes_metadata_and_context(monkeypatch):

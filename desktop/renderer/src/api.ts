@@ -75,9 +75,10 @@ export class ApiError extends Error {
  * 打包：窗口是 file:// 源，没有 origin，相对路径会解析成 file:///api/... 而
  * 全部失败，必须走绝对地址。
  */
-const SIDECAR_ORIGIN = `http://127.0.0.1:${window.renpy?.sidecarPort || 9712}`;
+const SIDECAR_ORIGIN = 'http://127.0.0.1:' + String((typeof window !== 'undefined' ? window.renpy?.sidecarPort : undefined) || 9712);
 
 export function apiBase(): string {
+  if (typeof window === 'undefined' || !window.location) return SIDECAR_ORIGIN;
   const { protocol, host } = window.location;
   return protocol === 'file:' || !host ? SIDECAR_ORIGIN : '';
 }
@@ -121,11 +122,36 @@ export function getAgentSession(): Promise<AgentSnapshot> {
   return request<AgentSnapshot>('/api/agent');
 }
 
-export function sendAgentMessage(message: string, thinkingLevel: AgentThinkingLevel): Promise<AgentSnapshot> {
+export function sendAgentMessage(
+  message: string,
+  thinkingLevel: AgentThinkingLevel,
+  attachments?: string[],
+): Promise<AgentSnapshot> {
   return request<AgentSnapshot>('/api/agent/message', {
     method: 'POST',
-    body: JSON.stringify({ message, thinking_level: thinkingLevel }),
+    body: JSON.stringify({
+      message,
+      thinking_level: thinkingLevel,
+      ...(attachments && attachments.length ? { attachments } : {}),
+    }),
   });
+}
+
+export interface AgentUploadResult {
+  path: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
+/** 拖拽 / 粘贴走渲染端字节，不经过主进程。不要走 request()，否则会带上 JSON Content-Type。 */
+export async function uploadAgentImage(sessionId: string, file: Blob, filename = 'image.png'): Promise<AgentUploadResult> {
+  const body = new FormData();
+  body.append('session_id', sessionId);
+  body.append('file', file, filename);
+  const res = await fetch(`${apiBase()}/api/agent/upload`, { method: 'POST', body });
+  if (!res.ok) throw new ApiError(res.status, await readErrorDetail(res));
+  return (await res.json()) as AgentUploadResult;
 }
 
 export function stopAgent(): Promise<AgentSnapshot> {
@@ -548,4 +574,118 @@ export function getStoryBlueprintLabel(
 ): Promise<StoryBlueprintLabelDetail> {
   const query = new URLSearchParams({ chapter, id });
   return request<StoryBlueprintLabelDetail>(`/api/story-blueprint/label?${query.toString()}`);
+}
+
+export interface LlmTraceSummary {
+  trace_id: string;
+  caller: string;
+  label: string;
+  model: string;
+  status: string;
+  started_at: string;
+  elapsed_s: number;
+  input_items: number;
+  input_bytes: number;
+  sources: string[];
+  output_count: number;
+  finish_reason: string;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  warning_reason: string;
+  error_message: string;
+  has_think: boolean;
+  think_chars: number;
+}
+
+export interface LlmTraceDetail extends LlmTraceSummary {
+  chunk_preview: string;
+  think: string;
+  response_text: string;
+}
+
+export function listLlmTraces(params?: { limit?: number; caller?: string; status?: string }): Promise<{ traces: LlmTraceSummary[]; total: number }> {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.caller) query.set('caller', params.caller);
+  if (params?.status) query.set('status', params.status);
+  const qs = query.toString();
+  return request<{ traces: LlmTraceSummary[]; total: number }>(`/api/system/llm-traces${qs ? `?${qs}` : ''}`);
+}
+
+export function getLlmTrace(traceId: string): Promise<LlmTraceDetail> {
+  return request<LlmTraceDetail>(`/api/system/llm-traces/${encodeURIComponent(traceId)}`);
+}
+
+export interface GlossaryEstimateResult {
+  files_count: number;
+  items_count: number;
+  planned_chunks: number;
+  reused_chunks: number;
+  to_request_chunks: number;
+  truncated_chunks: number;
+  estimated_input_chars?: number;
+  estimated_input_tokens: number;
+  sample_files: string[];
+}
+
+export function estimateGlossaryCandidates(body: Record<string, unknown>): Promise<GlossaryEstimateResult> {
+  return request<GlossaryEstimateResult>('/api/lexicon/glossary/estimate-candidates', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export interface TlSnapshotEntry {
+  snapshot_id: string;
+  filename?: string;
+  language: string;
+  reason: string;
+  created_at: string;
+  file_count: number;
+  total_bytes?: number;
+  size_bytes?: number;
+}
+
+export function listTlSnapshots(language = ''): Promise<{ project_root: string; language: string; snapshots: TlSnapshotEntry[] }> {
+  const qs = language.trim() ? `?language=${encodeURIComponent(language.trim())}` : '';
+  return request<{ project_root: string; language: string; snapshots: TlSnapshotEntry[] }>(`/api/extract/snapshots${qs}`);
+}
+
+export function restoreTlSnapshot(snapshotId: string, language = ''): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>('/api/extract/snapshots/restore', {
+    method: 'POST',
+    body: JSON.stringify({ snapshot_id: snapshotId, language }),
+  });
+}
+
+export function charactersFromWorldbook(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>('/api/workbench/characters/from-worldbook', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function charactersFromGlossary(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>('/api/workbench/characters/from-glossary', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function importCharactersFile(formData: FormData): Promise<Record<string, unknown>> {
+  const res = await fetch(`${apiBase()}/api/workbench/characters/import-file`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const payload = await res.json();
+      if (payload?.detail) detail = String(payload.detail);
+    } catch {
+      // ignore
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return res.json();
 }

@@ -396,7 +396,13 @@ export function StoryBlueprintPage(props: {
               <div className="rb-blueprint-state">{t('story_blueprint_empty_chapter')}</div>
             ) : mode === 'outline' ? (
               <>
-                <div className="rb-outline-hint">{t('story_blueprint_outline_hint')}</div>
+                {/* 短图例：色条对应进度，虚线对应跳转 */}
+                <div className="rb-outline-hint">
+                  <span data-status="done">{t('story_blueprint_status_done')}</span>
+                  <span data-status="part">{t('story_blueprint_status_part')}</span>
+                  <span data-status="todo">{t('story_blueprint_status_todo')}</span>
+                  <span data-kind="jump">{t('story_blueprint_outline_jump')}</span>
+                </div>
                 <OutlineView
                   nodes={filteredNodes}
                   allNodes={snapshot.nodes}

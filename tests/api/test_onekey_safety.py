@@ -118,6 +118,44 @@ def test_incremental_success_cleans_only_delta_directories(safe_app, monkeypatch
     assert config.input_folder == str(paths.application_target_dir)
 
 
+def test_incremental_apply_uses_main_output_when_new_dir_is_missing(safe_app):
+    client, _, paths, _ = safe_app
+    (paths.translation_output_dir / "verified.rpy").write_text("译文\n", encoding="utf-8")
+    assert not (paths.translation_output_dir.parent / "chinese_new").exists()
+    response = client.post("/api/onekey/apply", json=_apply_body(paths, incremental=True))
+    assert response.status_code == 200, response.text
+    job = _finish(client, response.json()["job"]["id"])
+    assert job["status"] == "done", job
+    assert "主翻译目录" in job["result"]["message"]
+    assert (paths.application_target_dir / "verified.rpy").read_text(encoding="utf-8") == "译文\n"
+
+
+def test_incremental_apply_skips_duplicate_merge_when_only_tl_has_scripts(safe_app):
+    client, _, paths, _ = safe_app
+    target = paths.application_target_dir / "done.rpy"
+    target.write_text("已在 tl\n", encoding="utf-8")
+    response = client.post("/api/onekey/apply", json=_apply_body(paths, incremental=True))
+    assert response.status_code == 200, response.text
+    job = _finish(client, response.json()["job"]["id"])
+    assert job["status"] == "done", job
+    assert job["result"]["skipped_merge"] is True
+    assert "跳过重复合并" in job["result"]["message"]
+    assert "已检查" in job["result"]["message"] or job["result"].get("checked_paths")
+    assert target.read_text(encoding="utf-8") == "已在 tl\n"
+
+
+def test_incremental_apply_lists_every_missing_candidate(safe_app):
+    client, _, paths, engine = safe_app
+    response = client.post("/api/onekey/apply", json=_apply_body(paths, incremental=True))
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail.startswith("找不到翻译输出目录。已检查：")
+    assert str(paths.translation_output_dir.parent / "chinese_new") in detail
+    assert str(paths.translation_output_dir) in detail
+    assert str(paths.application_target_dir) in detail
+    assert engine.get_status() == Engine.Status.IDLE
+
+
 def test_apply_rejects_other_project_and_language(safe_app, tmp_path):
     client, _, paths, _ = safe_app
     other = tmp_path / "other"

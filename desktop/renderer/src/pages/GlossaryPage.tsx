@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Dropdown, Input, Tag } from 'antd';
 import { Check, Copy, FileJson, FileSpreadsheet, FileText, Plus, Search } from 'lucide-react';
 
-import { cancelJob, request } from '../api';
+import { cancelJob, charactersFromGlossary, request } from '../api';
 import { DataSheet, type DataSheetEditTarget } from '../components/DataSheet';
 import { checkpointScanRequestBody, glossaryScanOutcome } from '../glossaryView.mjs';
 import { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } from '../glossarySelection.mjs';
@@ -851,6 +851,21 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
             const targets = translateTargets();
             setPendingTranslate({ mode: 'fast', engine: 'bing', rows: targets.rows.map(toApiRow), indices: targets.indices, title: t('lexicon_translate_fast_title') });
           }}>{t('lexicon_translate_fast')}</Button>
+          <Button data-testid="glossary-to-characters" disabled={editLocked || !rows.length} onClick={() => {
+            const checkedRows = selection.checked.map((idx) => rowsRef.current[idx]).filter(Boolean);
+            const payload = checkedRows.length
+              ? { preview: false, strategy: 'merge', entries: checkedRows.map(toApiRow), selected_srcs: checkedRows.map((r) => r.src) }
+              : { preview: false, strategy: 'merge', entries: rowsRef.current.map(toApiRow) };
+            void charactersFromGlossary(payload).then((res) => {
+              const msg = t('lexicon_to_characters_done')
+                .replace('{added}', String(res.added ?? 0))
+                .replace('{updated}', String(res.updated ?? 0))
+                .replace('{skipped}', String(res.skipped ?? 0));
+              state.pushToast('success', msg);
+            }).catch((err) => {
+              state.pushToast('error', err instanceof Error ? err.message : String(err));
+            });
+          }}>{t('lexicon_to_characters')}</Button>
           <Dropdown
             menu={{
               items: [

@@ -669,6 +669,135 @@ class TaskRequester(Base):
                 pass
         return existing
 
+    def _translate_input_text(self, messages: list[dict]) -> str:
+        """拼一份给追踪用的输入文本。翻译请求只把其中前 2KB 放进 trace。"""
+
+        parts: list[str] = []
+        for message in messages or []:
+            if not isinstance(message, dict):
+                parts.append(str(message))
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                content = "" if content is None else str(content)
+            role = str(message.get("role") or "")
+            parts.append(f"{role}: {content}" if role else content)
+        return "\n".join(parts)
+
+    def _translate_error_summary(self) -> str:
+        text = " ".join(str(getattr(self, "last_error_message", "") or "").split())
+        if len(text) > 300:
+            return text[:300]
+        return text
+
+    def _begin_translate_trace(self, messages: list[dict]) -> str:
+        if getattr(self, "_disable_translate_trace", False):
+            return ""
+        try:
+            from module.Engine.LlmTrace import clip_utf8, get_llm_trace_store
+
+            full = self._translate_input_text(messages)
+            preview = clip_utf8(full, 2 * 1024)
+            platform = self.platform if isinstance(self.platform, dict) else {}
+            try:
+                round_index = int(getattr(self, "current_round", 0)) + 1
+            except (TypeError, ValueError):
+                round_index = 1
+            raw_bytes = len(full.encode("utf-8", errors = "replace"))
+            return get_llm_trace_store().begin(
+                caller = "translate",
+                label = f"第{round_index}轮",
+                model = str(platform.get("model") or ""),
+                input_items = len(messages or []),
+                input_bytes = raw_bytes,
+                sources = [],
+                chunk_preview = preview,
+                config = getattr(self, "config", None),
+            )
+        except Exception:
+            return ""
+
+    def _finish_translate_trace(
+        self,
+        trace_id: str,
+        result: tuple,
+        *,
+        failed: bool,
+        cancelled: bool,
+        elapsed_s: float,
+    ) -> None:
+        if not trace_id:
+            return
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            skip = True
+            think: Any = ""
+            text: Any = ""
+            input_tokens: Any = None
+            output_tokens: Any = None
+            if isinstance(result, tuple) and len(result) >= 5:
+                skip, think, text, input_tokens, output_tokens = result[:5]
+            think_text = think if isinstance(think, str) else ""
+            response_text = text if isinstance(text, str) else ""
+            summary = self._translate_error_summary()
+            status = "ok"
+            warning_reason = ""
+            error_message = ""
+            empty_response = False
+            upstream_error = False
+            if cancelled:
+                status = "warning"
+                warning_reason = "用户取消"
+            elif failed or skip is True:
+                status = "error"
+                error_message = summary or "请求失败"
+                warning_reason = error_message
+                upstream_error = True
+            elif not response_text.strip():
+                status = "warning"
+                warning_reason = "空响应"
+                empty_response = True
+            get_llm_trace_store().finish(
+                trace_id,
+                status = status,
+                think = think_text,
+                response_text = response_text,
+                output_count = 1 if response_text.strip() else 0,
+                input_tokens = input_tokens if isinstance(input_tokens, int) and not isinstance(input_tokens, bool) else None,
+                output_tokens = output_tokens if isinstance(output_tokens, int) and not isinstance(output_tokens, bool) else None,
+                warning_reason = warning_reason,
+                error_message = error_message,
+                elapsed_s = elapsed_s,
+                empty_response = empty_response,
+                upstream_error = upstream_error,
+                config = getattr(self, "config", None),
+            )
+        except Exception:
+            return
+
+    def _note_translate_retry(self, trace_id: str, summary: str, result: tuple) -> None:
+        if not trace_id:
+            return
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            think = ""
+            text = ""
+            if isinstance(result, tuple) and len(result) >= 3:
+                think = result[1] if isinstance(result[1], str) else ""
+                text = result[2] if isinstance(result[2], str) else ""
+            reason = f"重试：{summary}" if summary else "重试"
+            get_llm_trace_store().note_warning(
+                trace_id,
+                reason,
+                response_text = text,
+                think = think,
+                config = getattr(self, "config", None),
+            )
+        except Exception:
+            return
+
     # 发起请求
     def request(
         self,
@@ -694,6 +823,8 @@ class TaskRequester(Base):
             "first_content_ms_samples": [],
         }
         self.last_error_message = ""
+        trace_id = self._begin_translate_trace(messages)
+        trace_closed = False
 
         def mark_outcome(*, failed: bool = False, cancelled: bool = False) -> None:
             if failed:
@@ -711,10 +842,20 @@ class TaskRequester(Base):
             failed: bool = False,
             cancelled: bool = False,
         ) -> tuple[bool, str, str, int, int]:
+            nonlocal trace_closed
             mark_outcome(failed=failed, cancelled=cancelled)
             self.last_request_metrics["logical_request_ms_samples"] = [
                 round((time.perf_counter() - request_started_at) * 1000, 3)
             ]
+            if trace_closed is False:
+                trace_closed = True
+                self._finish_translate_trace(
+                    trace_id,
+                    result,
+                    failed = failed,
+                    cancelled = cancelled,
+                    elapsed_s = time.perf_counter() - request_started_at,
+                )
             return result
 
         # 添加请求入口日志
@@ -812,7 +953,12 @@ class TaskRequester(Base):
             if attempt < __class__.MAX_REQUEST_RETRY:
                 delay = min(2 ** (attempt - 1), 5)
                 self.last_request_metrics["retry_wait_ms"] = self.last_request_metrics.get("retry_wait_ms", 0) + delay * 1000
-                self.debug(f"[API-REQUEST] 请求失败，{delay}秒后重试")
+                summary = self._translate_error_summary()
+                retry_message = f"[API-REQUEST] 请求失败，{delay}秒后重试"
+                if summary:
+                    retry_message = f"{retry_message}：{summary}"
+                self.warning(retry_message)
+                self._note_translate_retry(trace_id, summary, last_result)
                 deadline = time.monotonic() + delay
                 while time.monotonic() < deadline:
                     if __class__.is_cancel_requested():
@@ -1518,19 +1664,11 @@ class TaskRequester(Base):
         args.pop("presence_penalty", None)
         args.pop("frequency_penalty", None)
 
-        # 思考模式切换
+        # 思考模式切换：Anthropic 要求 budget_tokens ≥ 1024，低档只能取到下限。
         if any(v.search(self.platform.get('model')) is not None for v in __class__.RE_CLAUDE):
             if thinking_level == ThinkingLevel.OFF:
                 args["thinking"] = {"type": "disabled"}
-            elif thinking_level == ThinkingLevel.LOW:
-                args["thinking"] = {"type": "enabled", "budget_tokens": 384}
-                args.pop("top_p", None)
-                args.pop("temperature", None)
-            elif thinking_level == ThinkingLevel.MEDIUM:
-                args["thinking"] = {"type": "enabled", "budget_tokens": 768}
-                args.pop("top_p", None)
-                args.pop("temperature", None)
-            elif thinking_level == ThinkingLevel.HIGH:
+            elif thinking_level in (ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH):
                 args["thinking"] = {"type": "enabled", "budget_tokens": 1024}
                 args.pop("top_p", None)
                 args.pop("temperature", None)

@@ -21,3 +21,4 @@ anthropic>=0.34
 google-genai>=1.0
 unrpa>=2.3
 pandas>=2.0
+Pillow>=10.0.0

@@ -110,6 +110,12 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-17 v0.9.18:
+  - Full LLM observability: glossary extraction, worldbook/character analysis, translation, and Agent calls now log requests, responses, and thinking traces; Runtime Logs adds level, LLM-only, and THINK filters, and extraction / workbench pages can inspect chunk inputs, full thinking, and raw responses.
+  - Glossary extraction now builds sequential file-order chunks with a read-only pre-run estimate dialog; incremental extraction merges directly into `tl/<language>` by default with automatic zip snapshots and reversible one-click restore.
+  - Character scanning now catches prioritized `define`, `default`, `DynamicCharacter`, and `[variable]` speakers, and Workbench adds previewed Backfill from Worldbook, Import from Glossary, and Excel/CSV import; do-not-translate Rescan now merges non-destructively and falls back to existing tl files when source scripts are packaged.
+  - Agent Assistant adds image input and scene restoration, plus localization harness tools for read-only source search, character/worldbook/lexicon editing, snapshot-protected tl edits and rollback, and log/LLM trace inspection; also fixes Claude thinking 400 errors and one-click apply errors under in-place incremental mode.
+
 - 2026-12-16 v0.9.17:
   - Fixed missing glyphs on custom buttons and combat text. Run **One-click replace** under **Font Injection** > **Advanced** to update hard-coded `style` and `text` fonts.
   - Font scans report the number of compiled scripts without sources. Decompile those `.rpyc` or `.rpymc` files before replacing their fonts.
@@ -119,20 +125,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
   - The glossary can translate only the rows you check, and clear the translations of checked rows in one click. LLM translation can include the recorded source sentences so names and places are judged in context.
   - Agent extraction shows the model's reasoning live per chunk; failures now show only the first reason plus a warning count, with details grouped by timeout, rate limit, connection and request type in an expandable list.
   - Fixed LLM glossary translation reporting no valid results while the request succeeded, checked-row translation writing to the wrong rows, and extraction sending assignment lines that contain no translatable text.
-
-- 2026-11-24 v0.9.15:
-  - **Update Mirrors** is now a multi-select dropdown with custom addresses, plus a one-click speed test that shows latency and throughput per mirror and automatically saves the fastest order.
-  - Android Build keeps unsaved form data when you leave and return, and its keystore logs no longer show garbled Chinese text.
-  - Fixed input fields losing focus or being overwritten by background state refreshes across settings and tool pages, and expanded the regression checks.
-
-- 2026-11-20 v0.9.14:
-  - Desktop updates now resume: an interrupted or cancelled download keeps its partial file and continues from where it stopped instead of starting over; flaky connections retry with backoff and fall back to mirror hosts, and a finished installer is verified without downloading again.
-  - Updates now download through acceleration mirrors (fastgit.cc and cors.isteed.cc): the 235 MB installer took 7-10 seconds in testing, while direct GitHub access and the old ghfast.top mirror are effectively unusable in mainland China. A mirror that sends no data for 12 seconds is skipped automatically.
-  - **Settings** gains an **Update Mirrors** editor where you can add or remove mirror addresses; leave it empty to use the built-in defaults. Mirrors only affect download speed — the installer is still verified with a full SHA-256 check.
-  - Extraction no longer pulls in the other languages a project ships with: multi-language games no longer fail with "translation already exists" because of bundled japanese / korean files. Those folders are isolated during extraction and restored afterwards, byte for byte.
-  - A failed official extraction is no longer reported as success, and the message now names the duplicated line, its file and its language instead of suggesting the tl folder be deleted.
-  - Binding a project now creates and binds its .rbox automatically, switching projects leaves no stale binding, and importing after unbinding no longer fails with "project file not found".
-  - New .rbox files are saved in the project root instead of the RenpyBox_Translation subfolder.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 

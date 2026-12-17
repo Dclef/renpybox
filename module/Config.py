@@ -291,6 +291,14 @@ class Config():
     renpy_incremental_include_untranslated: bool = True
     # 增量抽取后自动合并并清理重复（把 tl/<lang>_new 合并回 tl/<lang>）
     renpy_incremental_auto_merge_cleanup: bool = True
+    # 增量抽取默认原地合并：先对 tl/<lang> 打轻量快照，再把新增/未翻译条目直接安全并入 tl/<lang>，
+    # 避免残留 tl/<lang>_new 目录；关闭时退回旧版独立 _new 目录行为。
+    renpy_incremental_in_place: bool = True
+
+    # LLM 调用追踪与日志观测：默认在 INFO 日志里输出思考过程前 2000 字（0 表示全量输出不截断）
+    llm_trace_log_think_chars: int = 2000
+    # 开启后把每条完成的 LLM 调用完整 JSON（chunk/messages、think、response、error）写入 log/llm/<YYYY-MM-DD>/<trace_id>.json
+    llm_trace_save_full: bool = False
 
     # 一键翻译选项
     onekey_inject_base_box: bool = False

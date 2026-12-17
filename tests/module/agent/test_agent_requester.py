@@ -1,8 +1,13 @@
+import io
 from types import SimpleNamespace
+
+from PIL import Image
 
 from base.Base import Base
 from module.Agent import AgentRequester as AgentRequesterModule
+from module.Agent.AgentImage import prepare_image
 from module.Agent.AgentRequester import AgentRequester
+from module.Agent.AgentService import AgentService
 from module.Agent.ToolDispatcher import ToolDispatcher
 from module.Agent.types import AgentToolCall
 from module.Config import Config
@@ -423,3 +428,226 @@ def test_is_rate_limited_recognizes_common_signals() -> None:
         pass
 
     assert requester._is_rate_limited(_RateLimitError("boom")) is True
+
+
+def _sample_image():
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), (8, 8, 8)).save(buffer, format="PNG")
+    return prepare_image(buffer.getvalue(), name="sample.png")
+
+
+def _image_message(text: str = "看这张图") -> dict:
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": text},
+            {"type": "agent_image", "image": _sample_image()},
+        ],
+    }
+
+
+def test_openai_image_message_becomes_image_url_and_string_content_stays(monkeypatch) -> None:
+    requester = _requester()
+    observed = {}
+    image_message = _image_message()
+    messages = [
+        {"role": "user", "content": "纯文本"},
+        image_message,
+    ]
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kwargs: (
+                    observed.update(kwargs)
+                    or SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))],
+                        usage=None,
+                    )
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    requester.request_tools(messages, [])
+
+    assert observed["messages"][0]["content"] == "纯文本"
+    parts = observed["messages"][1]["content"]
+    assert parts[0] == {"type": "text", "text": "看这张图"}
+    assert parts[1]["type"] == "image_url"
+    assert parts[1]["image_url"]["url"].startswith("data:image/webp;base64,")
+    assert image_message["content"][1]["type"] == "agent_image"
+
+
+def test_anthropic_list_content_becomes_image_block() -> None:
+    image_message = _image_message()
+    _system, converted = AgentRequester._anthropic_messages([
+        {"role": "system", "content": "系统"},
+        {"role": "user", "content": "纯文本"},
+        image_message,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "call-1",
+                "function": {"name": "get_project_info", "arguments": "{}"},
+            }],
+        },
+    ])
+
+    assert _system == "系统"
+    assert converted[0]["content"] == "纯文本"
+    assert converted[1]["content"][0] == {"type": "text", "text": "看这张图"}
+    assert converted[1]["content"][1]["type"] == "image"
+    assert converted[1]["content"][1]["source"]["type"] == "base64"
+    assert converted[1]["content"][1]["source"]["media_type"] == "image/webp"
+    assert [block["type"] for block in converted[2]["content"]] == ["tool_use"]
+
+
+def test_anthropic_assistant_list_content_keeps_text_only() -> None:
+    image = _sample_image()
+    _system, converted = AgentRequester._anthropic_messages([{
+        "role": "assistant",
+        "content": [
+            {"type": "text", "text": "先看"},
+            {"type": "agent_image", "image": image},
+        ],
+        "tool_calls": [{
+            "id": "call-1",
+            "function": {"name": "view_image", "arguments": "{}"},
+        }],
+    }])
+
+    texts = [block for block in converted[0]["content"] if block["type"] == "text"]
+    assert texts == [{"type": "text", "text": "先看"}]
+    assert image.data not in str(texts)
+
+
+def test_google_list_content_includes_image_part() -> None:
+    requester = _requester()
+    _system, contents = requester._google_contents([
+        {"role": "user", "content": "纯文本"},
+        _image_message(),
+    ])
+
+    assert _system == ""
+    text_only = contents[0]
+    text_parts = text_only["parts"] if isinstance(text_only, dict) else text_only.parts
+    first = text_parts[0]
+    first_text = first["text"] if isinstance(first, dict) else first.text
+    assert first_text == "纯文本"
+
+    imaged = contents[1]
+    parts = imaged["parts"] if isinstance(imaged, dict) else imaged.parts
+    assert len(parts) == 2
+    image_part = parts[1]
+    if isinstance(image_part, dict):
+        assert "inline_data" in image_part
+    else:
+        assert getattr(image_part, "inline_data", None) is not None
+
+
+def test_request_text_keeps_string_content(monkeypatch) -> None:
+    requester = _requester()
+    observed = {}
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kwargs: (
+                    observed.update(kwargs)
+                    or SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="摘要", tool_calls=[]))],
+                        usage=None,
+                    )
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_text([{"role": "user", "content": "摘要这段"}])
+
+    assert result.success is True
+    assert result.text == "摘要"
+    assert observed["messages"][0]["content"] == "摘要这段"
+
+
+def test_qwen3_no_think_skips_list_content() -> None:
+    requester = _requester()
+    requester.platform["model"] = "qwen3-8b"
+    requester.thinking_level = "OFF"
+    image_message = _image_message("看图")
+    payload: dict = {}
+
+    requester._apply_openai_thinking(payload, [image_message])
+
+    assert image_message["content"][0]["text"] == "看图"
+    text_messages = [{"role": "user", "content": "你好"}]
+    requester._apply_openai_thinking(payload, text_messages)
+    assert text_messages[0]["content"].endswith("/no_think")
+
+
+def _claude_requester(thinking_level: str) -> AgentRequester:
+    platform = {
+        "api_key": ["test-key"],
+        "api_url": "https://example.invalid",
+        "api_format": Base.APIFormat.ANTHROPIC,
+        "model": "claude-sonnet-4-0",
+    }
+    return AgentRequester(Config(), platform, thinking_level=thinking_level)
+
+
+def test_claude_thinking_blocks_go_back_before_tool_use(monkeypatch) -> None:
+    # 开思考调工具后，下一次请求要把带签名的思考块原样放回 tool_use 前面，否则会被 400 拒绝。
+    requester = _claude_requester("HIGH")
+    response = SimpleNamespace(
+        content=[
+            SimpleNamespace(type="thinking", thinking="先看项目", signature="sig-1"),
+            SimpleNamespace(type="redacted_thinking", data="opaque"),
+            SimpleNamespace(type="tool_use", id="toolu_1", name="get_project_info", input={}),
+        ],
+        usage=SimpleNamespace(input_tokens=3, output_tokens=4),
+        stop_reason="tool_use",
+    )
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: response))
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "查看项目"}], [])
+    assistant = AgentService._assistant_message(result)
+    _system, converted = AgentRequester._anthropic_messages([
+        {"role": "user", "content": "查看项目"},
+        assistant,
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "ok"},
+    ])
+
+    assert result.reasoning == "先看项目"
+    assert [block["type"] for block in converted[1]["content"]] == ["thinking", "redacted_thinking", "tool_use"]
+    assert converted[1]["content"][0]["signature"] == "sig-1"
+    assert converted[1]["content"][1]["data"] == "opaque"
+
+
+def test_thinking_blocks_do_not_leak_to_openai_payload() -> None:
+    message = {"role": "assistant", "content": "", "tool_calls": [], "thinking_blocks": [{"type": "thinking"}]}
+
+    converted = AgentRequesterModule._openai_message(message)
+
+    assert "thinking_blocks" not in converted
+    assert "thinking_blocks" in message
+
+
+def test_claude_thinking_budget_meets_api_minimum(monkeypatch) -> None:
+    # Anthropic 要求 budget_tokens ≥ 1024 且小于 max_tokens；低档以前给 384 会直接 400。
+    for level in ("LOW", "MEDIUM", "HIGH", "MAX"):
+        requester = _claude_requester(level)
+        requester.platform["max_output_tokens"] = 1024
+        observed = {}
+        client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: (
+            observed.update(kwargs) or SimpleNamespace(content=[], usage=None, stop_reason="end_turn")
+        )))
+        monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+        requester.request_tools([{"role": "user", "content": "hi"}], [])
+
+        budget = observed["thinking"]["budget_tokens"]
+        assert budget >= 1024, level
+        assert observed["max_tokens"] > budget, level
