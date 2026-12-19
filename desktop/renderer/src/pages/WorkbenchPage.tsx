@@ -829,9 +829,10 @@ export function WorkbenchPage(props: { state: AppState; onDirtyChange?: (dirty: 
                 <Button size="small" danger disabled={busy || !draft.characters.length} onClick={() => setConfirm('remove-all')}>{t('workbench_remove_all_characters')}</Button>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-                <Button size="small" disabled={busy || loading || !snapshot} onClick={() => setImportSource('worldbook')}>{t('workbench_from_worldbook')}</Button>
-                <Button size="small" disabled={busy || loading || !snapshot} onClick={() => setImportSource('glossary')}>{t('workbench_from_glossary')}</Button>
-                <Button size="small" disabled={busy || loading || !snapshot} onClick={() => setImportSource('file')}>{t('workbench_import_file')}</Button>
+                <Button size="small" disabled={busy || loading || !snapshot || dirty} title={dirty ? t('workbench_import_dirty') : undefined} onClick={() => setImportSource('worldbook')}>{t('workbench_from_worldbook')}</Button>
+                <Button size="small" disabled={busy || loading || !snapshot || dirty} title={dirty ? t('workbench_import_dirty') : undefined} onClick={() => setImportSource('glossary')}>{t('workbench_from_glossary')}</Button>
+                <Button size="small" disabled={busy || loading || !snapshot || dirty} title={dirty ? t('workbench_import_dirty') : undefined} onClick={() => setImportSource('file')}>{t('workbench_import_file')}</Button>
+                {dirty ? <span className="rb-workbench-status-hint">{t('workbench_import_dirty')}</span> : null}
               </div>
               <Input aria-label={t('workbench_search')} placeholder={t('workbench_search_placeholder')} value={search} onChange={(event) => setSearch(event.target.value)} />
               <div className="rb-workbench-roster-list">

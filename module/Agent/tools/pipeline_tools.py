@@ -335,14 +335,16 @@ def run_project_extraction(
         except Exception as exc:
             LogManager.get().error(f"抽取进度回调失败: {exc}")
 
+    in_place = bool(use_incremental and flow.incremental_in_place_enabled(config))
     success, extract_message, result = extract_project_text(
         str(project_root),
         language,
         incremental=use_incremental,
         exe_path=official_exe,
-        output_to_separate_folder=True,
+        output_to_separate_folder=not in_place,
         progress_callback=report_progress,
         cancel_check=cancel_check,
+        in_place=in_place,
     )
     if getattr(result, "cancelled", False) or (
         cancel_check is not None and cancel_check()
@@ -364,7 +366,7 @@ def run_project_extraction(
         return ToolResult(False, localizer.agent_extract_failed, code="EXTRACTION_FAILED")
 
     tl_dir = result.tl_dir or paths.tl_language_dir
-    if use_incremental:
+    if use_incremental and not in_place:
         output_dir = result.incremental_dir or (
             paths.tl_language_dir.parent / f"{paths.language}_new"
         )
@@ -375,8 +377,15 @@ def run_project_extraction(
         "tl_dir": str(tl_dir),
         "output_dir": str(output_dir),
         "incremental": use_incremental,
+        "in_place": in_place,
         "entry_count": entry_count,
     }
+    snapshot = getattr(result, "snapshot", None)
+    if isinstance(snapshot, dict) and snapshot:
+        data["snapshot"] = snapshot
+        snapshot_id = str(snapshot.get("snapshot_id") or "")
+        if snapshot_id:
+            data["snapshot_id"] = snapshot_id
     message = localizer.agent_extract_complete.format(
         entry_count=entry_count,
         tl_dir=tl_dir,

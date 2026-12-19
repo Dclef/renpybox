@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button } from 'antd';
 import { estimateGlossaryCandidates, type GlossaryEstimateResult } from '../api';
-import { fillTemplate } from '../glossaryView.mjs';
+import { estimateDialogActions, fillTemplate, readApiError } from '../glossaryView.mjs';
 import { Dialog } from '../ui';
 import { checkpointScanRequestBody, hasCheckpointResumeCapability, isCheckpointScanPath } from '../glossaryView.mjs';
 import type { TextKey } from '../i18n';
@@ -35,6 +36,9 @@ export function ExtractionScanDialog({ path, body, title, message, projectKey, l
   const [checking, setChecking] = useState(isCheckpointScanPath(path));
   const [estimate, setEstimate] = useState<GlossaryEstimateResult | null>(null);
   const [estimating, setEstimating] = useState(false);
+  const [estimateError, setEstimateError] = useState('');
+  const [estimateErrorStatus, setEstimateErrorStatus] = useState(0);
+  const [estimateNonce, setEstimateNonce] = useState(0);
 
   useEffect(() => {
     if (owner.current !== projectKey) return;
@@ -57,25 +61,52 @@ export function ExtractionScanDialog({ path, body, title, message, projectKey, l
     if (owner.current !== projectKey || !isCheckpointScanPath(path)) return;
     let alive = true;
     setEstimating(true);
+    setEstimate(null);
+    setEstimateError('');
+    setEstimateErrorStatus(0);
     const reqBody = { ...body, resume: mode === 'resume', force: mode === 'restart' };
     void estimateGlossaryCandidates(reqBody)
       .then((res) => { if (alive) setEstimate(res); })
-      .catch(() => { if (alive) setEstimate(null); })
+      .catch((err) => {
+        if (!alive) return;
+        const parsed = readApiError(err);
+        setEstimate(null);
+        setEstimateError(parsed.message);
+        setEstimateErrorStatus(parsed.status);
+      })
       .finally(() => { if (alive) setEstimating(false); });
     return () => { alive = false; };
-  }, [path, projectKey, mode]);
+  }, [path, projectKey, mode, estimateNonce]);
 
   useEffect(() => {
     if (owner.current !== projectKey) onCancel();
   }, [projectKey, onCancel]);
 
   if (owner.current !== projectKey) return null;
+  const actions = estimateDialogActions({ checking, estimating, errorStatus: estimateErrorStatus });
+  const confirmBody = () => {
+    if (owner.current === projectKey) onConfirm(checkpointScanRequestBody(path, body, capabilities, mode));
+  };
   return (
-    <Dialog title={title} onCancel={onCancel} onConfirm={checking ? undefined : () => {
-      if (owner.current === projectKey) onConfirm(checkpointScanRequestBody(path, body, capabilities, mode));
-    }}>
+    <Dialog
+      title={title}
+      onCancel={onCancel}
+      confirmDisabled={actions.confirmDisabled}
+      extraDisabled={actions.skipDisabled}
+      extraText={actions.showSkip ? t('lexicon_estimate_skip') : undefined}
+      onExtra={actions.showSkip && !actions.skipDisabled ? confirmBody : undefined}
+      onConfirm={checking ? undefined : confirmBody}
+    >
       <p>{message}</p>
       {estimating ? <p className="rb-agent-feedback-note" role="status">{t('lexicon_estimate_loading')}</p> : null}
+      {estimateError ? (
+        <div className="rb-extraction-estimate-error" data-testid="extraction-estimate-error" style={{ marginBottom: 10 }}>
+          <p style={{ color: '#cf1322', marginBottom: 6 }}>{estimateError}</p>
+          {actions.showRetry ? (
+            <Button size="small" onClick={() => setEstimateNonce((value) => value + 1)}>{t('lexicon_estimate_retry')}</Button>
+          ) : null}
+        </div>
+      ) : null}
       {estimate ? (
         <div className="rb-extraction-estimate" data-testid="extraction-estimate-box" style={{ padding: '8px 10px', marginBottom: 10, borderRadius: 6, background: 'rgba(24, 144, 255, 0.08)', fontSize: 12 }}>
           <div>

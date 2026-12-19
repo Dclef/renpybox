@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Popover, Select } from 'antd';
-import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, Settings, Square } from 'lucide-react';
+import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, ScrollText, Settings, Square } from 'lucide-react';
 import * as api from '../api';
 import { AgentMessageBody } from '../AgentMessageBody';
 import { budgetParts, isMachineApiFormat, languageFromTlPath, metricsParts, planProgress, planSteps, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../agentView.mjs';
@@ -8,6 +8,7 @@ import type { AgentImageRef, AgentSnapshot, AgentThinkingLevel } from '../types'
 import type { AppState } from '../useAppState';
 import { Banner, Dialog } from '../ui';
 import { useT, type TextKey } from '../i18n';
+import { LlmTraceModal } from './LlmTraceModal';
 
 // 工具中文名与 Qt5 LocalizerZH.agent_page_tool_* 保持一致。
 const TOOL_NAMES: Record<string, TextKey> = {
@@ -277,6 +278,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const [resetDialog, setResetDialog] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [traceBrowse, setTraceBrowse] = useState(false);
   const [history, setHistory] = useState<api.AgentSessionSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
@@ -607,6 +609,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
     && !pending
     && !settingsOpen
     && !historyOpen
+    && !traceBrowse
     && !resetDialog
     && !historyDelete;
 
@@ -748,6 +751,13 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                 icon={<History size={16} strokeWidth={1.75} />}
               />
             </Popover>
+            <Button
+              type="text"
+              aria-label={t('llm_trace_recent')}
+              title={t('llm_trace_recent')}
+              icon={<ScrollText size={16} strokeWidth={1.75} />}
+              onClick={() => setTraceBrowse(true)}
+            />
             <Button
               type="primary"
               icon={<Plus size={14} strokeWidth={1.75} />}
@@ -1144,6 +1154,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
         >
           {t('agent_page_history_delete_body')}</Dialog>
       ) : null}
+      <LlmTraceModal traceId={null} browse={traceBrowse} caller="agent" onClose={() => setTraceBrowse(false)} t={t} />
     </div>
   );
 }

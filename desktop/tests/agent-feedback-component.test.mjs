@@ -227,7 +227,7 @@ test('truncation banner, live open reasoning, and recent chunks trace trigger re
     result: {
       extraction_progress: {
         ...progress,
-        planned_total: 3500,
+        planned_chunks: 3500,
         total_chunks: 2000,
         truncated_chunks: 1500,
         active_chunks: [{ index: 4, sources: ['script.rpy:1-40'], elapsed_seconds: 3.2, reasoning: longThink }],
@@ -242,5 +242,21 @@ test('truncation banner, live open reasoning, and recent chunks trace trigger re
   assert.match(html, /<details[^>]*open[^>]*class="rb-agent-feedback-reasoning"/);
   assert.ok(html.includes(longThink.slice(0, 1200)));
   assert.match(html, /data-testid="agent-feedback-recent-toggle"/);
+});
+
+test('truncation banner still accepts legacy planned_total when planned_chunks is absent', () => {
+  const html = render({
+    active: true,
+    result: {
+      extraction_progress: {
+        ...progress,
+        planned_total: 3500,
+        total_chunks: 2000,
+        truncated_chunks: 1500,
+      },
+    },
+  });
+  assert.match(html, /data-testid="agent-feedback-truncated-banner"/);
+  assert.ok(html.includes('3500'));
 });
 

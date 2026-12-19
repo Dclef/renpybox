@@ -122,7 +122,7 @@ export function normalizeExtractionProgress(raw) {
       sources: sourcesRaw.slice(0, MAX_SOURCES).map((s) => safeText(s, 160)).filter(Boolean),
       elapsedSeconds: safeNonNegNumber(item.elapsed_seconds),
       reasoningExcerpt: safeText(item.reasoning_excerpt ?? item.reasoning, 600),
-      outputCount: safeNonNegInt(item.output_count),
+      outputCount: safeNonNegInt(item.candidate_count ?? item.output_count),
       warningReason: safeText(item.warning_reason, 200),
     };
   });
@@ -139,7 +139,7 @@ export function normalizeExtractionProgress(raw) {
   }).filter((item) => item.src);
   return {
     phase: safeText(raw.phase, 40) || 'extracting',
-    plannedTotal: safeNonNegInt(raw.planned_total),
+    plannedTotal: safeNonNegInt(raw.planned_chunks ?? raw.planned_total),
     truncatedChunks: safeNonNegInt(raw.truncated_chunks),
     totalChunks: safeNonNegInt(raw.total_chunks),
     completedChunks: safeNonNegInt(raw.completed_chunks),
@@ -224,7 +224,8 @@ export function hasCheckpointResumeCapability(response) {
 export function checkpointScanRequestBody(path, body, capabilities, mode) {
   const original = body && typeof body === 'object' ? body : {};
   if (!isCheckpointScanPath(path)) return { ...original };
-  const { resume: _resume, force: _force, ...legacy } = original;
+  // scan-characters 的 ExtractionBody 禁止多余字段；character_only 只给预估接口用。
+  const { resume: _resume, force: _force, character_only: _characterOnly, ...legacy } = original;
   if (!hasCheckpointResumeCapability(capabilities)) return legacy;
   const force = mode === 'restart' || original.force === true;
   const resume = !force && (mode === 'resume' || original.resume !== false);
@@ -244,5 +245,44 @@ export function checkpointFeedback(result) {
     status: knownStatus,
     resumeAvailable: ['new', 'resumed'].includes(knownStatus) && (progress.resume_available ?? r.resume_available) === true,
   };
+}
+
+/** 从 api.ts 抛出的错误对象取出可展示的 detail / status。 */
+export function readApiError(error) {
+  if (error && typeof error === 'object') {
+    const status = Number(error.status);
+    const message = String(error.message ?? error.detail ?? '').trim();
+    return {
+      status: Number.isFinite(status) ? status : 0,
+      message: message || '请求失败',
+    };
+  }
+  return { status: 0, message: String(error ?? '请求失败') };
+}
+
+/** 预估弹窗按钮状态：checking/estimating 挡住确认；400 禁止跳过。 */
+export function estimateDialogActions({ checking = false, estimating = false, errorStatus = 0 } = {}) {
+  const clientError = Number(errorStatus) === 400;
+  return {
+    confirmDisabled: Boolean(checking || estimating || clientError),
+    skipDisabled: Boolean(checking || clientError),
+    showSkip: !checking,
+    showRetry: Boolean(errorStatus),
+    clientError,
+  };
+}
+
+/** 术语表转角色卡结果文案；非角色选中数 > 0 时追加提示。 */
+export function glossaryConvertDoneMessage(doneTemplate, extraTemplate, result = {}) {
+  const r = result && typeof result === 'object' ? result : {};
+  const done = fillTemplate(doneTemplate, {
+    added: r.added ?? 0,
+    updated: r.updated ?? 0,
+    skipped: r.skipped ?? 0,
+  });
+  const extraCount = safeNonNegInt(r.non_character_selected);
+  if (extraCount <= 0) return done;
+  const extra = fillTemplate(extraTemplate, { count: extraCount });
+  return extra ? `${done} ${extra}` : done;
 }
 

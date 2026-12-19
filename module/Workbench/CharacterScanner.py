@@ -125,9 +125,14 @@ class CharacterScanner(Base):
         r"(?P<quote>\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')",
         re.MULTILINE,
     )
-    # 直接字面量说话人："Alice" "Hello!"
+    # 直接字面量说话人："Alice" "Hello!" / "O'Brien" "Hello"
+    # 说话人字符类只排除当前定界符，避免把撇号名字截断。
     RE_LITERAL_DIALOGUE_LINE = re.compile(
-        r"^[ \t]*(?P<squote>[\"'])(?P<speaker>(?:\\.|[^\"'\n])+)(?P=squote)"
+        r"^[ \t]*(?:"
+        r"\"(?P<speaker_dq>(?:\\.|[^\"\n])+)\""
+        r"|"
+        r"'(?P<speaker_sq>(?:\\.|[^'\n])+)'"
+        r")"
         r"(?:[ \t]+(?:@|[A-Za-z_]\w*|-[A-Za-z_]\w*))*[ \t]+"
         r"(?P<quote>\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')",
         re.MULTILINE,
@@ -621,7 +626,7 @@ class CharacterScanner(Base):
 
             # 直接字面量说话人："Alice" "Hello!"
             for match in self.RE_LITERAL_DIALOGUE_LINE.finditer(content):
-                raw_speaker = match.group("speaker") or ""
+                raw_speaker = match.group("speaker_dq") or match.group("speaker_sq") or ""
                 cleaned_speaker = self.clean_character_name(raw_speaker)
                 if not cleaned_speaker:
                     continue

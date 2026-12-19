@@ -1,36 +1,67 @@
 import { useEffect, useState } from 'react';
-import { Modal, Spin, Tag, Tabs } from 'antd';
-import { getLlmTrace, type LlmTraceDetail } from '../api';
+import { Button, Modal, Spin, Tag, Tabs } from 'antd';
+import { getLlmTrace, listLlmTraces, type LlmTraceDetail, type LlmTraceSummary } from '../api';
 import type { TextKey } from '../i18n';
 
 export function LlmTraceModal({
   traceId,
   onClose,
   t,
+  browse = false,
+  caller = '',
 }: {
   traceId: string | null;
   onClose: () => void;
   t: (key: TextKey) => string;
+  browse?: boolean;
+  caller?: string;
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<LlmTraceDetail | null>(null);
+  const [list, setList] = useState<LlmTraceSummary[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(traceId);
+  const open = Boolean(traceId) || browse;
+  const activeId = traceId || selectedId;
 
   useEffect(() => {
-    if (!traceId) {
+    setSelectedId(traceId);
+  }, [traceId]);
+
+  useEffect(() => {
+    if (!open) {
       setDetail(null);
       setError('');
+      setList([]);
+      setSelectedId(null);
+      return;
+    }
+    if (activeId) return;
+    if (!browse) return;
+    let alive = true;
+    setLoading(true);
+    setError('');
+    void listLlmTraces({ limit: 20, caller: caller || undefined })
+      .then((data) => { if (alive) setList(Array.isArray(data.traces) ? data.traces : []); })
+      .catch((err) => { if (alive) setError(err instanceof Error ? err.message : String(err)); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [open, browse, caller, activeId]);
+
+  useEffect(() => {
+    if (!activeId) {
+      setDetail(null);
       return;
     }
     let alive = true;
     setLoading(true);
     setError('');
-    void getLlmTrace(traceId)
+    void getLlmTrace(activeId)
       .then((data) => { if (alive) setDetail(data); })
       .catch((err) => { if (alive) setError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [traceId]);
+  }, [activeId]);
 
   const statusColor =
     detail?.status === 'ok' ? 'green' : detail?.status === 'warning' ? 'orange' : detail?.status === 'error' ? 'red' : 'blue';
@@ -38,12 +69,15 @@ export function LlmTraceModal({
 
   return (
     <Modal
-      open={Boolean(traceId)}
+      open={open}
       onCancel={onClose}
       footer={null}
       width={820}
-      title={detail ? [t('llm_trace_modal_title'), detail.label || detail.trace_id].join(' · ') : t('llm_trace_modal_title')}
+      title={detail ? [t('llm_trace_modal_title'), detail.label || detail.trace_id].join(' · ') : (browse && !activeId ? t('llm_trace_recent_title') : t('llm_trace_modal_title'))}
     >
+      {browse && activeId ? (
+        <Button size="small" style={{ marginBottom: 8 }} onClick={() => { setSelectedId(null); setDetail(null); }}>{t('llm_trace_back_to_list')}</Button>
+      ) : null}
       {loading ? (
         <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
       ) : error ? (
@@ -92,6 +126,19 @@ export function LlmTraceModal({
             ]}
           />
         </div>
+      ) : browse ? (
+        !list.length ? <p>{t('llm_trace_recent_empty')}</p> : (
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 8 }}>
+            {list.map((item) => (
+              <li key={item.trace_id}>
+                <Button block style={{ textAlign: 'left', height: 'auto', padding: '8px 10px' }} onClick={() => setSelectedId(item.trace_id)}>
+                  <div><strong>{item.label || item.trace_id}</strong> <Tag>{item.caller}</Tag> <Tag>{item.status}</Tag></div>
+                  <small>{item.model || ''} {item.elapsed_s}s</small>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )
       ) : null}
     </Modal>
   );

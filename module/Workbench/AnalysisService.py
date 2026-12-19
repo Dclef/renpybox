@@ -132,6 +132,8 @@ class WorkbenchAnalysisService(Base):
         self._trace_ids: list[str] = []
         # 本次分析语料全文，用于核对模型给出的别名是否真的在源码里出现。
         self._evidence_text = ""
+        self._cancel_warning_lock = threading.Lock()
+        self._cancel_warning_emitted = False
 
     def _report_progress(self, message: str, percent: int | None = None) -> None:
         """记录分析阶段，并把同一信息交给界面显示。
@@ -867,6 +869,7 @@ class WorkbenchAnalysisService(Base):
         elapsed = time.perf_counter() - started_at
         think_text = str(response_think or "")
         body_text = response_text if isinstance(response_text, str) else ""
+        finish_reason = self._requester_finish_reason(requester)
         self._last_think = think_text
         self._log_model_exchange(
             label,
@@ -875,6 +878,37 @@ class WorkbenchAnalysisService(Base):
             output_tokens,
             elapsed,
         )
+        cancelled = False
+        if skip:
+            try:
+                cancelled = bool(TaskRequester.is_cancel_requested())
+            except Exception:
+                cancelled = False
+        if cancelled:
+            log_cancel = False
+            with self._cancel_warning_lock:
+                if not self._cancel_warning_emitted:
+                    self._cancel_warning_emitted = True
+                    log_cancel = True
+            trace_store.finish(
+                trace_id,
+                status = "warning",
+                think = think_text,
+                response_text = body_text,
+                input_tokens = input_tokens,
+                output_tokens = output_tokens,
+                finish_reason = finish_reason,
+                warning_reason = "用户取消",
+                error_message = "用户取消",
+                elapsed_s = elapsed,
+                config = config,
+                empty_response = False,
+                upstream_error = False,
+                log = log_cancel,
+            )
+            if log_cancel:
+                self.warning("[Workbench] 用户取消")
+            raise AnalysisServiceError("用户取消", trace_id = trace_id)
         if skip or not isinstance(response_text, str) or body_text.strip() == "":
             trace_store.finish(
                 trace_id,
@@ -883,6 +917,7 @@ class WorkbenchAnalysisService(Base):
                 response_text = body_text,
                 input_tokens = input_tokens,
                 output_tokens = output_tokens,
+                finish_reason = finish_reason,
                 warning_reason = "AI 分析接口返回为空",
                 error_message = "AI 分析接口返回为空，请稍后重试。" if skip else "",
                 elapsed_s = elapsed,
@@ -897,12 +932,27 @@ class WorkbenchAnalysisService(Base):
             think = think_text,
             response_text = body_text.strip(),
             output_count = 1,
+            finish_reason = finish_reason,
             input_tokens = input_tokens,
             output_tokens = output_tokens,
             elapsed_s = elapsed,
             config = config,
         )
         return body_text.strip(), input_tokens, output_tokens
+
+    @staticmethod
+    def _requester_finish_reason(requester: Any) -> str:
+        """从请求器读取 finish_reason；TaskRequester 尚未暴露时返回空串。"""
+        metrics = getattr(requester, "last_request_metrics", None)
+        if isinstance(metrics, dict):
+            value = metrics.get("finish_reason")
+            if value:
+                return str(value)
+        for attr in ("last_finish_reason", "finish_reason"):
+            value = getattr(requester, attr, "")
+            if value:
+                return str(value)
+        return ""
 
     def extract_characters_from_worldbook(
         self,
@@ -1177,6 +1227,9 @@ class WorkbenchAnalysisService(Base):
         if not candidates:
             self._report_progress(Localizer.get().workbench_progress_no_characters, 100)
             return drafts, raws
+
+        with self._cancel_warning_lock:
+            self._cancel_warning_emitted = False
 
         chunk_size = self.CHARACTER_BATCH_SIZE
         chunks = [

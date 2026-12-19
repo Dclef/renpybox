@@ -787,6 +787,17 @@ def snapshot_tl_before_write(project_root, language: str, reason: str) -> dict |
         raise RuntimeError(f"翻译目录快照失败，已中止写入：{exc}") from exc
 
 
+def snapshot_tl_for_output_folder(output_folder, reason: str) -> dict | None:
+    """根据写回目标目录解析项目根与语言后打快照。无法解析或快照失败时抛错，调用方不得继续写入。"""
+    paths = RenpyProjectPaths.from_path(output_folder)
+    if paths is None:
+        raise RuntimeError("无法解析翻译目录，已中止写入")
+    language = str(getattr(paths, "language", "") or "").strip()
+    if not language:
+        raise RuntimeError("无法解析翻译语言目录，已中止写入")
+    return snapshot_tl_before_write(paths.project_root, language, reason)
+
+
 def _directory_has_files(directory: Path) -> bool:
     try:
         return any(path.is_file() for path in directory.rglob("*"))

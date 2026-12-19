@@ -14,6 +14,9 @@ import {
   normalizeExtractionProgress,
   warningDigest,
   warningHeadline,
+  readApiError,
+  estimateDialogActions,
+  glossaryConvertDoneMessage,
 } from '../renderer/src/glossaryView.mjs';
 
 test('零候选且 written=false：不覆盖草稿、不标脏、无警告', () => {
@@ -336,6 +339,8 @@ test('both scans default to resume; force wins; older APIs receive their origina
     assert.deepEqual(checkpointScanRequestBody(path, body, cap, 'restart'), { ...body, resume: false, force: true });
     assert.deepEqual(checkpointScanRequestBody(path, { ...body, resume: true, force: true }, cap, 'resume'), { ...body, resume: false, force: true });
     assert.deepEqual(checkpointScanRequestBody(path, { ...body, resume: true, force: false }, {}), body);
+    assert.deepEqual(checkpointScanRequestBody(path, { ...body, character_only: true }, cap), { ...body, resume: true, force: false });
+    assert.equal('character_only' in checkpointScanRequestBody(path, { ...body, character_only: true }, {}), false);
     assert.deepEqual(checkpointScanRequestBody(path, body, null), body);
   }
   assert.deepEqual(body, before);
@@ -379,6 +384,53 @@ test('failed glossary persistence keeps nested checkpoint facts and supports all
   assert.deepEqual(checkpointFeedback(retry), { reusedChunks: 24, requestedChunks: 0, status: 'resumed', resumeAvailable: true });
   assert.equal(normalizeExtractionProgress(retry.extraction_progress).completedChunks, 24);
   assert.equal(normalizeExtractionProgress(retry.extraction_progress).successfulChunks, 24);
+});
+
+test('进度快照优先读 planned_chunks / candidate_count，并兼容旧字段', () => {
+  const next = normalizeExtractionProgress({
+    phase: 'extracting',
+    planned_chunks: 3500,
+    planned_total: 1,
+    total_chunks: 2000,
+    truncated_chunks: 1500,
+    recent_chunks: [{ index: 1, candidate_count: 7, output_count: 2 }],
+  });
+  assert.equal(next.plannedTotal, 3500);
+  assert.equal(next.recentChunks[0].outputCount, 7);
+  const legacy = normalizeExtractionProgress({
+    phase: 'extracting',
+    planned_total: 120,
+    total_chunks: 80,
+    recent_chunks: [{ index: 1, output_count: 4 }],
+  });
+  assert.equal(legacy.plannedTotal, 120);
+  assert.equal(legacy.recentChunks[0].outputCount, 4);
+});
+
+test('预估弹窗：失败读取 detail，estimating 禁用确认，400 禁止跳过', () => {
+  assert.deepEqual(readApiError({ status: 400, message: '未配置 Agent' }), { status: 400, message: '未配置 Agent' });
+  assert.equal(readApiError(new Error('network')).message, 'network');
+  assert.deepEqual(estimateDialogActions({ checking: false, estimating: true, errorStatus: 0 }), {
+    confirmDisabled: true, skipDisabled: false, showSkip: true, showRetry: false, clientError: false,
+  });
+  assert.deepEqual(estimateDialogActions({ checking: false, estimating: false, errorStatus: 400 }), {
+    confirmDisabled: true, skipDisabled: true, showSkip: true, showRetry: true, clientError: true,
+  });
+  assert.deepEqual(estimateDialogActions({ checking: false, estimating: false, errorStatus: 500 }), {
+    confirmDisabled: false, skipDisabled: false, showSkip: true, showRetry: true, clientError: false,
+  });
+  assert.equal(estimateDialogActions({ checking: true, estimating: false }).showSkip, false);
+});
+
+test('转角色卡结果在 non_character_selected>0 时追加提示', () => {
+  assert.equal(
+    glossaryConvertDoneMessage('新增 {added}，更新 {updated}，跳过 {skipped}', '其中 {count} 条不是角色类型，也一并转换了', { added: 2, updated: 1, skipped: 0, non_character_selected: 3 }),
+    '新增 2，更新 1，跳过 0 其中 3 条不是角色类型，也一并转换了',
+  );
+  assert.equal(
+    glossaryConvertDoneMessage('新增 {added}，更新 {updated}，跳过 {skipped}', '其中 {count} 条不是角色类型，也一并转换了', { added: 1, updated: 0, skipped: 0, non_character_selected: 0 }),
+    '新增 1，更新 0，跳过 0',
+  );
 });
 
 

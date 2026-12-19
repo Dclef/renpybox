@@ -99,6 +99,12 @@ class Config():
         "startup_sound_volume": (0, 100),
         "renpy_format_indent": (0, SETTING_VALUE_MAX),
         "renpy_format_line_width": (0, SETTING_VALUE_MAX),
+        "llm_trace_log_think_chars": (0, SETTING_VALUE_MAX),
+        "llm_trace_think_bytes": (1, SETTING_VALUE_MAX),
+        "llm_trace_chunk_preview_bytes": (1, SETTING_VALUE_MAX),
+        "llm_trace_response_bytes": (1, SETTING_VALUE_MAX),
+        "llm_trace_translate_preview_bytes": (1, SETTING_VALUE_MAX),
+        "llm_trace_save_full_keep_days": (0, SETTING_VALUE_MAX),
     }
 
     # Qt5 在设备像素比小于 1 时会错误绘制 QWidget 后备缓冲，因此只提供放大比例。
@@ -299,6 +305,16 @@ class Config():
     llm_trace_log_think_chars: int = 2000
     # 开启后把每条完成的 LLM 调用完整 JSON（chunk/messages、think、response、error）写入 log/llm/<YYYY-MM-DD>/<trace_id>.json
     llm_trace_save_full: bool = False
+    # 内存中思考文本上限（UTF-8 字节）；默认 32KB，与历史常量一致。
+    llm_trace_think_bytes: int = 32 * 1024
+    # 请求预览上限（UTF-8 字节）；默认 16KB。
+    llm_trace_chunk_preview_bytes: int = 16 * 1024
+    # 内存中返回正文上限（UTF-8 字节）；默认 16KB。
+    llm_trace_response_bytes: int = 16 * 1024
+    # 翻译调用写入 trace 的输入预览上限（UTF-8 字节）；默认 2KB。
+    llm_trace_translate_preview_bytes: int = 2 * 1024
+    # llm_trace_save_full 落盘目录保留天数；0 表示不清理。
+    llm_trace_save_full_keep_days: int = 7
 
     # 一键翻译选项
     onekey_inject_base_box: bool = False

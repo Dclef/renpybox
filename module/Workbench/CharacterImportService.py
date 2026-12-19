@@ -74,7 +74,13 @@ _HEADER_SUGGESTIONS: dict[str, tuple[str, ...]] = {
 }
 
 _SPLIT_ALIAS_RE = re.compile(r"[,，、;|/]+")
-_CHARACTER_TYPE_TOKENS = ("角色", "人名", "人物", "character", "person", "npc", "hero")
+# 项目术语类型枚举为 角色|地名|组织|物品|术语；角色类别名按抽取侧 TYPE_HINTS 做精确匹配。
+_CHARACTER_TYPE_WHITELIST = frozenset({
+    "角色", "人名", "人物", "姓名",
+    "character", "person", "npc", "hero",
+    "male", "female",
+})
+_IMPORT_PROTECTED_FIELDS = frozenset({"id", "name", "enabled", "is_primary", "co_occurrence"})
 _SCALAR_CARD_FIELDS = (
     "name_translation",
     "identity",
@@ -136,14 +142,39 @@ def parse_tabular_file(filename: str, content: bytes) -> tuple[list[str], list[l
     return _parse_csv_bytes(content, delimiter=",")
 
 
-def _parse_csv_bytes(content: bytes, *, delimiter: str = ",") -> tuple[list[str], list[list[str]]]:
-    text = ""
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
+def _decode_csv_bytes(content: bytes) -> str:
+    """按 BOM 识别 UTF-16，再回退到 utf-8 / gb18030 / latin-1。无法识别时抛错。"""
+    if not content:
+        return ""
+
+    encodings: list[str] = []
+    if content.startswith(b"\xff\xfe\x00\x00") or content.startswith(b"\x00\x00\xfe\xff"):
+        encodings.extend(("utf-8-sig", "utf-8", "gb18030", "latin-1"))
+    elif content.startswith(b"\xff\xfe"):
+        encodings.extend(("utf-16", "utf-16-le", "utf-16-be"))
+    elif content.startswith(b"\xfe\xff"):
+        encodings.extend(("utf-16", "utf-16-be", "utf-16-le"))
+    encodings.extend(("utf-8-sig", "utf-8", "gb18030", "latin-1"))
+
+    seen: set[str] = set()
+    for encoding in encodings:
+        if encoding in seen:
+            continue
+        seen.add(encoding)
         try:
             text = content.decode(encoding)
-            break
         except UnicodeDecodeError:
             continue
+        if "\x00" in text:
+            continue
+        if text.startswith("\ufeff"):
+            text = text.lstrip("\ufeff")
+        return text
+    raise ValueError("无法识别表格文件编码，请另存为 UTF-8 或带 BOM 的 UTF-16")
+
+
+def _parse_csv_bytes(content: bytes, *, delimiter: str = ",") -> tuple[list[str], list[list[str]]]:
+    text = _decode_csv_bytes(content)
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     raw_rows = [
         [normalize_text(cell) for cell in row]
@@ -408,10 +439,7 @@ def preview_tabular_import(
 
 def _is_character_glossary_entry(entry: Mapping[str, Any]) -> bool:
     item_type = normalize_text(entry.get("type", "")).casefold()
-    item_info = normalize_text(entry.get("info", "")).casefold()
-    item_comment = normalize_text(entry.get("comment", "")).casefold()
-    combined = f"{item_type} {item_info} {item_comment}"
-    return any(token in combined for token in _CHARACTER_TYPE_TOKENS)
+    return item_type in _CHARACTER_TYPE_WHITELIST
 
 
 def _card_identity_keys(card: Mapping[str, Any]) -> set[str]:
@@ -450,7 +478,9 @@ def build_cards_from_glossary(
 
     deduped: list[dict[str, Any]] = []
     seen_names: set[str] = set()
-    already_existing: list[str] = []
+    skipped_existing: list[str] = []
+    non_character_selected = 0
+    counted_selected: set[str] = set()
 
     for entry in glossary_entries or ():
         if not isinstance(entry, Mapping):
@@ -459,8 +489,13 @@ def build_cards_from_glossary(
         if not src:
             continue
         if selected_set is not None:
-            if src.casefold() not in selected_set:
+            folded_src = src.casefold()
+            if folded_src not in selected_set:
                 continue
+            if folded_src not in counted_selected:
+                counted_selected.add(folded_src)
+                if not _is_character_glossary_entry(entry):
+                    non_character_selected += 1
         else:
             if not _is_character_glossary_entry(entry):
                 continue
@@ -488,7 +523,7 @@ def build_cards_from_glossary(
             "enabled": True,
         })
         if f"name:{folded}" in existing_keys or any(f"name:{a.casefold()}" in existing_keys for a in aliases):
-            already_existing.append(src)
+            skipped_existing.append(src)
         deduped.append(card)
 
     if deduped and (items or project_root):
@@ -504,7 +539,8 @@ def build_cards_from_glossary(
 
     return {
         "drafts": deduped,
-        "already_existing": already_existing,
+        "skipped_existing": skipped_existing,
+        "non_character_selected": non_character_selected,
         "total": len(deduped),
     }
 
@@ -519,7 +555,7 @@ def apply_character_import(
 
     - merge：同名/同别名存在时，仅补全已有卡的空字段并并集列表字段，不覆盖已有非空字段；不存在则新增。
     - skip：同名/同别名存在时跳过，仅新增不存在的角色卡。
-    - overwrite：同名/同别名存在时以导入的非空字段覆盖并并集列表字段；不存在则新增。
+    - overwrite：同名/同别名存在时只覆盖导入卡原始出现过的内容字段；保留旧卡的 name、enabled、is_primary、co_occurrence。
     """
     base = normalize_character_cards(existing_cards)
     if not incoming_cards:
@@ -578,10 +614,10 @@ def apply_character_import(
             else:
                 skipped += 1
         else:
-            # overwrite：使用 merge_imported_character_cards 语义（只传非空字段以免清空未提供字段，同时覆盖已有冲突字段）
-            overlay = {"id": current["id"], "name": incoming["name"]}
+            # overwrite：只覆盖导入卡原始出现过的内容字段，运行态字段与既有名字保持不变。
+            overlay = {"id": current["id"], "name": current["name"]}
             for field in CHARACTER_FIELDS:
-                if field in ("id", "name"):
+                if field in _IMPORT_PROTECTED_FIELDS:
                     continue
                 if field in raw:
                     val = incoming.get(field)
@@ -594,7 +630,13 @@ def apply_character_import(
                     overlay[field] = val
             merged_single = merge_imported_character_cards([current], [overlay])
             if merged_single:
-                result[match_idx] = merged_single[0]
+                restored = dict(merged_single[0])
+                restored["id"] = current["id"]
+                restored["name"] = current["name"]
+                restored["enabled"] = current.get("enabled", True)
+                restored["is_primary"] = current.get("is_primary", False)
+                restored["co_occurrence"] = dict(current.get("co_occurrence") or {})
+                result[match_idx] = normalize_character_card(restored)
             updated += 1
 
     return normalize_character_cards(result), {"added": added, "updated": updated, "skipped": skipped}

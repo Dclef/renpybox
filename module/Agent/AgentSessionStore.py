@@ -99,6 +99,15 @@ class AgentSessionStore:
             "stage": str(stage or ""),
             "budget": dict(budget or {}),
         }
+        try:
+            from module.Agent.tools.harness_tools import export_plan_for_session_save
+
+            plan_payload = export_plan_for_session_save(session_id)
+            payload["plan"] = list(plan_payload.get("plan") or [])
+            payload["plan_project"] = str(plan_payload.get("plan_project") or "")
+        except Exception:
+            payload["plan"] = []
+            payload["plan_project"] = ""
         encoded = json.dumps(payload, ensure_ascii=False, default=str)
         if len(encoded.encode("utf-8")) > MAX_SESSION_BYTES:
             # 太大的会话不落盘，避免把磁盘写满；界面仍可正常使用。
@@ -124,6 +133,12 @@ class AgentSessionStore:
             return None
         if not isinstance(payload, dict) or payload.get("schema_version") != SCHEMA_VERSION:
             return None
+        try:
+            from module.Agent.tools.harness_tools import import_plan_from_session_load
+
+            import_plan_from_session_load(session_id, payload)
+        except Exception:
+            pass
         return payload
 
     def delete(self, session_id: str) -> bool:

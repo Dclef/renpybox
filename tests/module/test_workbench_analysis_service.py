@@ -304,3 +304,91 @@ def test_duplicate_model_names_keep_first_card_only():
 
     assert len(drafts) == 1
     assert drafts[0]["identity"] == "第一份"
+
+
+def test_cancel_logs_single_user_cancel_warning(monkeypatch):
+    service = WorkbenchAnalysisService()
+    finishes: list[dict] = []
+    warnings: list[str] = []
+
+    class FakeStore:
+        def begin(self, **_kwargs):
+            return "trace-cancel"
+
+        def finish(self, trace_id, **kwargs):
+            finishes.append({"trace_id": trace_id, **kwargs})
+
+        def note_warning(self, *_args, **_kwargs):
+            return None
+
+    class FakeRequester:
+        def __init__(self, *args, **kwargs):
+            self.last_request_metrics = {}
+
+        def request(self, messages, response_shape="none"):
+            return True, None, None, None, None
+
+        @classmethod
+        def is_cancel_requested(cls):
+            return True
+
+    from module.Engine import LlmTrace as trace_module
+    from module.Workbench import AnalysisService as service_module
+
+    monkeypatch.setattr(service_module, "TaskRequester", FakeRequester)
+    monkeypatch.setattr(trace_module, "get_llm_trace_store", lambda: FakeStore())
+    monkeypatch.setattr(service_module.LiveActivity, "begin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service_module.LiveActivity, "finish", lambda *args, **kwargs: None)
+    service.warning = lambda message: warnings.append(str(message))
+
+    for _ in range(2):
+        with pytest.raises(AnalysisServiceError, match="用户取消"):
+            service.request_json_text_verbose(SimpleNamespace(), {}, "prompt", label="角色卡第 1 批")
+
+    cancel_finishes = [item for item in finishes if item.get("warning_reason") == "用户取消"]
+    assert len(cancel_finishes) == 2
+    assert cancel_finishes[0]["log"] is True
+    assert cancel_finishes[1]["log"] is False
+    assert warnings == ["[Workbench] 用户取消"]
+    assert all(item.get("warning_reason") != "AI 分析接口返回为空" for item in finishes)
+
+
+def test_success_finish_passes_finish_reason(monkeypatch):
+    service = WorkbenchAnalysisService()
+    finishes: list[dict] = []
+
+    class FakeStore:
+        def begin(self, **_kwargs):
+            return "trace-ok"
+
+        def finish(self, trace_id, **kwargs):
+            finishes.append({"trace_id": trace_id, **kwargs})
+
+        def note_warning(self, *_args, **_kwargs):
+            return None
+
+    class FakeRequester:
+        last_finish_reason = "length"
+
+        def __init__(self, *args, **kwargs):
+            self.last_request_metrics = {"finish_reason": "length"}
+
+        def request(self, messages, response_shape="none"):
+            return False, "think", '{"ok": true}', 3, 2
+
+        @classmethod
+        def is_cancel_requested(cls):
+            return False
+
+    from module.Engine import LlmTrace as trace_module
+    from module.Workbench import AnalysisService as service_module
+
+    monkeypatch.setattr(service_module, "TaskRequester", FakeRequester)
+    monkeypatch.setattr(trace_module, "get_llm_trace_store", lambda: FakeStore())
+    monkeypatch.setattr(service_module.LiveActivity, "begin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service_module.LiveActivity, "finish", lambda *args, **kwargs: None)
+
+    text, _in, _out = service.request_json_text_verbose(SimpleNamespace(), {}, "prompt")
+    assert text == '{"ok": true}'
+    assert finishes[-1]["status"] == "ok"
+    assert finishes[-1]["finish_reason"] == "length"

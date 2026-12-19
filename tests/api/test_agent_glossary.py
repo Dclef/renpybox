@@ -715,6 +715,7 @@ def test_both_real_api_paths_resume_full_cached_results_with_fake_requester(app_
 
 def test_estimate_candidates_returns_plan_without_starting_a_job(app_context, monkeypatch):
     client, config, _, _ = app_context
+    enable_agent(config)
 
     def forbid(**_kwargs):
         raise AssertionError("estimate must not start an extraction")
@@ -754,4 +755,3 @@ def test_estimate_candidates_rejects_a_mistyped_flag(app_context):
         json={**request_body(config), "character_only": "yes"},
     )
     assert response.status_code == 422
-

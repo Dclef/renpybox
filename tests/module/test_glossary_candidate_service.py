@@ -329,6 +329,60 @@ def test_cancel_raises_and_closes_requester(monkeypatch):
     assert all(requester.closed == 1 for requester in SlowRequester.instances)
 
 
+def test_cancel_trace_warning_says_user_cancel(monkeypatch):
+    from module.Engine.LlmTrace import get_llm_trace_store
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+
+    class CancelRequester(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None, **_kwargs):
+            if callable(on_reasoning_delta):
+                on_reasoning_delta("取消前的思考")
+            raise InterruptedError("stopped")
+
+    monkeypatch.setattr(service_module, "AgentRequester", CancelRequester)
+    with pytest.raises(InterruptedError):
+        make_service().run()
+
+    traces = get_llm_trace_store().list_recent(caller="glossary")
+    assert traces
+    assert traces[0].status == "warning"
+    assert "用户取消" in traces[0].warning_reason
+    assert "空响应" not in traces[0].warning_reason
+    assert "上游" not in traces[0].warning_reason
+    assert "取消前的思考" in traces[0].think
+    get_llm_trace_store().clear()
+
+
+def test_empty_response_trace_is_not_reported_as_cancel(monkeypatch):
+    from module.Engine.LlmTrace import get_llm_trace_store
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+
+    class EmptyRequester(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None, **_kwargs):
+            return SimpleNamespace(success=True, text="", error_code="", error_message="")
+
+    monkeypatch.setattr(service_module, "AgentRequester", EmptyRequester)
+    result = make_service().run()
+    assert result["status"] in {"failed", "partial"}
+    traces = get_llm_trace_store().list_recent(caller="glossary")
+    assert traces
+    assert "用户取消" not in traces[0].warning_reason
+    assert traces[0].status == "error"
+    get_llm_trace_store().clear()
+
+
 def test_corpus_keeps_character_definitions_and_later_lines(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
@@ -1304,6 +1358,8 @@ def test_request_chunk_uses_llm_trace_when_the_module_exists(monkeypatch):
     assert calls[-1][0] == "finish"
     assert calls[-1][1]["trace_id"] == "trace-abc"
     assert calls[-1][1]["status"] == "warning"
+    assert calls[-1][1]["think"] == "because Luma"
+    assert "finish_reason" in calls[-1][1]
     note = service._chunk_outcomes[0]
     service.progress.chunk_finished(0, True, outcome=note)
     recent = service.progress.snapshot()["recent_chunks"][0]

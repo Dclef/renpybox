@@ -582,6 +582,8 @@ def merge_imported_character_cards(
         if normalize_text(card.get("name", ""))
     }
     list_fields = {"aliases", "match_keywords", "sample_lines"}
+    # 导入永不改写这些运行态字段；name 也保持既有卡上的名字。
+    protected_fields = {"id", "name", "enabled", "is_primary", "co_occurrence"}
 
     for raw in incoming_cards:
         if not isinstance(raw, Mapping):
@@ -599,7 +601,7 @@ def merge_imported_character_cards(
         else:
             merged = dict(result[index])
             for field in CHARACTER_FIELDS:
-                if field not in raw or field == "id":
+                if field not in raw or field in protected_fields:
                     continue
                 if field == "relations":
                     merged["relations"] = merge_relations(merged.get("relations", []), incoming.get("relations", []))

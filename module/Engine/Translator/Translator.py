@@ -587,52 +587,78 @@ class Translator(Base):
         # 导出是后台辅助操作，应用退出时不能被非守护线程阻塞。
         threading.Thread(target = task, args = (event, data), daemon = True).start()
 
+    def _snapshot_tl_before_reinject(self, output_folder: str) -> None:
+        """写回前给真实 tl 目录打快照；目录不存在时跳过，快照失败则抛错中止写入。"""
+        from pathlib import Path
+
+        from module.OneKey.flow import snapshot_tl_for_output_folder
+
+        path = Path(str(output_folder or ""))
+        if not path.is_dir():
+            return
+        snapshot_tl_for_output_folder(path, "reinject")
+
     # 从缓存重新注入翻译结果
     def translation_cache_reinject(self, event: str, data: dict) -> None:
         def task(event: str, data: dict) -> None:
-            config = Config().load()
-            output_folder = data.get("output_folder") or config.output_folder
-            if not output_folder:
-                self.emit(Base.Event.APP_TOAST_SHOW, {
-                    "type": Base.ToastType.WARNING,
-                    "message": Localizer.get().translation_page_reinject_cache_no_cache,
-                })
-                return
-
-            cache_manager = CacheManager(service = False)
-            cache_manager.load_items_from_file(output_folder)
-            items = cache_manager.get_items()
-
-            if not items:
-                self.emit(Base.Event.APP_TOAST_SHOW, {
-                    "type": Base.ToastType.WARNING,
-                    "message": Localizer.get().translation_page_reinject_cache_no_cache,
-                })
-                return
-
-            config = restore_resumable_translation_paths(config, output_folder)
-
-            self.info(f"[REINJECT] 从缓存写入译文文件：{output_folder} (items={len(items)})")
+            engine = Engine.get()
+            occupied = False
             try:
-                from module.File.FileManager import FileManager
+                occupied = bool(engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING))
+                if not occupied:
+                    self.emit(Base.Event.APP_TOAST_SHOW, {
+                        "type": Base.ToastType.WARNING,
+                        "message": "已有任务正在运行或收尾，请稍后再写回",
+                    })
+                    return
 
-                FileManager(config).write_to_path(items)
-            except Exception as exc:
-                # 写回失败会抛出，子线程里必须自行提示，否则用户只能在日志里看到。
-                self.error("[REINJECT] 从缓存写入译文文件失败", exc)
+                config = Config().load()
+                output_folder = data.get("output_folder") or config.output_folder
+                if not output_folder:
+                    self.emit(Base.Event.APP_TOAST_SHOW, {
+                        "type": Base.ToastType.WARNING,
+                        "message": Localizer.get().translation_page_reinject_cache_no_cache,
+                    })
+                    return
+
+                cache_manager = CacheManager(service = False)
+                cache_manager.load_items_from_file(output_folder)
+                items = cache_manager.get_items()
+
+                if not items:
+                    self.emit(Base.Event.APP_TOAST_SHOW, {
+                        "type": Base.ToastType.WARNING,
+                        "message": Localizer.get().translation_page_reinject_cache_no_cache,
+                    })
+                    return
+
+                config = restore_resumable_translation_paths(config, output_folder)
+
+                self.info(f"[REINJECT] 从缓存写入译文文件：{output_folder} (items={len(items)})")
+                try:
+                    from module.File.FileManager import FileManager
+
+                    self._snapshot_tl_before_reinject(str(output_folder))
+                    FileManager(config).write_to_path(items)
+                except Exception as exc:
+                    # 写回失败会抛出，子线程里必须自行提示，否则用户只能在日志里看到。
+                    self.error("[REINJECT] 从缓存写入译文文件失败", exc)
+                    self.emit(Base.Event.APP_TOAST_SHOW, {
+                        "type": Base.ToastType.ERROR,
+                        "message": _truncate_error_message(exc),
+                    })
+                    return
+                self.info(f"[REINJECT] 译文文件写入完成：{output_folder}")
+
                 self.emit(Base.Event.APP_TOAST_SHOW, {
-                    "type": Base.ToastType.ERROR,
-                    "message": _truncate_error_message(exc),
+                    "type": Base.ToastType.SUCCESS,
+                    "message": Localizer.get().translation_page_export_success.format(
+                        PATH=os.path.abspath(output_folder),
+                    ),
                 })
-                return
-            self.info(f"[REINJECT] 译文文件写入完成：{output_folder}")
-
-            self.emit(Base.Event.APP_TOAST_SHOW, {
-                "type": Base.ToastType.SUCCESS,
-                "message": Localizer.get().translation_page_export_success.format(
-                    PATH=os.path.abspath(output_folder),
-                ),
-            })
+            finally:
+                if occupied:
+                    engine.release_status(Engine.Status.TESTING)
 
         # 重新注入是后台辅助操作，应用退出时不能被非守护线程阻塞。
         threading.Thread(target = task, args = (event, data), daemon = True).start()

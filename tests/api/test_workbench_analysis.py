@@ -517,3 +517,41 @@ def test_from_worldbook_glossary_and_xlsx_import_endpoints(workbench, monkeypatc
     assert imp_commit.json()["added"] == 5
     persisted = repository.load().assets.character_cards
     assert any(c["name"] == "Hero5" for c in persisted)
+
+
+def test_from_worldbook_400_includes_trace_id_and_releases_engine(workbench, monkeypatch):
+    from module.Workbench.AnalysisService import AnalysisServiceError
+
+    client, _config, _repository, engine = workbench
+
+    def boom(*_args, **_kwargs):
+        raise AnalysisServiceError("世界观角色提取解析失败", trace_id="trace-wb-1")
+
+    monkeypatch.setattr(WorkbenchAnalysisService, "extract_characters_from_worldbook", boom)
+    response = client.post(
+        "/api/workbench/characters/from-worldbook",
+        json={"preview": True, "worldbook": {"setting_summary": "Alice"}},
+    )
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "世界观角色提取解析失败" in detail
+    assert "trace-wb-1" in detail
+    assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_from_worldbook_occupies_engine_but_glossary_does_not(workbench):
+    client, _config, _repository, engine = workbench
+    assert engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING)
+
+    busy = client.post(
+        "/api/workbench/characters/from-worldbook",
+        json={"preview": True, "worldbook": {"setting_summary": "Alice"}},
+    )
+    assert busy.status_code == 409, busy.text
+
+    glossary = client.post(
+        "/api/workbench/characters/from-glossary",
+        json={"preview": True, "entries": [{"src": "Sera", "dst": "塞拉", "type": "角色"}]},
+    )
+    assert glossary.status_code == 200, glossary.text
+    engine.release_status(Engine.Status.TESTING)

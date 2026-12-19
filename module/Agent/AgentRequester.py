@@ -13,9 +13,6 @@ import threading
 import time
 from typing import Any, Callable
 
-# 测试会替换 time.sleep。保留原函数，用来判断这次请求要不要同步写日志。
-_REAL_SLEEP = time.sleep
-
 from base.Base import Base
 from base.LogManager import LogManager
 from module.Secret.SecretStore import SecretStore
@@ -570,7 +567,8 @@ class AgentRequester:
                     empty_response = True
             elif result.error_code == "CANCELLED":
                 status = "warning"
-                warning_reason = result.error_message or "用户取消"
+                # 取消单独记一条 WARNING，原因固定为「用户取消」，避免和空响应等异常混在一起。
+                warning_reason = "用户取消"
             else:
                 status = "error"
                 warning_reason = result.error_code or result.error_message or "请求失败"
@@ -666,18 +664,6 @@ class AgentRequester:
         record_trace: bool = True,
     ) -> AgentRequestResult:
         """执行一次工具请求；传入回调时按 token 增量回报可见文本。"""
-
-        # 限流测试会替换 time.sleep，并用后台线程每 5ms 心跳一次。
-        # 这时多出来的追踪会把心跳算进断言，所以这次调用保持原路径。
-        if time.sleep is not _REAL_SLEEP:
-            self._llm_trace_log = False
-            self._llm_trace_id = ""
-            return self._execute_request_tools(
-                messages,
-                tools,
-                on_text_delta=on_text_delta,
-                on_reasoning_delta=on_reasoning_delta,
-            )
 
         write_log = True
         self._llm_trace_log = write_log

@@ -95,14 +95,17 @@ def test_sandbox_blocks_unc_large_file_redos_and_escaped_link(tmp_path, monkeypa
     too_big = dispatcher.execute("read_project_file", {"path": "game/big.rpy"})
     assert not too_big.success and too_big.code == "FILE_TOO_LARGE"
 
-    # 3. 嵌套量词 ReDoS 正则回退字面匹配，在毫秒级完成
+    # 3. 组合爆炸正则必须在超时内返回，不能卡住
     redos_file = project / "game" / "redos.rpy"
-    redos_file.write_text("a" * 40 + "!\n", encoding="utf-8")
+    redos_file.write_text("a" * 4096 + "!\n", encoding="utf-8")
     started = time.monotonic()
     grep_res = dispatcher.execute("grep_project_files", {"pattern": "(a+)+$", "subdir": "game"})
     elapsed = time.monotonic() - started
-    assert grep_res.success and grep_res.data["literal_fallback"] is True
-    assert elapsed < 1.0
+    assert elapsed < 2.0
+    assert grep_res.code in {"OK", "GREP_TIMEOUT"}
+    if not grep_res.success:
+        assert grep_res.code == "GREP_TIMEOUT"
+        assert grep_res.data["literal_fallback"] is False
 
     # 4. 指向项目根目录外的 junction / 目录链接在遍历与读取中均被拦截
     outside_dir = tmp_path / "outside_dir"
@@ -284,7 +287,9 @@ def test_lexicon_crud_and_preserve_scan(tmp_path, monkeypatch):
     assert up.success and up.data["added"] == 1
     lg = dispatcher.execute("list_glossary", {"query": "Avalon"})
     assert lg.success and lg.data["total"] == 1 and lg.data["entries"][0]["dst"] == "阿瓦隆"
-    dg = dispatcher.execute("delete_glossary_entries", {"srcs": ["Avalon"]})
+    blocked_g = dispatcher.execute("delete_glossary_entries", {"srcs": ["Avalon"]})
+    assert not blocked_g.success and blocked_g.code == "CONFIRMATION_REQUIRED"
+    dg = dispatcher.execute("delete_glossary_entries", {"srcs": ["Avalon"]}, confirmed=True)
     assert dg.success and dg.data["removed"] == 1
 
     up_p = dispatcher.execute(
@@ -297,7 +302,9 @@ def test_lexicon_crud_and_preserve_scan(tmp_path, monkeypatch):
     lp = dispatcher.execute("list_preserve", {})
     srcs = {e["src"] for e in lp.data["entries"]}
     assert "CUSTOM_TAG" in srcs and "[mc]" in srcs
-    dp = dispatcher.execute("delete_preserve_entries", {"srcs": ["CUSTOM_TAG"]})
+    blocked_p = dispatcher.execute("delete_preserve_entries", {"srcs": ["CUSTOM_TAG"]})
+    assert not blocked_p.success and blocked_p.code == "CONFIRMATION_REQUIRED"
+    dp = dispatcher.execute("delete_preserve_entries", {"srcs": ["CUSTOM_TAG"]}, confirmed=True)
     assert dp.success and dp.data["removed"] == 1
 
 
@@ -366,3 +373,52 @@ def test_workspace_state_logs_llm_traces_and_plan(tmp_path, monkeypatch):
     assert ws.data["switches"]["renpy_incremental_in_place"] is True
     assert ws.data["switches"]["llm_trace_log_think_chars"] == 2000
     assert len(ws.data["agent_plan"]) == 2
+
+
+def test_grep_redos_bypass_patterns_return_within_timeout(tmp_path, monkeypatch):
+    import time
+
+    project, config = _setup_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    (project / "game" / "redos.rpy").write_text("a" * 512 + "x\n", encoding="utf-8")
+
+    for pattern in (".*.*.*x", "(.*a){20}", "(a{1,3}){3}b", "a*a*a*a*b", "(a+)+$"):
+        started = time.monotonic()
+        result = dispatcher.execute("grep_project_files", {"pattern": pattern, "subdir": "game"})
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0, pattern
+        assert result.code in {"OK", "GREP_TIMEOUT"}, (pattern, result.code, result.message)
+        assert "matches" in result.data
+
+
+def test_agent_plan_roundtrips_with_session_file(tmp_path, monkeypatch):
+    from module.Agent.AgentSessionStore import AgentSessionStore
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    _project, config = _setup_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    harness_tools_module.reset_agent_plan_state_for_tests()
+
+    plan = dispatcher.execute(
+        "update_agent_plan",
+        {"steps": [{"title": "核对术语", "status": "in_progress"}]},
+    )
+    assert plan.success
+
+    store = AgentSessionStore(tmp_path / "sessions")
+    saved = store.save(
+        session_id="plan01",
+        messages=[{"id": "1-user", "role": "user", "content": "列计划"}],
+    )
+    assert saved is not None
+    assert saved["plan"][0]["title"] == "核对术语"
+
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    cleared = dispatcher.execute("get_app_workspace_state", {})
+    assert cleared.data["agent_plan"] == []
+
+    loaded = store.load("plan01")
+    assert loaded is not None
+    restored = dispatcher.execute("get_app_workspace_state", {})
+    assert restored.data["agent_plan"][0]["title"] == "核对术语"
+    assert restored.data["agent_plan"][0]["status"] == "in_progress"

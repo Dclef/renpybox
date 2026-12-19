@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,9 @@ THINK_BYTES = 32 * 1024
 RESPONSE_BYTES = 16 * 1024
 DEFAULT_CAPACITY = 200
 DEFAULT_THINK_LOG_CHARS = 2000
+DEFAULT_TRANSLATE_PREVIEW_BYTES = 2 * 1024
+DEFAULT_SAVE_FULL_KEEP_DAYS = 7
+CONTEXT_LENGTH_REASON = "context_length_exceeded"
 _DATE_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
 _VALID_STATUS = {"running", "ok", "warning", "error"}
@@ -83,6 +87,18 @@ def _norm_filter(value: str | None) -> str | None:
     return text or None
 
 
+def _positive_int(config: Any, name: str, default: int) -> int:
+    if config is None or not hasattr(config, name):
+        return default
+    try:
+        value = int(getattr(config, name))
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return value
+
+
 def _think_log_chars(config: Any) -> int:
     if config is None or not hasattr(config, "llm_trace_log_think_chars"):
         return DEFAULT_THINK_LOG_CHARS
@@ -97,6 +113,34 @@ def _think_log_chars(config: Any) -> int:
 
 def _save_full_enabled(config: Any) -> bool:
     return bool(getattr(config, "llm_trace_save_full", False))
+
+
+def _save_full_keep_days(config: Any) -> int:
+    if config is None or not hasattr(config, "llm_trace_save_full_keep_days"):
+        return DEFAULT_SAVE_FULL_KEEP_DAYS
+    try:
+        value = int(getattr(config, "llm_trace_save_full_keep_days"))
+    except (TypeError, ValueError):
+        return DEFAULT_SAVE_FULL_KEEP_DAYS
+    if value < 0:
+        return DEFAULT_SAVE_FULL_KEEP_DAYS
+    return value
+
+
+def translate_preview_bytes(config: Any = None) -> int:
+    return _positive_int(config, "llm_trace_translate_preview_bytes", DEFAULT_TRANSLATE_PREVIEW_BYTES)
+
+
+def _is_context_length_reason(*parts: Any) -> bool:
+    blob = " ".join(str(part or "") for part in parts).casefold()
+    if not blob:
+        return False
+    return (
+        CONTEXT_LENGTH_REASON in blob
+        or "batch_exceeds_context_window" in blob
+        or "maximum context length" in blob
+        or "context window" in blob
+    )
 
 
 def _log(level: str, message: str) -> None:
@@ -233,6 +277,18 @@ class LlmTraceStore:
         self._order: list[str] = []
         self._full_inputs: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._think_bytes = THINK_BYTES
+        self._chunk_preview_bytes = CHUNK_PREVIEW_BYTES
+        self._response_bytes = RESPONSE_BYTES
+
+    def _apply_limits(self, config: Any) -> None:
+        if config is None:
+            return
+        self._think_bytes = _positive_int(config, "llm_trace_think_bytes", THINK_BYTES)
+        self._chunk_preview_bytes = _positive_int(
+            config, "llm_trace_chunk_preview_bytes", CHUNK_PREVIEW_BYTES
+        )
+        self._response_bytes = _positive_int(config, "llm_trace_response_bytes", RESPONSE_BYTES)
 
     def __len__(self) -> int:
         with self._lock:
@@ -274,7 +330,10 @@ class LlmTraceStore:
         label_text = str(label or "")
         model_text = str(model or "")
         now = time.perf_counter()
+        dropped_running: list[str] = []
         with self._lock:
+            self._apply_limits(config)
+            preview_limit = self._chunk_preview_bytes
             trace_id = self._new_id()
             record = LlmTraceRecord(
                 trace_id=trace_id,
@@ -286,14 +345,14 @@ class LlmTraceStore:
                 input_items=items,
                 input_bytes=nbytes,
                 sources=kept_sources,
-                chunk_preview=clip_utf8(preview, CHUNK_PREVIEW_BYTES),
+                chunk_preview=clip_utf8(preview, preview_limit),
                 started_perf=now,
             )
             self._items[trace_id] = record
             self._order.append(trace_id)
             if _save_full_enabled(config):
                 self._full_inputs[trace_id] = preview
-            self._evict()
+            self._evict(dropped_running)
             source_text = ",".join(kept_sources) if kept_sources else "-"
             req_line = (
                 f"[LLM][REQ] id={trace_id} caller={caller_name} "
@@ -302,11 +361,16 @@ class LlmTraceStore:
             )
         if log:
             _log("info", req_line)
-            clipped_payload = clip_utf8(preview, CHUNK_PREVIEW_BYTES)
+            clipped_payload = clip_utf8(preview, preview_limit)
             payload_bytes = len(preview.encode("utf-8", errors="replace"))
             if len(clipped_payload) < len(preview):
                 clipped_payload = f"{clipped_payload}...(已截断，原长 {payload_bytes} 字节)"
             _log("debug", f"[LLM][PAYLOAD] id={trace_id} {redact_secrets(clipped_payload)}")
+        for dropped_id in dropped_running:
+            _log(
+                "warning",
+                f"[LLM][WARN] reason=trace 容量已满，丢弃运行中记录 id={dropped_id}",
+            )
         return trace_id
 
     def append_think(self, trace_id: str, delta: str) -> None:
@@ -318,9 +382,9 @@ class LlmTraceStore:
             record = self._items.get(str(trace_id))
             if record is None:
                 return
-            if len(record.think.encode("utf-8", errors="replace")) >= THINK_BYTES:
+            if len(record.think.encode("utf-8", errors="replace")) >= self._think_bytes:
                 return
-            record.think = clip_utf8(record.think + delta, THINK_BYTES)
+            record.think = clip_utf8(record.think + delta, self._think_bytes)
 
     def note_warning(
         self,
@@ -334,20 +398,20 @@ class LlmTraceStore:
     ) -> None:
         """重试、上游错误等中途问题：立刻打 WARNING，并记在这条 trace 上。"""
 
-        del config  # 中途警告不读配置；保留参数以便调用方把 config 一并传进来。
         reason_text = " ".join(str(reason or "").split()) or "warning"
         response = response_text if isinstance(response_text, str) else ""
         think_text = think if isinstance(think, str) else ""
         with self._lock:
+            self._apply_limits(config)
             record = self._items.get(str(trace_id))
             if record is not None:
                 record.warning_reason = _merge_reasons(record.warning_reason, [reason_text])
                 if record.status == "ok":
                     record.status = "warning"
                 if response and len(response) >= len(record.response_text):
-                    record.response_text = clip_utf8(response, RESPONSE_BYTES)
+                    record.response_text = clip_utf8(response, self._response_bytes)
                 if think_text and len(think_text) >= len(record.think):
-                    record.think = clip_utf8(think_text, THINK_BYTES)
+                    record.think = clip_utf8(think_text, self._think_bytes)
         if log:
             _log("warning", _format_warn(str(trace_id), reason_text, response, think_text))
 
@@ -396,6 +460,7 @@ class LlmTraceStore:
         snapshot: LlmTraceRecord | None = None
         full_chunk = ""
         with self._lock:
+            self._apply_limits(config)
             record = self._items.get(str(trace_id))
             if record is None:
                 return None
@@ -406,7 +471,14 @@ class LlmTraceStore:
                 extras.append(str(warning_reason))
             if retry:
                 extras.append("重试")
-            if upstream_error:
+            context_exceeded = _is_context_length_reason(
+                reason_name, warning_reason, error_message
+            )
+            if context_exceeded:
+                extras.append(CONTEXT_LENGTH_REASON)
+                if not reason_name:
+                    reason_name = CONTEXT_LENGTH_REASON
+            elif upstream_error:
                 extras.append("上游错误")
             if parse_failed:
                 extras.append("解析失败")
@@ -431,8 +503,8 @@ class LlmTraceStore:
                 elapsed_value = time.perf_counter() - record.started_perf
             record.status = final_status
             record.elapsed_s = round(max(0.0, elapsed_value), 3)
-            record.think = clip_utf8(full_think, THINK_BYTES)
-            record.response_text = clip_utf8(response, RESPONSE_BYTES)
+            record.think = clip_utf8(full_think, self._think_bytes)
+            record.response_text = clip_utf8(response, self._response_bytes)
             record.output_count = produced
             record.finish_reason = reason_name
             record.input_tokens = _optional_int(input_tokens)
@@ -447,7 +519,7 @@ class LlmTraceStore:
         if log:
             self._emit_finish(snapshot, full_think, response, _think_log_chars(config))
             if _save_full_enabled(config):
-                self._write_full(snapshot, full_chunk, full_think, response)
+                self._write_full(snapshot, full_chunk, full_think, response, config)
         return snapshot
 
     def list_recent(
@@ -485,7 +557,8 @@ class LlmTraceStore:
                 return trace_id
         return uuid.uuid4().hex
 
-    def _evict(self) -> None:
+    def _evict(self, dropped_running: list[str] | None = None) -> None:
+        hard_limit = self._capacity * 2
         while len(self._order) > self._capacity:
             # 优先淘汰最旧的已完成记录，避免慢请求仍在 running 时被高频快请求挤掉。
             victim_idx = next(
@@ -494,8 +567,16 @@ class LlmTraceStore:
                     for idx, tid in enumerate(self._order)
                     if (rec := self._items.get(tid)) is None or rec.status != "running"
                 ),
-                0,
+                None,
             )
+            if victim_idx is None:
+                # 全部仍在 running：允许临时扩到 2 倍上限，仍满才丢最旧并告警。
+                if len(self._order) <= hard_limit:
+                    return
+                victim_idx = 0
+                old_running = self._order[0]
+                if dropped_running is not None:
+                    dropped_running.append(old_running)
             old = self._order.pop(victim_idx)
             self._items.pop(old, None)
             self._full_inputs.pop(old, None)
@@ -557,25 +638,52 @@ class LlmTraceStore:
         chunk: str,
         think: str,
         response_text: str,
+        config: Any = None,
     ) -> None:
         try:
             day = record.started_at[:10]
             if not _DATE_DIR.fullmatch(day):
                 day = datetime.now().strftime("%Y-%m-%d")
             safe_id = _SAFE_ID.sub("", record.trace_id) or "trace"
-            directory = Path(get_app_paths().log_path) / "llm" / day
+            root = Path(get_app_paths().log_path) / "llm"
+            directory = root / day
             directory.mkdir(parents=True, exist_ok=True)
             payload = record.to_detail()
-            payload["chunk_preview"] = chunk
-            payload["think"] = think
-            payload["response_text"] = response_text
+            # 只对落盘全文做密钥脱敏；内存记录和详情接口保持原文。
+            payload["chunk_preview"] = redact_secrets(chunk)
+            payload["think"] = redact_secrets(think)
+            payload["response_text"] = redact_secrets(response_text)
+            if isinstance(payload.get("warning_reason"), str):
+                payload["warning_reason"] = redact_secrets(payload["warning_reason"])
+            if isinstance(payload.get("error_message"), str):
+                payload["error_message"] = redact_secrets(payload["error_message"])
             target = directory / f"{safe_id}.json"
             target.write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            self._cleanup_save_full_dirs(root, _save_full_keep_days(config))
         except Exception as exc:
             _log("warning", f"[LLM][WARN] id={record.trace_id} reason=trace 落盘失败 {exc}")
+
+    @staticmethod
+    def _cleanup_save_full_dirs(root: Path, keep_days: int) -> None:
+        if keep_days <= 0 or not root.is_dir():
+            return
+        cutoff = datetime.now().date() - timedelta(days=keep_days)
+        try:
+            children = list(root.iterdir())
+        except OSError:
+            return
+        for child in children:
+            if not child.is_dir() or not _DATE_DIR.fullmatch(child.name):
+                continue
+            try:
+                day = datetime.strptime(child.name, "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if day < cutoff:
+                shutil.rmtree(child, ignore_errors=True)
 
 
 _store: LlmTraceStore | None = None

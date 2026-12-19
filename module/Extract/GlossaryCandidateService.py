@@ -1573,6 +1573,8 @@ class GlossaryCandidateService(Base):
                                             "rejected_count": 0,
                                             "empty_response": False,
                                             "parse_failed": False,
+                                            "think": getattr(current_record, "think", "") or "",
+                                            "finish_reason": getattr(current_record, "finish_reason", "") or "",
                                         },
                                     )
                         note = {
@@ -1746,8 +1748,13 @@ class GlossaryCandidateService(Base):
             "empty_response": bool(state.get("empty_response")),
             "parse_failed": bool(state.get("parse_failed")),
             "candidates_rejected": int(state.get("rejected_count") or 0) > 0,
+            "finish_reason": str(state.get("finish_reason") or ""),
             "config": self.config,
         }
+        think_text = state.get("think")
+        if isinstance(think_text, str) and think_text:
+            # 进度条只留末尾 4000 字；落盘要完整思考，内存上限仍由 LlmTrace 按配置截断。
+            payload["think"] = think_text
         try:
             _call_compatible(api.finish, payload)
         except Exception as exc:
@@ -1811,10 +1818,14 @@ class GlossaryCandidateService(Base):
             "response_text": "",
             "empty_response": False,
             "parse_failed": False,
+            "think": "",
+            "finish_reason": "",
         }
 
         def on_delta(delta: str) -> None:
             self.progress.append_reasoning(index, delta)
+            if delta:
+                state["think"] = str(state.get("think") or "") + delta
             if trace_api is not None and delta:
                 self._append_chunk_think(trace_api, trace_id, delta)
 
@@ -1829,6 +1840,14 @@ class GlossaryCandidateService(Base):
                 messages,
                 on_delta,
                 record_trace=False if trace_api is not None else None,
+            )
+            reasoning = str(getattr(result, "reasoning", "") or "")
+            if reasoning and len(reasoning) >= len(str(state.get("think") or "")):
+                state["think"] = reasoning
+            state["finish_reason"] = str(
+                getattr(result, "finish_reason", "")
+                or getattr(requester, "last_finish_reason", "")
+                or ""
             )
             if result.error_code == "CANCELLED":
                 if self._cancelled():
@@ -1916,8 +1935,10 @@ class GlossaryCandidateService(Base):
                 state["status"] = "ok"
             return True, grounded
         except InterruptedError:
-            state["status"] = "error"
-            state["warning_reason"] = Localizer.get().agent_glossary_cancelled
+            # 用户取消要单独标明，避免被记成空响应或上游异常。
+            state["status"] = "warning"
+            state["warning_reason"] = "用户取消"
+            state["empty_response"] = False
             raise
         finally:
             self._chunk_outcomes[index] = {"trace_id": trace_id, **state}

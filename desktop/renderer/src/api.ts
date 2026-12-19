@@ -609,7 +609,10 @@ export function listLlmTraces(params?: { limit?: number; caller?: string; status
   if (params?.caller) query.set('caller', params.caller);
   if (params?.status) query.set('status', params.status);
   const qs = query.toString();
-  return request<{ traces: LlmTraceSummary[]; total: number }>(`/api/system/llm-traces${qs ? `?${qs}` : ''}`);
+  return request<{ items?: LlmTraceSummary[]; traces?: LlmTraceSummary[]; total: number }>(`/api/system/llm-traces${qs ? `?${qs}` : ''}`).then((data) => ({
+    traces: Array.isArray(data.items) ? data.items : (Array.isArray(data.traces) ? data.traces : []),
+    total: Number(data.total ?? 0) || 0,
+  }));
 }
 
 export function getLlmTrace(traceId: string): Promise<LlmTraceDetail> {
@@ -665,8 +668,19 @@ export function charactersFromWorldbook(body: Record<string, unknown>): Promise<
   });
 }
 
-export function charactersFromGlossary(body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  return request<Record<string, unknown>>('/api/workbench/characters/from-glossary', {
+export interface CharactersFromGlossaryResult {
+  preview?: boolean;
+  drafts?: Array<Record<string, unknown>>;
+  skipped_existing?: string[];
+  non_character_selected?: number;
+  added?: number;
+  updated?: number;
+  skipped?: number;
+  [key: string]: unknown;
+}
+
+export function charactersFromGlossary(body: Record<string, unknown>): Promise<CharactersFromGlossaryResult> {
+  return request<CharactersFromGlossaryResult>('/api/workbench/characters/from-glossary', {
     method: 'POST',
     body: JSON.stringify(body),
   });

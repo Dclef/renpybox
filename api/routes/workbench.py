@@ -1170,6 +1170,10 @@ def characters_from_worldbook(request: Request, body: FromWorldbookRequest) -> d
                 **_snapshot(repository, live_config, state),
             }
 
+    engine = Engine.get()
+    with CacheManager.LOCK:
+        if not engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING):
+            raise HTTPException(status_code = 409, detail = "已有任务正在运行或收尾，请稍后再试")
     service = WorkbenchAnalysisService()
     try:
         platform = service.ensure_analysis_ready(working_config, engine_reserved = True)
@@ -1181,7 +1185,13 @@ def characters_from_worldbook(request: Request, body: FromWorldbookRequest) -> d
             refine = body.refine,
         )
     except AnalysisServiceError as exc:
-        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        detail = str(exc)
+        trace_id = str(getattr(exc, "trace_id", "") or "")
+        if trace_id:
+            detail = f"{detail}（trace_id={trace_id}）"
+        raise HTTPException(status_code = 400, detail = detail) from exc
+    finally:
+        engine.release_status(Engine.Status.TESTING)
 
     if body.preview:
         return {

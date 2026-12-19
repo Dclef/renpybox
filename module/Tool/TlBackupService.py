@@ -160,17 +160,40 @@ def restore_snapshot(
         except Exception as exc:
             raise TlBackupError(f"回档前快照失败，已中止恢复：{exc}") from exc
         staging = tl_dir.parent / f".{lang}.restore-staging"
+        backup_old = tl_dir.parent / f".{lang}.restore-old"
+        pre_id = ""
+        if isinstance(pre, dict):
+            pre_id = str(pre.get("snapshot_id") or "")
+        pre_note = f"pre_restore 快照 {pre_id}" if pre_id else "pre_restore 快照未知"
         if staging.exists():
             shutil.rmtree(staging)
+        if backup_old.exists():
+            shutil.rmtree(backup_old)
         staging.mkdir(parents=True, exist_ok=False)
+        moved_old = False
         try:
             file_count = _extract_zip(Path(temp_copy), staging)
             if tl_dir.exists():
-                shutil.rmtree(tl_dir)
-            staging.rename(tl_dir)
+                tl_dir.rename(backup_old)
+                moved_old = True
+            try:
+                staging.rename(tl_dir)
+            except Exception:
+                if moved_old and backup_old.exists() and not tl_dir.exists():
+                    backup_old.rename(tl_dir)
+                    moved_old = False
+                raise
+            if backup_old.exists():
+                shutil.rmtree(backup_old, ignore_errors=True)
+                moved_old = False
         except Exception as exc:
             shutil.rmtree(staging, ignore_errors=True)
-            raise TlBackupError(f"回档写入失败，当前译文未替换完成：{exc}") from exc
+            if not tl_dir.exists() and backup_old.exists():
+                try:
+                    backup_old.rename(tl_dir)
+                except Exception:
+                    pass
+            raise TlBackupError(f"回档写入失败，当前译文未替换完成（{pre_note}）：{exc}") from exc
     finally:
         Path(temp_copy).unlink(missing_ok=True)
 

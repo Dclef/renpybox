@@ -63,7 +63,9 @@ def llm_logs(monkeypatch: pytest.MonkeyPatch) -> _CaptureLog:
 def test_ring_evicts_oldest_and_lists_newest_first() -> None:
     store = LlmTraceStore(capacity=2)
     first = store.begin(caller="translate", label="a")
+    store.finish(first, status="ok", response_text="a", log=False)
     second = store.begin(caller="translate", label="b")
+    store.finish(second, status="ok", response_text="b", log=False)
     third = store.begin(caller="glossary", label="c", sources=["a.py", "b.py", "c.py", "d.py"])
 
     assert store.get(first) is None
@@ -80,10 +82,31 @@ def test_ring_evicts_oldest_and_lists_newest_first() -> None:
 
 def test_default_capacity_keeps_two_hundred() -> None:
     store = LlmTraceStore()
-    ids = [store.begin(caller="agent", label=str(index)) for index in range(201)]
-    assert len(store) == 200
+    ids = [store.begin(caller="agent", label=str(index), log=False) for index in range(201)]
+    # 全部 running 时允许临时扩到 2 倍上限，201 条仍保留最早一条。
+    assert len(store) == 201
+    assert store.get(ids[0]) is not None
+    store.finish(ids[0], status="ok", response_text="done", log=False)
+    extra = store.begin(caller="agent", label="after-finish", log=False)
+    assert store.get(ids[0]) is None
+    assert store.get(extra) is not None
+    assert len(store) == 201
+
+
+def test_all_running_traces_overflow_until_double_capacity(llm_logs: _CaptureLog) -> None:
+    store = LlmTraceStore(capacity=2)
+    ids = [store.begin(caller="agent", label=str(index), log=False) for index in range(4)]
+    assert len(store) == 4
+    assert all(store.get(trace_id) is not None for trace_id in ids)
+    assert store.count(status="running") == 4
+    assert [item.trace_id for item in store.list_recent(limit=10)] == list(reversed(ids))
+
+    fifth = store.begin(caller="agent", label="overflow", log=False)
     assert store.get(ids[0]) is None
     assert store.get(ids[1]) is not None
+    assert store.get(fifth) is not None
+    assert len(store) == 4
+    assert any("丢弃运行中记录" in msg and ids[0] in msg for msg in llm_logs.of("WARNING"))
 
 
 def test_append_think_is_thread_safe_and_capped() -> None:
@@ -477,6 +500,7 @@ def test_translate_trace_keeps_short_preview(monkeypatch: pytest.MonkeyPatch) ->
     assert trace.output_tokens == 9
     assert trace.status == "ok"
     assert trace.label == "第1轮"
+    assert result == (False, "思考摘要", "译文", 8, 9)
     get_llm_trace_store().clear()
 
 
@@ -564,6 +588,172 @@ def test_evict_preserves_running_trace_when_finished_traces_exist() -> None:
     assert store.get(fast2) is not None
     closed = store.finish(slow, status="ok", think="慢请求思考", response_text="done", log=False)
     assert closed is not None and closed.think == "慢请求思考"
+
+
+def test_config_limits_override_memory_and_translate_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = LlmTraceStore()
+    config = SimpleNamespace(
+        llm_trace_think_bytes=8,
+        llm_trace_chunk_preview_bytes=6,
+        llm_trace_response_bytes=5,
+        llm_trace_log_think_chars=2000,
+        llm_trace_save_full=False,
+    )
+    trace_id = store.begin(caller="agent", chunk_preview="abcdefghij", config=config, log=False)
+    store.append_think(trace_id, "1234567890")
+    stored = store.get(trace_id)
+    assert stored is not None
+    assert stored.chunk_preview == "abcdef"
+    assert stored.think == "12345678"
+    done = store.finish(trace_id, think="1234567890", response_text="xyzxyz", config=config, log=False)
+    assert done is not None
+    assert done.think == "12345678"
+    assert done.response_text == "xyzxy"
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(llm_trace_translate_preview_bytes=8),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+    monkeypatch.setattr(
+        requester,
+        "request_openai",
+        lambda *args, **kwargs: (False, "思考", "译文", 1, 1),
+    )
+    requester.request([{"role": "user", "content": "字" * 50}])
+    preview = get_llm_trace_store().list_recent(caller="translate")[0].chunk_preview
+    assert len(preview.encode("utf-8")) <= 8
+    get_llm_trace_store().clear()
+
+
+def test_save_full_redacts_secrets_on_disk_only(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        "module.Engine.LlmTrace.get_app_paths",
+        lambda: SimpleNamespace(log_path=tmp_path),
+    )
+    secret = "sk-1234567890abcdefghijklmnop"
+    config = SimpleNamespace(llm_trace_save_full=True, llm_trace_log_think_chars=2000)
+    store = LlmTraceStore()
+    chunk = f"prompt {secret} 普通原文"
+    think = f"think {secret}"
+    response = f"resp {secret}"
+    trace_id = store.begin(caller="agent", chunk_preview=chunk, config=config)
+    store.finish(trace_id, think=think, response_text=response, config=config)
+
+    stored = store.get(trace_id)
+    assert stored is not None
+    assert secret in stored.chunk_preview
+    assert secret in stored.think
+    assert secret in stored.response_text
+    payload = json.loads(next(tmp_path.joinpath("llm").rglob("*.json")).read_text(encoding="utf-8"))
+    assert secret not in payload["chunk_preview"]
+    assert secret not in payload["think"]
+    assert secret not in payload["response_text"]
+    assert "普通原文" in payload["chunk_preview"]
+    assert "sk-***" in payload["chunk_preview"]
+
+
+def test_save_full_cleans_expired_day_directories(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        "module.Engine.LlmTrace.get_app_paths",
+        lambda: SimpleNamespace(log_path=tmp_path),
+    )
+    llm_root = tmp_path / "llm"
+    old_dir = llm_root / "2020-01-01"
+    old_dir.mkdir(parents=True)
+    (old_dir / "old.json").write_text("{}", encoding="utf-8")
+    keep_dir = llm_root / "2099-01-01"
+    keep_dir.mkdir()
+    (keep_dir / "keep.json").write_text("{}", encoding="utf-8")
+    config = SimpleNamespace(
+        llm_trace_save_full=True,
+        llm_trace_log_think_chars=20,
+        llm_trace_save_full_keep_days=7,
+    )
+    store = LlmTraceStore()
+    trace_id = store.begin(caller="agent", chunk_preview="hi", config=config)
+    store.finish(trace_id, response_text="yo", think="t", config=config)
+    assert not old_dir.exists()
+    assert keep_dir.exists()
+
+    disabled = SimpleNamespace(
+        llm_trace_save_full=True,
+        llm_trace_log_think_chars=20,
+        llm_trace_save_full_keep_days=0,
+    )
+    stale = llm_root / "2019-01-01"
+    stale.mkdir()
+    (stale / "stale.json").write_text("{}", encoding="utf-8")
+    trace_id = store.begin(caller="agent", chunk_preview="hi", config=disabled)
+    store.finish(trace_id, response_text="yo", think="t", config=disabled)
+    assert stale.exists()
+
+
+def test_translate_trace_records_finish_reason_and_context_overflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+
+    def request_openai(messages, thinking_level, args, *, response_shape):
+        del messages, thinking_level, args, response_shape
+        requester.last_finish_reason = "length"
+        return False, "思考", "半截", 3, 4
+
+    monkeypatch.setattr(requester, "request_openai", request_openai)
+    result = requester.request([{"role": "user", "content": "Hello"}])
+    assert result == (False, "思考", "半截", 3, 4)
+    assert requester.last_finish_reason == "length"
+    assert requester.last_request_metrics.get("finish_reason") == "length"
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.finish_reason == "length"
+    assert "finish_reason=length" in trace.warning_reason
+
+    get_llm_trace_store().clear()
+    overflow = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+            "context_window_tokens": 32,
+            "max_output_tokens": 16,
+        },
+        0,
+    )
+    overflow.config.max_output_tokens = 16
+    monkeypatch.setattr(overflow, "request_openai", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not call")))
+    monkeypatch.setattr(overflow, "warning", lambda *args, **kwargs: None)
+    failed = overflow.request([{"role": "user", "content": "Hello " * 80}])
+    assert failed[0] is True
+    assert overflow.last_finish_reason == "context_length_exceeded"
+    recorded = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert recorded.status == "error"
+    assert recorded.finish_reason == "context_length_exceeded"
+    assert "context_length_exceeded" in recorded.warning_reason
+    assert "上游错误" not in recorded.warning_reason
+    get_llm_trace_store().clear()
 
 
 def test_debug_payload_is_capped_and_redacts_secrets(llm_logs: _CaptureLog) -> None:
