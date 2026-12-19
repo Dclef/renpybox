@@ -879,6 +879,33 @@ def test_agent_nonstream_falls_back_to_elapsed_ttft_without_headers(monkeypatch)
     get_llm_trace_store().clear()
 
 
+def test_agent_request_continues_when_httpx_observer_cannot_attach(monkeypatch) -> None:
+    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+    requester = _requester()
+    get_llm_trace_store().clear()
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="ok", tool_calls=[]),
+                    )],
+                    usage=None,
+                ),
+            ),
+        ),
+    )
+    assert attach_sdk_http_observer(client) is False
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "hi"}], [])
+    assert result.success is True
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.http_status is None
+    get_llm_trace_store().clear()
+
+
 def test_agent_google_stream_records_status_after_lazy_iteration(monkeypatch) -> None:
     from module.Engine.LlmTrace import note_http_observation
 

@@ -1028,3 +1028,19 @@ def test_ask_user_timeout_defaults_and_config_override() -> None:
     default_service = AgentService(config_loader=lambda: Config(agent_platform=0), dispatcher=_Dispatcher())
     assert default_service.ask_user_timeout == 300.0
     assert Config().agent_ask_user_timeout == 300
+
+
+def test_ask_user_timeout_reads_config_at_runtime() -> None:
+    config = Config(agent_platform=0, agent_ask_user_timeout=180)
+    service = AgentService(config_loader=lambda: config, dispatcher=_Dispatcher())
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 180.0
+
+    config.agent_ask_user_timeout = 1
+    assert service.ask_user_timeout == 1.0
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 1.0
+    assert service.confirmation_timeout_for("unpack_rpa_files", {}) == 120.0
+
+    config.agent_ask_user_timeout = "bad"
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 300.0
+    config.agent_ask_user_timeout = None
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 300.0

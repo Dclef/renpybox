@@ -142,7 +142,8 @@ class AgentService:
         self._stage = ""
         self.result_limit = max(256, int(result_limit))
         self.confirmation_timeout = max(0.01, float(confirmation_timeout))
-        self.ask_user_timeout = self._resolve_ask_user_timeout(ask_user_timeout)
+        # None 表示每次提问都读当前配置；显式传入或事后赋值则作为测试/兼容覆盖。
+        self._ask_user_timeout_override = ask_user_timeout
         # None 表示「按模型容量自动推导」，在每次 _run 拿到平台配置后决定。
         self._max_context_chars_override = (
             max(4096, int(max_context_chars)) if max_context_chars is not None else None
@@ -171,23 +172,41 @@ class AgentService:
         # 实际输入 token / 字符估算 的折算比例。1.0 表示尚未用 usage 校准。
         self._token_ratio = 1.0
 
-    def _resolve_ask_user_timeout(self, override: float | None) -> float:
+    @staticmethod
+    def _clamp_ask_user_timeout(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return 300.0
+        if number != number:
+            return 300.0
+        return min(float(Config.SETTING_VALUE_MAX), max(0.01, number))
+
+    def _resolve_ask_user_timeout(self) -> float:
+        override = self._ask_user_timeout_override
         if override is not None:
-            try:
-                return max(0.01, float(override))
-            except (TypeError, ValueError):
-                return 300.0
+            return self._clamp_ask_user_timeout(override)
         try:
             config = self.config_loader()
             value = getattr(config, "agent_ask_user_timeout", 300)
-            return max(0.01, float(value))
+            if value is None:
+                return 300.0
+            return self._clamp_ask_user_timeout(value)
         except Exception:
             return 300.0
+
+    @property
+    def ask_user_timeout(self) -> float:
+        return self._resolve_ask_user_timeout()
+
+    @ask_user_timeout.setter
+    def ask_user_timeout(self, value: float | None) -> None:
+        self._ask_user_timeout_override = value
 
     def confirmation_timeout_for(self, name: str, payload: dict[str, Any] | None = None) -> float:
         kind = str((payload or {}).get("kind") or name or "")
         if kind == "ask_user" or str(name or "") == "ask_user":
-            return self.ask_user_timeout
+            return self._resolve_ask_user_timeout()
         return self.confirmation_timeout
 
     def _full_access_enabled(self) -> bool:

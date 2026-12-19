@@ -19,6 +19,7 @@ from module.Engine.LlmTrace import (
     RESPONSE_BYTES,
     THINK_BYTES,
     LlmTraceStore,
+    _on_httpx_response,
     get_llm_trace_store,
 )
 from module.Engine.TaskRequester import TaskRequester
@@ -1050,7 +1051,9 @@ def test_httpx_observer_records_success_status() -> None:
         return httpx.Response(201, json={"ok": True})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    attach_sdk_http_observer(client)
+    assert attach_sdk_http_observer(client) is True
+    assert attach_sdk_http_observer(client) is True
+    assert client.event_hooks["response"].count(_on_httpx_response) == 1
     reset_http_observation()
     response = client.get("https://example.invalid/ok")
     assert response.status_code == 201
@@ -1058,6 +1061,93 @@ def test_httpx_observer_records_success_status() -> None:
     client.close()
     assert status == 201
     assert headers_at is not None
+
+
+def test_httpx_observer_skips_unknown_sdk_client_without_raising() -> None:
+    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+    class BareSdk:
+        pass
+
+    class BoomSdk:
+        @property
+        def _client(self):
+            raise RuntimeError("sdk internals changed")
+
+        @property
+        def _api_client(self):
+            raise RuntimeError("sdk internals changed")
+
+    assert attach_sdk_http_observer(BareSdk()) is False
+    assert attach_sdk_http_observer(BoomSdk()) is False
+    assert attach_sdk_http_observer(None) is False
+
+
+def test_httpx_observer_finds_nested_google_style_client() -> None:
+    import httpx
+
+    from module.Engine.LlmTrace import (
+        attach_sdk_http_observer,
+        consume_http_observation,
+        reset_http_observation,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(204)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    sdk = SimpleNamespace(_api_client=SimpleNamespace(_httpx_client=http_client))
+    assert attach_sdk_http_observer(sdk) is True
+    reset_http_observation()
+    response = http_client.get("https://example.invalid/ok")
+    status, _headers_at = consume_http_observation()
+    http_client.close()
+    assert response.status_code == 204
+    assert status == 204
+
+
+def test_translate_request_continues_when_httpx_observer_cannot_attach(monkeypatch: pytest.MonkeyPatch) -> None:
+    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+    class Stream:
+        def __iter__(self):
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(
+                    finish_reason="stop",
+                    delta=SimpleNamespace(reasoning_content="", content="译文"),
+                )],
+                usage=None,
+            )
+
+        def close(self) -> None:
+            return None
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kwargs: Stream())),
+    )
+    assert attach_sdk_http_observer(client) is False
+    monkeypatch.setattr(TaskRequester, "get_client", classmethod(lambda cls, **_kwargs: client))
+    monkeypatch.setattr(requester, "generate_openai_args", lambda *args, **kwargs: {"model": "test-model", "messages": []})
+
+    result = requester.request([{"role": "user", "content": "Hello"}])
+    assert result[0] is False
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.http_status is None
+    get_llm_trace_store().clear()
 
 
 def test_google_stream_records_http_status_after_lazy_iteration(monkeypatch: pytest.MonkeyPatch) -> None:
