@@ -3,7 +3,7 @@ import { Button, Checkbox, Popover, Select } from 'antd';
 import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, ScrollText, Settings, Square } from 'lucide-react';
 import * as api from '../api';
 import { AgentMessageBody } from '../AgentMessageBody';
-import { budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatToolSeconds, isMachineApiFormat, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../agentView.mjs';
+import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatToolSeconds, isAskUserConfirmation, isMachineApiFormat, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../agentView.mjs';
 import type { AgentQueuedMessage } from '../agentView.mjs';
 import type { AgentImageRef, AgentSnapshot, AgentThinkingLevel } from '../types';
 import type { AppState } from '../useAppState';
@@ -40,6 +40,7 @@ const TOOL_NAMES: Record<string, TextKey> = {
   get_app_workspace_state: 'agent_page_tool_get_app_workspace_state', read_recent_logs: 'agent_page_tool_read_recent_logs',
   list_llm_traces: 'agent_page_tool_list_llm_traces', get_llm_trace: 'agent_page_tool_get_llm_trace',
   update_agent_plan: 'agent_page_tool_update_agent_plan',
+  ask_user: 'agent_page_tool_ask_user',
 };
 const MAX_ATTACHMENTS = 4;
 const IMAGE_FILE_NAME = /\.(png|jpe?g|webp|bmp|gif)$/i;
@@ -291,6 +292,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const [queuedMessages, setQueuedMessages] = useState<AgentQueuedMessage[]>([]);
   const [queuePaused, setQueuePaused] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState<Record<string, boolean>>({});
+  const [askUserDraft, setAskUserDraft] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const queueSendLock = useRef(false);
   const autoConfirmedRef = useRef('');
@@ -499,6 +501,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
 
   useEffect(() => {
     setDontAskUnpack(false);
+    setAskUserDraft('');
     if (!confirmation) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -516,6 +519,23 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
     const done = await perform(() => api.confirmAgentTool(target.id, approved));
     if (done && approved && target.name === 'unpack_rpa_files' && dontAskUnpack) {
       void state.setSetting('agent_unpack_auto_confirm', true);
+    }
+  };
+
+  const submitAskUser = async (target: AgentConfirmation, answer: string) => {
+    setPending(true);
+    setActionError('');
+    try {
+      const next = await api.answerAgentQuestion(target.id, answer);
+      if (mountedRef.current) accept(next);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (mountedRef.current) {
+        setActionError(message);
+        state.pushToast('error', message);
+      }
+    } finally {
+      if (mountedRef.current) setPending(false);
     }
   };
 
@@ -1125,7 +1145,47 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
         </div>
       ) : null}
 
-      {confirmation ? (() => {
+      {confirmation && isAskUserConfirmation(confirmation) ? (() => {
+        const locked = !connected || pending;
+        const options = askUserOptions(confirmation);
+        const question = String(confirmation.question || confirmation.arguments?.question || '');
+        return (
+          <section className="agent-confirmation agent-ask-user" aria-label={t('agent_page_ask_user_aria')}>
+            <div className="agent-confirmation-copy">
+              <strong>{t('agent_page_ask_user_title')}</strong>
+              <p>{question}</p>
+            </div>
+            {options.length ? (
+              <div className="agent-ask-user-options">
+                {options.map(option => (
+                  <Button key={option} disabled={locked || expired} onClick={() => void submitAskUser(confirmation, option)}>
+                    {option}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+            <textarea
+              aria-label={t('agent_page_ask_user_placeholder')}
+              placeholder={t('agent_page_ask_user_placeholder')}
+              value={askUserDraft}
+              disabled={locked || expired}
+              rows={3}
+              onChange={event => setAskUserDraft(event.target.value)}
+            />
+            <div className="agent-confirmation-actions">
+              <span role="timer" aria-live="off">
+                {expired ? t('agent_page_confirmation_expired') : t('agent_page_remaining').replace('{time}', formatRemaining(remaining))}
+              </span>
+              <Button type="default" disabled={locked || expired} onClick={() => void submitAskUser(confirmation, '')}>
+                {t('agent_page_ask_user_skip')}
+              </Button>
+              <Button type="primary" disabled={locked || expired} onClick={() => void submitAskUser(confirmation, askUserDraft)}>
+                {t('agent_page_ask_user_submit')}
+              </Button>
+            </div>
+          </section>
+        );
+      })() : confirmation ? (() => {
         const summary = confirmationSummary(t, confirmation);
         const locked = !connected || pending;
         return (

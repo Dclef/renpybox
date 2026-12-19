@@ -1,5 +1,26 @@
 // Agent 页的纯展示逻辑：不依赖 React，便于 node:test 直接覆盖。
 
+/** 当前确认是 ask_user 提问，而不是普通工具确认。 */
+export function isAskUserConfirmation(confirmation) {
+  if (!confirmation || typeof confirmation !== 'object') return false;
+  return confirmation.kind === 'ask_user' || confirmation.name === 'ask_user';
+}
+
+/** 提问的推荐选项：优先 confirmation.options，否则从 arguments.options 取，最多 5 个非空字符串。 */
+export function askUserOptions(confirmation) {
+  const raw = Array.isArray(confirmation?.options)
+    ? confirmation.options
+    : (Array.isArray(confirmation?.arguments?.options) ? confirmation.arguments.options : []);
+  const options = [];
+  for (const item of raw) {
+    const text = String(item ?? '').trim();
+    if (!text) continue;
+    options.push(text);
+    if (options.length >= 5) break;
+  }
+  return options;
+}
+
 /**
  * 工具卡片状态。后端拒绝/超时/项目变化都会落成 failed，
  * 这里按 code 区分，避免用户把「已拒绝」误读成执行出错。

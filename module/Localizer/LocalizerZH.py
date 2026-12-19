@@ -949,6 +949,13 @@ class LocalizerZH():
     agent_tool_list_llm_traces_description: str = "列出近期 AI 调用追踪记录，可按 caller 与 status 筛选以排查漏提或异常。"
     agent_tool_get_llm_trace_description: str = "查看单条 AI 调用的完整 chunk 原文、完整思考过程（think）、原始返回与告警原因。"
     agent_tool_update_agent_plan_description: str = "记录或更新当前多步任务的执行清单与各步骤状态。"
+    agent_tool_ask_user_description: str = (
+        "向用户提问以澄清需求或获取决定。只在缺少必要信息时使用，问题要具体简洁。"
+        "用户可能在超时前不回答；超时后应基于已有信息继续推进。"
+    )
+    agent_tool_ask_user_question_description: str = "要向用户提出的问题。"
+    agent_tool_ask_user_options_description: str = "可选推荐选项（1-5 个），用户也可自由输入。"
+    agent_tool_ask_user_direct_call: str = "ask_user 必须由会话层向用户提问，不能直接执行。"
 
     # Agent 运行时
     agent_request_schema_only: str = "仅用于请求 schema。"
@@ -1040,6 +1047,10 @@ class LocalizerZH():
     agent_api_not_set: str = "Agent 接口未设置。"
     agent_reply_empty: str = "Agent 没有返回可显示的内容。"
     agent_confirmation_timeout: str = "等待确认超时，未执行工具。"
+    agent_ask_user_question_required: str = "提问内容不能为空。"
+    agent_ask_user_timeout: str = "用户未在时限内回答，请基于已有信息继续推进；若仍需用户确认，可在最终回复里说明。"
+    agent_ask_user_answered: str = "用户回答：{answer}"
+    agent_ask_user_empty_answer: str = "用户未填写内容。"
     agent_project_changed: str = "项目内容已变化，请重新确认后再试。"
     agent_max_iterations: str = "Agent 达到最大工具调用轮数，已停止继续执行。"
     agent_project_not_set_ask: str = "尚未设定项目目录，请先询问用户游戏所在目录，再调用 set_project。"

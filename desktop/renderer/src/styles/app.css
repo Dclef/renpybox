@@ -3371,6 +3371,24 @@
     margin: 0;
   }
 
+  .agent-ask-user-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .agent-ask-user textarea {
+    width: 100%;
+    min-height: 72px;
+    resize: vertical;
+    padding: 8px 10px;
+    border: 1px solid var(--rb-border);
+    border-radius: 10px;
+    background: var(--rb-surface);
+    color: var(--rb-text-primary);
+    font: inherit;
+  }
+
   .agent-composer {
     flex-shrink: 0;
     border: 1px solid var(--rb-border);

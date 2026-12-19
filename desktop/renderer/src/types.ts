@@ -54,6 +54,9 @@ export interface AgentSnapshot {
     arguments: Record<string, unknown>;
     data: Record<string, unknown>;
     expires_at: number;
+    kind?: string;
+    question?: string;
+    options?: string[];
   } | null;
   stage?: string;
   budget?: {

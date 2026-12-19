@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image
+from pydantic import BaseModel, Field
 
 from api.routes.settings import _sanitise
 from api.schemas import AgentConfirmationRequest, AgentMessageRequest
@@ -18,6 +19,12 @@ from module.Agent.AgentSessionStore import SESSION_ID_PATTERN
 from module.Renpy.ProjectPaths import RenpyProjectPaths
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
+
+
+class AgentAnswerRequest(BaseModel):
+    confirmation_id: str = Field(min_length=32, max_length=32)
+    answer: str = Field(default="", max_length=16000)
+
 
 _UPLOAD_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}\.[a-z0-9]{2,5}$")
 
@@ -154,6 +161,14 @@ def reset_session(request: Request) -> dict:
 def confirm_tool(request: Request, body: AgentConfirmationRequest) -> dict:
     try:
         return _sanitise(request.app.state.agent.confirm(body.confirmation_id, body.approved))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/answer")
+def answer_question(request: Request, body: AgentAnswerRequest) -> dict:
+    try:
+        return _sanitise(request.app.state.agent.answer(body.confirmation_id, body.answer))
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

@@ -8,6 +8,10 @@ export type AgentToolStatusKey =
   | 'agent_page_tool_status_stale'
   | 'agent_page_tool_status_failed';
 
+export function isAskUserConfirmation(confirmation: { kind?: string; name?: string } | null | undefined): boolean;
+
+export function askUserOptions(confirmation: { options?: unknown; arguments?: { options?: unknown } } | null | undefined): string[];
+
 export function toolStatusInfo(tool: { status?: string; code?: string } | null | undefined): { key: AgentToolStatusKey; tone: AgentToolTone };
 
 export type AgentPlanStatus = 'pending' | 'in_progress' | 'completed' | 'blocked' | 'skipped';

@@ -775,3 +775,119 @@ def test_tool_done_and_metrics_include_timing(monkeypatch) -> None:
         metrics["output_tokens"] / metrics["generation_seconds"],
         2,
     )
+
+
+def _ask_user_service(monkeypatch, replies):
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
+    dispatcher = _Dispatcher()
+    service = AgentService(config_loader=_agent_config, dispatcher=dispatcher)
+    return service, dispatcher
+
+
+def test_service_ask_user_answer_continues_with_user_reply(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {
+            "question": "目标语言用中文还是英文？",
+            "options": ["中文", "  ", "英文", "日文", "韩文", "法文", "德文"],
+        })]),
+        AgentRequestResult(True, text="按中文继续。"),
+    ])
+    service, dispatcher = _ask_user_service(monkeypatch, replies)
+    seen = []
+
+    def confirm(name, payload):
+        seen.append((name, payload))
+        return "中文"
+
+    result = service.run("翻译", confirmation_callback=confirm)
+
+    assert result.success is True
+    assert result.message == "按中文继续。"
+    assert dispatcher.calls == []
+    assert seen[0][0] == "ask_user"
+    assert seen[0][1]["kind"] == "ask_user"
+    assert seen[0][1]["question"] == "目标语言用中文还是英文？"
+    assert seen[0][1]["options"] == ["中文", "英文", "日文", "韩文", "法文"]
+    event = result.data["events"][0]
+    assert event["success"] is True
+    assert event["data"] == {"answer": "中文"}
+    assert "中文" in event["message"]
+    assert "seconds" in event
+    assert service.messages[-2]["role"] == "tool"
+    assert "中文" in service.messages[-2]["content"]
+
+
+def test_service_ask_user_timeout_continues_without_failing(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还要继续吗？"})]),
+        AgentRequestResult(True, text="先按已有信息继续。"),
+    ])
+    service, dispatcher = _ask_user_service(monkeypatch, replies)
+
+    result = service.run("翻译", confirmation_callback=lambda _name, _payload: None)
+
+    assert result.success is True
+    assert result.message == "先按已有信息继续。"
+    assert dispatcher.calls == []
+    event = result.data["events"][0]
+    assert event["success"] is True
+    assert event["code"] == "ASK_USER_TIMEOUT"
+    assert event["data"] == {"answer": None, "timed_out": True}
+
+
+def test_service_ask_user_without_callback_is_treated_as_timeout(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还要继续吗？"})]),
+        AgentRequestResult(True, text="继续。"),
+    ])
+    service, _dispatcher = _ask_user_service(monkeypatch, replies)
+
+    result = service.run("翻译")
+
+    assert result.success is True
+    assert result.data["events"][0]["code"] == "ASK_USER_TIMEOUT"
+
+
+def test_service_ask_user_cancel_aborts_run(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还要继续吗？"})]),
+    ])
+    service, dispatcher = _ask_user_service(monkeypatch, replies)
+
+    result = service.run("翻译", confirmation_callback=lambda _name, _payload: False)
+
+    assert result.success is False
+    assert result.code == "USER_CANCELLED"
+    assert dispatcher.calls == []
+    assert result.data["events"][0]["code"] == "USER_CANCELLED"
+
+
+def test_service_ask_user_rejects_empty_question(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "   "})]),
+        AgentRequestResult(True, text="问题无效。"),
+    ])
+    service, _dispatcher = _ask_user_service(monkeypatch, replies)
+    called = []
+
+    result = service.run("翻译", confirmation_callback=lambda name, payload: called.append((name, payload)) or "x")
+
+    assert result.success is True
+    assert called == []
+    assert result.data["events"][0]["code"] == "INVALID_TOOL_ARGUMENTS"
+    assert result.data["events"][0]["success"] is False
+
+
+def test_service_ask_user_empty_answer_is_success(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还有补充吗？"})]),
+        AgentRequestResult(True, text="按无补充继续。"),
+    ])
+    service, _dispatcher = _ask_user_service(monkeypatch, replies)
+
+    result = service.run("翻译", confirmation_callback=lambda _name, _payload: "")
+
+    assert result.success is True
+    event = result.data["events"][0]
+    assert event["success"] is True
+    assert event["data"] == {"answer": ""}

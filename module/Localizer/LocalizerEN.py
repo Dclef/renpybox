@@ -1021,6 +1021,14 @@ class LocalizerEN(LocalizerZH):
     agent_tool_list_llm_traces_description: str = "List recent LLM call traces filtered by caller or status to diagnose issues."
     agent_tool_get_llm_trace_description: str = "Inspect full chunk preview, full thinking text, raw response, and warning reason for one LLM trace."
     agent_tool_update_agent_plan_description: str = "Record or update the multi-step execution checklist for the current task."
+    agent_tool_ask_user_description: str = (
+        "Ask the user a question to clarify requirements or get a decision. "
+        "Use it only when necessary information is missing, and keep the question specific and short. "
+        "The user may not answer before the timeout; if that happens, continue with what you already know."
+    )
+    agent_tool_ask_user_question_description: str = "The question to ask the user."
+    agent_tool_ask_user_options_description: str = "Optional suggested choices (1-5). The user may also type a free-form answer."
+    agent_tool_ask_user_direct_call: str = "ask_user must be handled by the session so the user can answer; it cannot run directly."
 
     # Agent runtime
     agent_request_schema_only: str = "Schema only."
@@ -1113,6 +1121,13 @@ class LocalizerEN(LocalizerZH):
     agent_api_not_set: str = "The Agent API is not set."
     agent_reply_empty: str = "The Agent did not return any displayable content."
     agent_confirmation_timeout: str = "Confirmation timed out. The tool was not run."
+    agent_ask_user_question_required: str = "The question cannot be empty."
+    agent_ask_user_timeout: str = (
+        "The user did not answer in time. Continue with the information you already have; "
+        "if you still need a decision, say so in the final reply."
+    )
+    agent_ask_user_answered: str = "User answer: {answer}"
+    agent_ask_user_empty_answer: str = "The user submitted an empty answer."
     agent_project_changed: str = "The project changed. Review the operation and confirm it again."
     agent_max_iterations: str = "The Agent reached the maximum number of tool rounds and stopped."
     agent_project_not_set_ask: str = "No project is set. Ask the user for the game folder, then call set_project."

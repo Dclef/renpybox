@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-import { budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/agentView.mjs';
+import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, isAskUserConfirmation, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/agentView.mjs';
 
 test('工具卡片按状态与错误码区分取消、超时和失败', () => {
   assert.deepEqual(toolStatusInfo({ status: 'running' }), { key: 'agent_page_tool_status_running', tone: 'running' });
@@ -270,6 +270,32 @@ test('计划状态文案走 i18n，中英文完整对齐', () => {
   const en = fs.readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');
   for (const status of PLAN_STATUSES) {
     const key = `agent_page_plan_status_${status}`;
+    assert.match(zh, new RegExp(`\\b${key}:`));
+    assert.match(en, new RegExp(`\\b${key}:`));
+  }
+});
+
+test('ask_user 确认与推荐选项', () => {
+  assert.equal(isAskUserConfirmation(null), false);
+  assert.equal(isAskUserConfirmation({ name: 'unpack_rpa_files' }), false);
+  assert.equal(isAskUserConfirmation({ name: 'ask_user' }), true);
+  assert.equal(isAskUserConfirmation({ kind: 'ask_user', name: 'other' }), true);
+  assert.deepEqual(askUserOptions({ options: [' 中文 ', '', '英文', '日文', '韩文', '法文', '德文'] }), ['中文', '英文', '日文', '韩文', '法文']);
+  assert.deepEqual(askUserOptions({ arguments: { options: ['A', 'B'] } }), ['A', 'B']);
+  assert.deepEqual(askUserOptions({}), []);
+});
+
+test('ask_user 文案走 i18n，中英文都有', () => {
+  const zh = fs.readFileSync(new URL('../renderer/src/i18n/zh.ts', import.meta.url), 'utf8');
+  const en = fs.readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');
+  for (const key of [
+    'agent_page_tool_ask_user',
+    'agent_page_ask_user_title',
+    'agent_page_ask_user_submit',
+    'agent_page_ask_user_placeholder',
+    'agent_page_ask_user_skip',
+    'agent_page_ask_user_aria',
+  ]) {
     assert.match(zh, new RegExp(`\\b${key}:`));
     assert.match(en, new RegExp(`\\b${key}:`));
   }

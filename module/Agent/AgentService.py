@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 EventCallback = Callable[[str, dict[str, Any]], None]
-ConfirmationCallback = Callable[[str, dict[str, Any]], bool | None]
+ConfirmationCallback = Callable[[str, dict[str, Any]], bool | str | None]
 
 
 def _user_content(text: str, images: list[AgentImage] | None) -> str | list[dict[str, Any]]:
@@ -705,6 +705,78 @@ class AgentService:
         result = self.dispatcher.execute(*args, **kwargs)
         return result, round(max(0.0, time.monotonic() - started), 3)
 
+    @staticmethod
+    def _ask_user_options(raw: Any) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        options: list[str] = []
+        for item in raw:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            options.append(text)
+            if len(options) >= 5:
+                break
+        return options
+
+    def _handle_ask_user(
+        self,
+        call: Any,
+        confirmation_callback: ConfirmationCallback | None,
+        cancel_event: threading.Event | None,
+        callback: EventCallback | None,
+    ) -> ToolResult:
+        """拦截 ask_user：向用户提问并等待回答；超时后让模型继续推进。"""
+
+        arguments = call.arguments if isinstance(getattr(call, "arguments", None), dict) else {}
+        question = str(arguments.get("question") or "").strip()
+        options = self._ask_user_options(arguments.get("options"))
+        self._emit(callback, "tool_start", {
+            "name": "ask_user",
+            "arguments": arguments,
+        })
+        if not question:
+            return ToolResult(
+                False,
+                Localizer.get().agent_ask_user_question_required,
+                code="INVALID_TOOL_ARGUMENTS",
+            )
+        if self._is_cancelled(cancel_event):
+            return ToolResult(False, self._cancelled_message(), code="USER_CANCELLED")
+        payload = {
+            "kind": "ask_user",
+            "name": "ask_user",
+            "arguments": arguments,
+            "question": question,
+            "options": options,
+        }
+        reply: bool | str | None
+        if confirmation_callback is None:
+            reply = None
+        else:
+            reply = confirmation_callback("ask_user", payload)
+        if self._is_cancelled(cancel_event) or reply is False:
+            return ToolResult(False, self._cancelled_message(), code="USER_CANCELLED")
+        if reply is None or reply is True:
+            return ToolResult(
+                True,
+                Localizer.get().agent_ask_user_timeout,
+                data={"answer": None, "timed_out": True},
+                code="ASK_USER_TIMEOUT",
+            )
+        answer = str(reply)
+        if not answer.strip():
+            return ToolResult(
+                True,
+                Localizer.get().agent_ask_user_empty_answer,
+                data={"answer": answer},
+            )
+        return ToolResult(
+            True,
+            Localizer.get().agent_ask_user_answered.format(answer=answer),
+            data={"answer": answer},
+        )
+
     def _usable_tokens(self) -> int:
         """本轮可用的输入预算；取不到时按 max_context_chars 折算。"""
 
@@ -1172,6 +1244,15 @@ class AgentService:
                         self._cancelled_message(),
                         code="USER_CANCELLED",
                     )
+                elif call.name == "ask_user":
+                    started = time.monotonic()
+                    tool_result = self._handle_ask_user(
+                        call,
+                        confirmation_callback,
+                        cancel_event,
+                        callback,
+                    )
+                    tool_seconds = round(max(0.0, time.monotonic() - started), 3)
                 elif tool is not None and tool.requires_confirmation:
                     confirmation = {
                         "name": call.name,

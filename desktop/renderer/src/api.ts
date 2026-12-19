@@ -169,6 +169,13 @@ export function confirmAgentTool(confirmationId: string, approved: boolean): Pro
   });
 }
 
+export function answerAgentQuestion(confirmationId: string, answer: string): Promise<AgentSnapshot> {
+  return request<AgentSnapshot>('/api/agent/answer', {
+    method: 'POST',
+    body: JSON.stringify({ confirmation_id: confirmationId, answer }),
+  });
+}
+
 export interface AgentSessionSummary {
   id: string;
   title: string;
