@@ -797,6 +797,21 @@ def reset_llm_trace_store() -> LlmTraceStore:
 
 _HTTP_OBSERVATION = threading.local()
 _HTTP_OBSERVER_MARK = "_renpybox_llm_http_observer"
+_HTTP_OBSERVER_WARNED = False
+# 现有 SDK：OpenAI/Anthropic 走 `_client`；Google genai 走 `_api_client._httpx_client`。
+# 其余路径兼容包装层和后续内部结构调整，找不到就跳过。
+_SDK_HTTPX_PATHS: tuple[tuple[str, ...], ...] = (
+    (),
+    ("_client",),
+    ("_httpx_client",),
+    ("http_client",),
+    ("_api_client",),
+    ("_api_client", "_httpx_client"),
+    ("_api_client", "_client"),
+    ("_client", "_client"),
+    ("_client", "_httpx_client"),
+    ("_api_client", "_httpx_client", "_client"),
+)
 
 
 def reset_http_observation() -> None:
@@ -840,46 +855,106 @@ def consume_http_observation() -> tuple[int | None, float | None]:
 
 
 def _on_httpx_response(response: Any) -> None:
-    note_http_observation(getattr(response, "status_code", None), time.perf_counter())
+    try:
+        note_http_observation(getattr(response, "status_code", None), time.perf_counter())
+    except Exception:
+        return
+
+
+def _safe_getattr(obj: Any, name: str) -> Any:
+    if obj is None:
+        return None
+    try:
+        return getattr(obj, name, None)
+    except Exception:
+        return None
+
+
+def _walk_attr_path(root: Any, path: tuple[str, ...]) -> Any:
+    current = root
+    for name in path:
+        current = _safe_getattr(current, name)
+        if current is None:
+            return None
+    return current
+
+
+def _httpx_event_hooks(http_client: Any) -> dict[str, Any] | None:
+    hooks = _safe_getattr(http_client, "event_hooks")
+    return hooks if isinstance(hooks, dict) else None
 
 
 def _httpx_clients_from_sdk(client: Any) -> list[Any]:
     found: list[Any] = []
     seen: set[int] = set()
+    if client is None:
+        return found
 
-    def add(value: Any) -> None:
-        if value is None:
-            return
+    for path in _SDK_HTTPX_PATHS:
+        value = client if not path else _walk_attr_path(client, path)
+        if value is None or _httpx_event_hooks(value) is None:
+            continue
         marker = id(value)
         if marker in seen:
-            return
+            continue
         seen.add(marker)
         found.append(value)
-
-    add(client)
-    add(getattr(client, "_client", None))
-    add(getattr(client, "_httpx_client", None))
-    api_client = getattr(client, "_api_client", None)
-    add(api_client)
-    if api_client is not None:
-        add(getattr(api_client, "_httpx_client", None))
-        add(getattr(api_client, "_client", None))
     return found
 
 
-def attach_sdk_http_observer(client: Any) -> None:
-    """给 SDK 底层 httpx 客户端挂响应钩子，成功路径也能记下状态码和首包时刻。"""
-    for http_client in _httpx_clients_from_sdk(client):
-        hooks = getattr(http_client, "event_hooks", None)
-        if not isinstance(hooks, dict):
-            continue
+def _warn_http_observer_once() -> None:
+    global _HTTP_OBSERVER_WARNED
+    if _HTTP_OBSERVER_WARNED:
+        return
+    _HTTP_OBSERVER_WARNED = True
+    try:
+        LogManager.get().warning("未能给 SDK httpx 客户端挂上响应钩子，http_status/TTFT 将留空")
+    except Exception:
+        return
+
+
+def _attach_response_hook(http_client: Any) -> bool:
+    hooks = _httpx_event_hooks(http_client)
+    if hooks is None:
+        return False
+    try:
         responses = hooks.setdefault("response", [])
-        if not isinstance(responses, list):
-            continue
-        if getattr(http_client, _HTTP_OBSERVER_MARK, False):
-            continue
-        responses.append(_on_httpx_response)
+    except Exception:
+        return False
+    if not isinstance(responses, list):
+        return False
+    already = False
+    try:
+        already = bool(_safe_getattr(http_client, _HTTP_OBSERVER_MARK)) or _on_httpx_response in responses
+    except Exception:
+        already = _on_httpx_response in responses
+    if already:
         try:
             setattr(http_client, _HTTP_OBSERVER_MARK, True)
         except Exception:
             pass
+        return True
+    try:
+        responses.append(_on_httpx_response)
+    except Exception:
+        return False
+    try:
+        setattr(http_client, _HTTP_OBSERVER_MARK, True)
+    except Exception:
+        pass
+    return True
+
+
+def attach_sdk_http_observer(client: Any) -> bool:
+    """给 SDK 底层 httpx 客户端挂响应钩子。找不到客户端时返回 False，绝不抛异常。"""
+    try:
+        attached = False
+        for http_client in _httpx_clients_from_sdk(client):
+            if _attach_response_hook(http_client):
+                attached = True
+        if not attached:
+            _warn_http_observer_once()
+        return attached
+    except Exception:
+        _warn_http_observer_once()
+        return False

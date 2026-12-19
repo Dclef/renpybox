@@ -88,9 +88,6 @@ FILTER_KEYWORDS = (
 )
 
 RE_VARIABLE_IN_TEXT = re.compile(r"\[([\w.]+)\]")
-# tl 回退只认原文：strings 的 old 行，以及对话块里注释掉的原文。
-RE_TL_OLD_LINE = re.compile(r"^\s*old\b")
-RE_TL_ORIGINAL_COMMENT = re.compile(r"""^\s*#.*["']""")
 RE_CHARACTER_CALL = re.compile(
     r"Character\s*\(\s*(?:_\(\s*)?(['\"])((?:\\\1|.)*?)\1",
     re.MULTILINE,
@@ -1423,12 +1420,15 @@ def _add_preserve_tl_dir(
         return
     if path.name.lower() == "tl":
         _add_preserve_tl_dir(dirs, seen, path / language, language)
+        _add_preserve_tl_dir(dirs, seen, path / f"{language}_new", language)
         return
     if path.parent.name.lower() != "tl":
         return
-    if path.name.lower() != language.lower():
+    lowered = path.name.lower()
+    language_key = language.lower()
+    if lowered == "_filtered_suspicious":
         return
-    if path.name.lower().endswith("_new"):
+    if lowered not in {language_key, f"{language_key}_new"}:
         return
     try:
         key = str(path.resolve()).lower()
@@ -1438,10 +1438,14 @@ def _add_preserve_tl_dir(
         return
     seen.add(key)
     dirs.append(path)
+    sibling_name = language if lowered.endswith("_new") else f"{path.name}_new"
+    sibling = path.parent / sibling_name
+    if sibling.is_dir():
+        _add_preserve_tl_dir(dirs, seen, sibling, language)
 
 
 def _preserve_tl_dirs(config: Any, source_root: Path | None) -> list[Path]:
-    """当前项目里可补充扫描的当前语言 ``tl/<lang>``，不含其它语言或 ``_new``。"""
+    """当前项目里可补充扫描的当前语言 ``tl/<lang>`` 与同级 ``<lang>_new``。"""
     language = _preserve_tl_language(config, source_root)
     if not language:
         return []
@@ -1478,15 +1482,8 @@ def _read_preserve_variables(rpy_file: Path, found: set[str]) -> None:
 
 
 def _read_preserve_tl_variables(rpy_file: Path, found: set[str]) -> None:
-    """只从 tl 原文取 [variable]：old 行，以及对话块里注释掉的原文。"""
-    try:
-        content = rpy_file.read_text(encoding="utf-8", errors="ignore")
-    except OSError as exc:
-        raise LexiconOpsError(f"变量源码读取失败：{rpy_file}") from exc
-    for line in content.splitlines():
-        if RE_TL_OLD_LINE.match(line) or RE_TL_ORIGINAL_COMMENT.match(line):
-            for var_name in RE_VARIABLE_IN_TEXT.findall(line):
-                found.add(f"[{var_name}]")
+    """从当前语言 tl 全文提取 [variable]，含 old/new 行与 translate python 块。"""
+    _read_preserve_variables(rpy_file, found)
 
 
 def _scan_tl_preserve_variables(
@@ -1528,7 +1525,7 @@ def scan_preserve_variables(config: Any, cancel_callback=None, *, merge: bool = 
     """扫描 [variable]；返回 {entries, game_path, cleared}。
 
     ``merge=True``（默认）把新发现的变量并入已有禁翻表，保留手工条目和已禁用行。
-    源码没有 .rpy（已打包或仅有官方 tl）时，会改扫当前语言 ``tl/<lang>`` 的原文行。
+    源码没有 .rpy（已打包或仅有官方 tl）时，会改扫当前语言 ``tl/<lang>`` 与 ``<lang>_new`` 全文。
     """
     candidates = list_preserve_scan_candidates(config)
     if not candidates:
@@ -1563,7 +1560,7 @@ def scan_preserve_variables(config: Any, cancel_callback=None, *, merge: bool = 
             if "tl" in [part.lower() for part in rpy_file.parts]:
                 continue
             _read_preserve_variables(rpy_file, found_preserves)
-        # 源码缺失或已打包时回退到当前语言 tl 原文；有源码时也补充扫描原文里的 [variable]。
+        # 源码缺失或已打包时回退到当前语言 tl 全文；有源码时也补充扫描其中的 [variable]。
         tl_dirs = _preserve_tl_dirs(config, game_path if source_rpy_count <= 0 else game_path)
         if source_rpy_count <= 0 or tl_dirs:
             _scan_tl_preserve_variables(tl_dirs, found_preserves, cancel_callback)

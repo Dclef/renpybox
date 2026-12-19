@@ -142,7 +142,8 @@ class AgentService:
         self._stage = ""
         self.result_limit = max(256, int(result_limit))
         self.confirmation_timeout = max(0.01, float(confirmation_timeout))
-        self.ask_user_timeout = self._resolve_ask_user_timeout(ask_user_timeout)
+        # None 表示每次提问都读当前配置；显式传入或事后赋值则作为测试/兼容覆盖。
+        self._ask_user_timeout_override = ask_user_timeout
         # None 表示「按模型容量自动推导」，在每次 _run 拿到平台配置后决定。
         self._max_context_chars_override = (
             max(4096, int(max_context_chars)) if max_context_chars is not None else None
@@ -171,24 +172,49 @@ class AgentService:
         # 实际输入 token / 字符估算 的折算比例。1.0 表示尚未用 usage 校准。
         self._token_ratio = 1.0
 
-    def _resolve_ask_user_timeout(self, override: float | None) -> float:
+    @staticmethod
+    def _clamp_ask_user_timeout(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return 300.0
+        if number != number:
+            return 300.0
+        return min(float(Config.SETTING_VALUE_MAX), max(0.01, number))
+
+    def _resolve_ask_user_timeout(self) -> float:
+        override = self._ask_user_timeout_override
         if override is not None:
-            try:
-                return max(0.01, float(override))
-            except (TypeError, ValueError):
-                return 300.0
+            return self._clamp_ask_user_timeout(override)
         try:
             config = self.config_loader()
             value = getattr(config, "agent_ask_user_timeout", 300)
-            return max(0.01, float(value))
+            if value is None:
+                return 300.0
+            return self._clamp_ask_user_timeout(value)
         except Exception:
             return 300.0
+
+    @property
+    def ask_user_timeout(self) -> float:
+        return self._resolve_ask_user_timeout()
+
+    @ask_user_timeout.setter
+    def ask_user_timeout(self, value: float | None) -> None:
+        self._ask_user_timeout_override = value
 
     def confirmation_timeout_for(self, name: str, payload: dict[str, Any] | None = None) -> float:
         kind = str((payload or {}).get("kind") or name or "")
         if kind == "ask_user" or str(name or "") == "ask_user":
-            return self.ask_user_timeout
+            return self._resolve_ask_user_timeout()
         return self.confirmation_timeout
+
+    def _full_access_enabled(self) -> bool:
+        """每次工具判断都重读配置，设置保存后下一工具即可生效。"""
+        try:
+            return getattr(self.config_loader(), "agent_full_access", False) is True
+        except Exception:
+            return False
 
     @staticmethod
     def _empty_metrics() -> dict[str, Any]:
@@ -1275,48 +1301,17 @@ class AgentService:
                     )
                     tool_seconds = round(max(0.0, time.monotonic() - started), 3)
                 elif tool is not None and tool.requires_confirmation:
-                    confirmation = {
-                        "name": call.name,
-                        "arguments": call.arguments,
-                        "data": self.confirmation_context(call.name),
-                    }
-                    if confirmation_callback is None:
-                        approved = False
-                    else:
-                        approved = confirmation_callback(call.name, confirmation)
-                    if approved is not True:
-                        code = (
-                            "USER_CANCELLED"
-                            if approved is False or self._is_cancelled(cancel_event)
-                            else "CONFIRMATION_TIMEOUT"
-                        )
-                        message = (
-                            self._cancelled_message()
-                            if code == "USER_CANCELLED"
-                            else Localizer.get().agent_confirmation_timeout
-                        )
-                        tool_result = ToolResult(False, message, code=code)
-                    elif self._is_cancelled(cancel_event):
-                        tool_result = ToolResult(
-                            False,
-                            self._cancelled_message(),
-                            code="USER_CANCELLED",
-                        )
-                    else:
-                        current_context = self.confirmation_context(call.name)
+                    if self._full_access_enabled():
+                        # 完全权限：跳过确认卡，但仍带当前 confirmation_context，
+                        # 避免 unpack/decompile/apply 因缺少 trusted_context 被判 stale。
                         if self._is_cancelled(cancel_event):
                             tool_result = ToolResult(
                                 False,
                                 self._cancelled_message(),
                                 code="USER_CANCELLED",
                             )
-                        elif current_context != confirmation["data"]:
-                            tool_result = ToolResult(
-                                False,
-                                Localizer.get().agent_project_changed,
-                                code="CONFIRMATION_STALE",
-                            )
                         else:
+                            trusted_context = self.confirmation_context(call.name)
                             self._emit(callback, "tool_start", {
                                 "name": call.name,
                                 "arguments": call.arguments,
@@ -1332,10 +1327,72 @@ class AgentService:
                                     call.name,
                                     call.arguments,
                                     confirmed=True,
-                                    trusted_context=confirmation["data"],
+                                    trusted_context=trusted_context,
                                     cancel_check=self._cancel_check,
                                     progress_callback=self._progress_callback(callback),
                                 )
+                    else:
+                        confirmation = {
+                            "name": call.name,
+                            "arguments": call.arguments,
+                            "data": self.confirmation_context(call.name),
+                        }
+                        if confirmation_callback is None:
+                            approved = False
+                        else:
+                            approved = confirmation_callback(call.name, confirmation)
+                        if approved is not True:
+                            code = (
+                                "USER_CANCELLED"
+                                if approved is False or self._is_cancelled(cancel_event)
+                                else "CONFIRMATION_TIMEOUT"
+                            )
+                            message = (
+                                self._cancelled_message()
+                                if code == "USER_CANCELLED"
+                                else Localizer.get().agent_confirmation_timeout
+                            )
+                            tool_result = ToolResult(False, message, code=code)
+                        elif self._is_cancelled(cancel_event):
+                            tool_result = ToolResult(
+                                False,
+                                self._cancelled_message(),
+                                code="USER_CANCELLED",
+                            )
+                        else:
+                            current_context = self.confirmation_context(call.name)
+                            if self._is_cancelled(cancel_event):
+                                tool_result = ToolResult(
+                                    False,
+                                    self._cancelled_message(),
+                                    code="USER_CANCELLED",
+                                )
+                            elif current_context != confirmation["data"]:
+                                tool_result = ToolResult(
+                                    False,
+                                    Localizer.get().agent_project_changed,
+                                    code="CONFIRMATION_STALE",
+                                )
+                            else:
+                                self._emit(callback, "tool_start", {
+                                    "name": call.name,
+                                    "arguments": call.arguments,
+                                })
+                                if not self._begin_tool_execution(cancel_event):
+                                    tool_result = ToolResult(
+                                        False,
+                                        self._cancelled_message(),
+                                        code="USER_CANCELLED",
+                                    )
+                                else:
+                                    tool_result, tool_seconds = self._execute_tool_timed(
+                                        call.name,
+                                        call.arguments,
+                                        confirmed=True,
+                                        trusted_context=confirmation["data"],
+                                        cancel_check=self._cancel_check,
+                                        progress_callback=self._progress_callback(callback),
+                                    )
                 else:
                     self._emit(callback, "tool_start", {
                         "name": call.name,

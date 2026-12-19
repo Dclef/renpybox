@@ -466,7 +466,7 @@ def test_ask_user_timeout_continues_the_conversation(agent_app, monkeypatch):
         AgentRequestResult(True, text="先按已有信息继续"),
     ])
     monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
-    agent_app.service.ask_user_timeout = 0.15
+    agent_app.config.agent_ask_user_timeout = 0.15
     client = agent_app.client
     client.post("/api/agent/message", json={"message": "开始翻译"})
     pending = wait_snapshot(client, lambda snapshot: snapshot["confirmation"] is not None)["confirmation"]
@@ -495,3 +495,21 @@ def test_ask_user_uses_independent_timeout(agent_app, monkeypatch):
     assert 250 < remaining <= 300
     assert client.post("/api/agent/answer", json={"confirmation_id": pending["id"], "answer": "继续"}).status_code == 200
     wait_snapshot(client, lambda snapshot: snapshot["status"] == "idle")
+
+
+def test_ask_user_timeout_follows_runtime_config(agent_app, monkeypatch):
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还要继续吗？"})]),
+        AgentRequestResult(True, text="先按已有信息继续"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
+    agent_app.config.agent_ask_user_timeout = 1
+    client = agent_app.client
+    client.post("/api/agent/message", json={"message": "开始翻译"})
+    pending = wait_snapshot(client, lambda snapshot: snapshot["confirmation"] is not None)["confirmation"]
+    remaining = pending["expires_at"] - time.time()
+    assert 0.2 < remaining <= 1.0
+    completed = wait_snapshot(client, lambda snapshot: snapshot["status"] == "idle")
+    tool = completed["messages"][-1]["tools"][0]
+    assert tool["code"] == "ASK_USER_TIMEOUT"
+    assert completed["messages"][-1]["content"] == "先按已有信息继续"

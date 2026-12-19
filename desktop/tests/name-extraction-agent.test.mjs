@@ -61,4 +61,8 @@ test('新增 Agent 提取文案在 zh/en 同步', () => {
   }
   assert.match(zh, /请到术语表页审核确认/);
   assert.match(en, /Review them on the Glossary page/);
+  assert.match(zh, /合并基于已保存的术语表/);
+  assert.match(zh, /若术语表页有未保存修改，请先保存/);
+  assert.match(en, /Merging uses the saved glossary/);
+  assert.match(en, /if the Glossary page has unsaved changes, save them first/);
 });

@@ -62,7 +62,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         AgentService(
             config_loader = lambda: app.state.config,
             pipeline_callbacks = build_pipeline_callbacks(app),
-            ask_user_timeout = getattr(config, "agent_ask_user_timeout", 300),
         ),
         hub.broadcast_threadsafe,
         store=AgentSessionStore(),

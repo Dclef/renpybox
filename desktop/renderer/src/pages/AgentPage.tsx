@@ -495,6 +495,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const runStatusText = runStatus === 'offline' ? t('agent_page_status_offline') : runStatus === 'stopping' ? t('agent_page_status_stopping') : runStatus === 'busy' ? t('agent_page_tool_running') : t('agent_page_status_ready');
   // agent_unpack_auto_confirm 与 Qt5 共用：勾选「不再询问」后解包确认由页面自动放行。
   const unpackAutoConfirm = values.agent_unpack_auto_confirm === true;
+  const fullAccess = values.agent_full_access === true;
   const autoApprove = confirmation?.name === 'unpack_rpa_files' && unpackAutoConfirm;
   const remaining = confirmation ? confirmation.expires_at - now / 1000 : 0;
   const expired = Boolean(confirmation) && remaining <= 0;
@@ -747,6 +748,14 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
         onChange={event => { void state.setSetting('agent_unpack_auto_confirm', !event.target.checked); }}
       >
         {t('agent_page_settings_unpack_confirm')}</Checkbox>
+      <Checkbox
+        checked={fullAccess}
+        disabled={!connected || state.saving}
+        title={t('agent_page_settings_full_access_hint')}
+        onChange={event => { void state.setSetting('agent_full_access', event.target.checked); }}
+      >
+        {t('agent_page_settings_full_access')}</Checkbox>
+      <p className="agent-budget">{t('agent_page_settings_full_access_hint')}</p>
     </div>
   );
 

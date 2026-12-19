@@ -447,16 +447,18 @@ def test_scan_preserve_merges_manual_rows_and_reads_tl_when_source_is_packaged(t
     assert "[side_quest]" in overwritten_srcs
 
 
-def test_scan_preserve_tl_fallback_uses_current_language_old_lines_only(tmp_path):
+def test_scan_preserve_tl_fallback_reads_current_language_full_files(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
     (game / "script.rpyc").write_bytes(b"packed")
     chinese = game / "tl" / "chinese"
     english = game / "tl" / "english"
     chinese_new = game / "tl" / "chinese_new"
+    english_new = game / "tl" / "english_new"
     chinese.mkdir(parents=True)
     english.mkdir(parents=True)
     chinese_new.mkdir(parents=True)
+    english_new.mkdir(parents=True)
     (chinese / "script.rpy").write_text(
         "\n".join(
             [
@@ -468,6 +470,9 @@ def test_scan_preserve_tl_fallback_uses_current_language_old_lines_only(tmp_path
                 '    # e "Keep [from_comment]"',
                 '    e "留下 [from_dialogue_new]"',
                 "",
+                "translate chinese python:",
+                '    tip = "提示 [from_python]"',
+                "",
             ]
         ),
         encoding="utf-8",
@@ -477,7 +482,11 @@ def test_scan_preserve_tl_fallback_uses_current_language_old_lines_only(tmp_path
         encoding="utf-8",
     )
     (chinese_new / "delta.rpy").write_text(
-        'translate chinese strings:\n    old "Hi [from_new_dir]"\n    new "你好"\n',
+        'translate chinese strings:\n    old "Hi [from_new_dir]"\n    new "你好 [from_new_dir_new]"\n',
+        encoding="utf-8",
+    )
+    (english_new / "delta.rpy").write_text(
+        'translate english strings:\n    old "Hi [from_english_new]"\n    new "Hi"\n',
         encoding="utf-8",
     )
     config = SimpleNamespace(
@@ -491,10 +500,13 @@ def test_scan_preserve_tl_fallback_uses_current_language_old_lines_only(tmp_path
     srcs = {item["src"] for item in LexiconOps.scan_preserve_variables(config, merge=False)["entries"]}
     assert "[from_old]" in srcs
     assert "[from_comment]" in srcs
-    assert "[from_new]" not in srcs
-    assert "[from_dialogue_new]" not in srcs
+    assert "[from_new]" in srcs
+    assert "[from_dialogue_new]" in srcs
+    assert "[from_python]" in srcs
+    assert "[from_new_dir]" in srcs
+    assert "[from_new_dir_new]" in srcs
     assert "[from_english]" not in srcs
-    assert "[from_new_dir]" not in srcs
+    assert "[from_english_new]" not in srcs
 
 
 def test_restore_progress_callback_reports_pre_snapshot_and_files(tmp_path):

@@ -139,6 +139,108 @@ def test_service_runs_confirmed_tool_and_rejects_unapproved_tool(monkeypatch) ->
     assert result.data["events"][0]["code"] == "USER_CANCELLED"
 
 
+def test_service_full_access_auto_approves_confirmation_tools(monkeypatch) -> None:
+    responses = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "unpack_rpa_files", {})]),
+        AgentRequestResult(True, text="完成"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(responses))
+    dispatcher = _ConfirmDispatcher()
+    config = _agent_config()
+    config.agent_full_access = True
+    service = AgentService(config_loader=lambda: config, dispatcher=dispatcher)
+    monkeypatch.setattr(service, "confirmation_context", lambda _name: {"count": 1})
+    seen = []
+
+    result = service.run("解包", confirmation_callback=lambda name, payload: seen.append((name, payload)) or True)
+
+    assert result.success is True
+    assert seen == []
+    assert dispatcher.calls == [(
+        "unpack_rpa_files",
+        {},
+        True,
+        {"count": 1},
+    )]
+
+
+def test_service_full_access_executes_without_confirmation_callback(monkeypatch) -> None:
+    responses = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "unpack_rpa_files", {})]),
+        AgentRequestResult(True, text="完成"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(responses))
+    dispatcher = _ConfirmDispatcher()
+    config = _agent_config()
+    config.agent_full_access = True
+    service = AgentService(config_loader=lambda: config, dispatcher=dispatcher)
+    monkeypatch.setattr(service, "confirmation_context", lambda _name: {"count": 1})
+
+    result = service.run("解包")
+
+    assert result.success is True
+    assert dispatcher.calls == [(
+        "unpack_rpa_files",
+        {},
+        True,
+        {"count": 1},
+    )]
+
+
+def test_service_full_access_toggle_applies_to_next_tool(monkeypatch) -> None:
+    responses = iter([
+        AgentRequestResult(True, tool_calls=[
+            AgentToolCall("call-1", "unpack_rpa_files", {}),
+            AgentToolCall("call-2", "unpack_rpa_files", {}),
+        ]),
+        AgentRequestResult(True, text="完成"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(responses))
+    dispatcher = _ConfirmDispatcher()
+    config = _agent_config()
+    service = AgentService(config_loader=lambda: config, dispatcher=dispatcher)
+    monkeypatch.setattr(service, "confirmation_context", lambda _name: {"count": 1})
+    seen = []
+
+    def confirm(name, payload):
+        seen.append(name)
+        config.agent_full_access = True
+        return True
+
+    result = service.run("解包", confirmation_callback=confirm)
+
+    assert result.success is True
+    assert seen == ["unpack_rpa_files"]
+    assert dispatcher.calls == [
+        ("unpack_rpa_files", {}, True, {"count": 1}),
+        ("unpack_rpa_files", {}, True, {"count": 1}),
+    ]
+
+
+def test_agent_full_access_defaults_off() -> None:
+    assert Config().agent_full_access is False
+
+
+def test_service_full_access_off_still_requires_confirmation(monkeypatch) -> None:
+    responses = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "unpack_rpa_files", {})]),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(responses))
+    dispatcher = _ConfirmDispatcher()
+    config = _agent_config()
+    assert config.agent_full_access is False
+    service = AgentService(config_loader=lambda: config, dispatcher=dispatcher)
+    monkeypatch.setattr(service, "confirmation_context", lambda _name: {"count": 1})
+    seen = []
+
+    result = service.run("解包", confirmation_callback=lambda name, payload: seen.append(name) or False)
+
+    assert seen == ["unpack_rpa_files"]
+    assert dispatcher.calls == []
+    assert result.success is False
+    assert result.code == "USER_CANCELLED"
+
+
 def test_service_confirmation_timeout_does_not_execute_tool(monkeypatch) -> None:
     responses = iter([
         AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "unpack_rpa_files", {})]),
@@ -784,6 +886,28 @@ def _ask_user_service(monkeypatch, replies):
     return service, dispatcher
 
 
+def test_service_full_access_does_not_skip_ask_user(monkeypatch) -> None:
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {
+            "question": "还要继续吗？",
+        })]),
+        AgentRequestResult(True, text="按用户回答继续。"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
+    dispatcher = _Dispatcher()
+    config = _agent_config()
+    config.agent_full_access = True
+    service = AgentService(config_loader=lambda: config, dispatcher=dispatcher)
+    seen = []
+
+    result = service.run("翻译", confirmation_callback=lambda name, payload: seen.append((name, payload)) or "继续")
+
+    assert result.success is True
+    assert seen[0][0] == "ask_user"
+    assert seen[0][1]["kind"] == "ask_user"
+    assert dispatcher.calls == []
+
+
 def test_service_ask_user_answer_continues_with_user_reply(monkeypatch) -> None:
     replies = iter([
         AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {
@@ -904,3 +1028,19 @@ def test_ask_user_timeout_defaults_and_config_override() -> None:
     default_service = AgentService(config_loader=lambda: Config(agent_platform=0), dispatcher=_Dispatcher())
     assert default_service.ask_user_timeout == 300.0
     assert Config().agent_ask_user_timeout == 300
+
+
+def test_ask_user_timeout_reads_config_at_runtime() -> None:
+    config = Config(agent_platform=0, agent_ask_user_timeout=180)
+    service = AgentService(config_loader=lambda: config, dispatcher=_Dispatcher())
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 180.0
+
+    config.agent_ask_user_timeout = 1
+    assert service.ask_user_timeout == 1.0
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 1.0
+    assert service.confirmation_timeout_for("unpack_rpa_files", {}) == 120.0
+
+    config.agent_ask_user_timeout = "bad"
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 300.0
+    config.agent_ask_user_timeout = None
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 300.0
