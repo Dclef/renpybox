@@ -3023,6 +3023,56 @@
     white-space: nowrap;
   }
 
+  .agent-tool-heading {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  .agent-tool-arg-summary,
+  .agent-tool-seconds,
+  .agent-stage-plan {
+    color: var(--rb-text-secondary);
+    font-size: 11px;
+    font-weight: 450;
+  }
+
+  .agent-tool-arg-summary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .agent-continue {
+    margin-top: 8px;
+  }
+
+  .agent-queue {
+    display: grid;
+    gap: 6px;
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--rb-divider);
+    border-radius: 10px;
+    background: var(--rb-surface-subtle);
+  }
+
+  .agent-queue-head,
+  .agent-queue-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .agent-queue-row span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .agent-tool-meta {
     display: inline-flex;
     align-items: center;
@@ -3319,6 +3369,24 @@
 
   .agent-confirmation .agent-detail {
     margin: 0;
+  }
+
+  .agent-ask-user-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .agent-ask-user textarea {
+    width: 100%;
+    min-height: 72px;
+    resize: vertical;
+    padding: 8px 10px;
+    border: 1px solid var(--rb-border);
+    border-radius: 10px;
+    background: var(--rb-surface);
+    color: var(--rb-text-primary);
+    font: inherit;
   }
 
   .agent-composer {

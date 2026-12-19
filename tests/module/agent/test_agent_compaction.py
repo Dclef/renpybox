@@ -12,8 +12,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from module.Agent.AgentService import AgentService
 from module.Agent.ModelBudget import CHARS_PER_TOKEN, MIN_BATCH_ENTRIES
 from module.Agent.types import AgentRequestResult
@@ -84,6 +82,31 @@ def test_over_budget_prefers_token_estimate() -> None:
     service.messages = _conversation(2)
 
     assert service._over_budget() is True
+
+
+def test_usage_calibration_triggers_over_budget_earlier() -> None:
+    """实际输入 token 远高于字符估算时，校准后应更早判定超预算。"""
+
+    service = _service()
+    service.messages = _conversation(2, filler = 200)
+    raw = service._raw_token_estimate()
+    service.context_budget = {"usable_tokens": raw + 20}
+    service.max_context_chars = 10 ** 9
+    service.max_messages = 0
+
+    assert service._over_budget() is False
+
+    service._calibrate_token_estimate(
+        service.messages,
+        {"input_tokens": raw * 10},
+    )
+
+    assert service._token_ratio == service.TOKEN_RATIO_MAX
+    assert service._estimate_tokens() > raw
+    assert service._over_budget() is True
+
+    service.reset()
+    assert service._token_ratio == 1.0
 
 
 def test_over_budget_keeps_char_and_message_guards() -> None:
@@ -305,3 +328,22 @@ def test_restore_metrics_after_reset_keeps_values() -> None:
 
     assert service.metrics_summary()["iterations"] == 7
     assert service.metrics_summary()["input_tokens"] == 900
+
+
+def test_restore_metrics_fills_generation_defaults_for_old_sessions() -> None:
+    """旧会话没有 generation_seconds / rounds 时补默认，tok/s 回退墙钟口径。"""
+
+    service = _service()
+    service._token_ratio = 3.5
+    service.restore_metrics({
+        "iterations": 2,
+        "output_tokens": 100,
+        "elapsed_seconds": 10.0,
+    })
+
+    summary = service.metrics_summary()
+    assert summary["generation_seconds"] == 0.0
+    assert summary["rounds"] == []
+    assert summary["tokens_per_second"] == 10.0
+    # 校准比例不随历史 metrics 恢复，避免套用上一次请求的 usage。
+    assert service._token_ratio == 1.0

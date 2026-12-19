@@ -11,7 +11,7 @@ from api.agent import AgentSession
 from api.routes import agent
 from module.Agent.AgentService import AgentService
 from module.Agent.AgentSessionStore import AgentSessionStore
-from module.Agent.types import AgentRequestResult
+from module.Agent.types import AgentRequestResult, AgentRunResult
 from module.Config import Config
 from module.Engine.TaskRequester import TaskRequester
 
@@ -108,6 +108,27 @@ def test_open_session_restores_messages_and_context(history_app) -> None:
     ]
     # 恢复的会话要能继续追问：service 上下文里有原来的 system + user 消息。
     assert any(item.get("role") == "user" for item in history_app.session.service.messages)
+
+
+def test_error_code_survives_session_save_and_restore(history_app, monkeypatch) -> None:
+    def fake_run(text, callback=None, **_kwargs):
+        if callback is not None:
+            callback("error", {"code": "MAX_ITERATIONS", "message": "已达轮次上限"})
+        return AgentRunResult(False, "已达轮次上限", code="MAX_ITERATIONS")
+
+    monkeypatch.setattr(history_app.session.service, "run", fake_run)
+    client = history_app.client
+    client.post("/api/agent/message", json={"message": "继续翻译", "thinking_level": "OFF"})
+    finished = _wait_idle(client)
+    saved_id = finished["session_id"]
+    assert finished["messages"][-1]["error_code"] == "MAX_ITERATIONS"
+
+    _wait_saved(history_app.store, saved_id)
+    client.post("/api/agent/reset")
+    opened = client.post(f"/api/agent/sessions/{saved_id}/open").json()
+
+    assert opened["messages"][-1]["error_code"] == "MAX_ITERATIONS"
+    assert opened["messages"][-1]["error"] == "已达轮次上限"
 
 
 def test_open_missing_session_returns_404(history_app) -> None:

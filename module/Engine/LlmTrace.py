@@ -80,6 +80,35 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _optional_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
+    return number
+
+
+def _optional_http_status(value: Any) -> int | None:
+    status = _optional_int(value)
+    if status is None or status < 100 or status > 599:
+        return None
+    return status
+
+
+def _attempt_number(value: Any, default: int = 1) -> int:
+    number = _optional_int(value)
+    if number is None or number < 1:
+        return default
+    return number
+
+
+_UNSET = object()
+
+
 def _norm_filter(value: str | None) -> str | None:
     if value is None:
         return None
@@ -222,6 +251,9 @@ class LlmTraceRecord:
     output_tokens: int | None = None
     warning_reason: str = ""
     error_message: str = ""
+    ttft_ms: float | None = None
+    http_status: int | None = None
+    attempt: int = 1
     started_perf: float = field(default=0.0, compare=False, repr=False)
 
     def to_summary(self) -> dict[str, Any]:
@@ -246,6 +278,9 @@ class LlmTraceRecord:
             "error_message": self.error_message,
             "has_think": bool(self.think),
             "think_chars": len(self.think),
+            "ttft_ms": self.ttft_ms,
+            "http_status": self.http_status,
+            "attempt": self.attempt,
         }
 
     def to_detail(self) -> dict[str, Any]:
@@ -386,6 +421,40 @@ class LlmTraceStore:
                 return
             record.think = clip_utf8(record.think + delta, self._think_bytes)
 
+    def update_metrics(
+        self,
+        trace_id: str,
+        *,
+        ttft_ms: Any = _UNSET,
+        http_status: Any = _UNSET,
+        attempt: Any = _UNSET,
+    ) -> None:
+        """更新进行中或已结束记录的 TTFT / HTTP 状态 / 尝试序号。trace 不存在时静默。"""
+
+        with self._lock:
+            record = self._items.get(str(trace_id))
+            if record is None:
+                return
+            if ttft_ms is not _UNSET:
+                value = None if ttft_ms is None else _optional_float(ttft_ms)
+                if value is None:
+                    record.ttft_ms = None
+                elif value >= 0:
+                    record.ttft_ms = round(value, 3)
+            if http_status is not _UNSET:
+                record.http_status = None if http_status is None else _optional_http_status(http_status)
+            if attempt is not _UNSET:
+                record.attempt = _attempt_number(attempt, record.attempt)
+
+    def note_ttft(self, trace_id: str, ms: Any) -> None:
+        self.update_metrics(trace_id, ttft_ms=ms)
+
+    def note_http_status(self, trace_id: str, status: Any) -> None:
+        self.update_metrics(trace_id, http_status=status)
+
+    def note_attempt(self, trace_id: str, n: Any) -> None:
+        self.update_metrics(trace_id, attempt=n)
+
     def note_warning(
         self,
         trace_id: str,
@@ -429,6 +498,9 @@ class LlmTraceStore:
         warning_reason: str = "",
         error_message: str = "",
         elapsed_s: float | None = None,
+        ttft_ms: float | None = None,
+        http_status: int | None = None,
+        attempt: int | None = None,
         config: Any = None,
         log: bool = True,
         retry: bool = False,
@@ -511,6 +583,16 @@ class LlmTraceStore:
             record.output_tokens = _optional_int(output_tokens)
             record.warning_reason = merged
             record.error_message = str(error_message or "")
+            if ttft_ms is not None:
+                value = _optional_float(ttft_ms)
+                if value is not None and value >= 0:
+                    record.ttft_ms = round(value, 3)
+            if http_status is not None:
+                status_value = _optional_http_status(http_status)
+                if status_value is not None:
+                    record.http_status = status_value
+            if attempt is not None:
+                record.attempt = _attempt_number(attempt, record.attempt)
             full_chunk = self._full_inputs.pop(record.trace_id, record.chunk_preview)
             snapshot = _copy(record)
 
@@ -619,13 +701,16 @@ class LlmTraceStore:
             )
         in_tokens = "-" if record.input_tokens is None else str(record.input_tokens)
         out_tokens = "-" if record.output_tokens is None else str(record.output_tokens)
+        ttft = "-" if record.ttft_ms is None else f"{record.ttft_ms:.1f}ms"
+        http_status = "-" if record.http_status is None else str(record.http_status)
         _log(
             "info",
             (
                 f"[LLM][RES] id={record.trace_id} status={record.status} "
                 f"elapsed={record.elapsed_s:.3f}s tokens={in_tokens}/{out_tokens} "
                 f"think={len(full_think)}字 out={record.output_count} "
-                f"finish={record.finish_reason or '-'}"
+                f"finish={record.finish_reason or '-'} "
+                f"ttft={ttft} http={http_status} attempt={record.attempt}"
             ),
         )
         if record.status in {"warning", "error"} or record.warning_reason:

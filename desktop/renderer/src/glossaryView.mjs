@@ -291,6 +291,43 @@ export function estimateDialogActions({ checking = false, estimating = false, er
   };
 }
 
+function normalizeGlossarySrc(src) {
+  return String(src ?? '').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * 大小写冲突行下标。
+ * 按 trim + 合并空白后的大小写不敏感 src 分组；同组多行且
+ * case_sensitive 不一致，或不同大小写 src / 不同 dst 并存时视为冲突。
+ * 空 src 不参与。
+ */
+export function glossaryCaseConflictIndexes(rows) {
+  const groups = new Map();
+  (Array.isArray(rows) ? rows : []).forEach((row, index) => {
+    const src = normalizeGlossarySrc(row?.src);
+    if (!src) return;
+    const key = src.toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({
+      index,
+      src,
+      dst: String(row?.dst ?? ''),
+      caseSensitive: row?.case_sensitive === true,
+    });
+  });
+  const conflicts = new Set();
+  for (const items of groups.values()) {
+    if (items.length < 2) continue;
+    const caseFlags = new Set(items.map((item) => item.caseSensitive));
+    const srcs = new Set(items.map((item) => item.src));
+    const dsts = new Set(items.map((item) => item.dst));
+    if (caseFlags.size > 1 || srcs.size > 1 || dsts.size > 1) {
+      for (const item of items) conflicts.add(item.index);
+    }
+  }
+  return conflicts;
+}
+
 /** 术语表转角色卡结果文案；非角色选中数 > 0 时追加提示。 */
 export function glossaryConvertDoneMessage(doneTemplate, extraTemplate, result = {}) {
   const r = result && typeof result === 'object' ? result : {};

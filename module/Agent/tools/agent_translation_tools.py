@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 from typing import Any
@@ -50,6 +51,17 @@ def _item_id(item: Any) -> str:
     """条目对外标识：文件相对路径 + 行号，够稳定也够短。"""
 
     return f"{item.get_file_path()}{ID_SEPARATOR}{item.get_row()}"
+
+
+# 原文指纹长度：sha1 十六进制前 16 位，够短也够模型原样回传。
+SRC_FP_LENGTH = 16
+
+
+def _src_fp(text: Any) -> str:
+    """原文的确定性短指纹。按缓存里的原始 src 计算，不含占位符替换。"""
+
+    payload = str(text or "").encode("utf-8")
+    return hashlib.sha1(payload).hexdigest()[:SRC_FP_LENGTH]
 
 
 def _load_cache(config: Any) -> Any:
@@ -155,12 +167,15 @@ class _PlaceholderGuard:
 def _render_item(item: Any, guard: "_PlaceholderGuard | None" = None) -> dict[str, Any]:
     """把缓存条目压缩成模型易读的最小字段集。"""
 
-    src = item.get_src()
+    original_src = item.get_src()
+    src = original_src
     if guard is not None:
         src = guard.protect(src)
     payload: dict[str, Any] = {
         "id": _item_id(item),
         "src": src,
+        # 指纹按缓存原文计算，写回时与当前原文比对，防止写错行。
+        "src_fp": _src_fp(original_src),
     }
     name_src = item.get_name_src()
     if isinstance(name_src, str) and name_src.strip():
@@ -423,6 +438,12 @@ def _apply_translations(
         if item is None:
             rejected.append(f"{item_id}:unknown_id")
             continue
+        raw_fp = entry.get("src_fp")
+        if raw_fp is not None and str(raw_fp).strip():
+            expected = _src_fp(item.get_src())
+            if str(raw_fp).strip().casefold() != expected:
+                rejected.append(f"{item_id}:src_fp_mismatch")
+                continue
         seen.add(item_id)
 
         item.set_dst(dst)

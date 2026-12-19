@@ -127,6 +127,20 @@ class AgentRequester:
         r"\b(429|rate[\s_-]?limit|too many requests|resource[\s_-]?exhausted)\b",
         re.IGNORECASE,
     )
+    # 上下文超长：必须先于限流/普通失败识别，否则会被当成 REQUEST_FAILED 原样重试。
+    RE_CONTEXT_LENGTH = re.compile(
+        r"("
+        r"context[\s_-]?length(?:_exceeded)?"
+        r"|maximum context length"
+        r"|prompt is too long"
+        r"|input is too long"
+        r"|reduce the length of the messages"
+        r"|too many tokens"
+        r"|exceeds the context window"
+        r"|context window"
+        r")",
+        re.IGNORECASE,
+    )
     RE_SECRET = re.compile(r"sk-[A-Za-z0-9_-]{6,}")
     RE_O_SERIES = re.compile(r"o\d(?:$|-)", re.IGNORECASE)
     RE_GPT5 = re.compile(r"gpt-5", re.IGNORECASE)
@@ -164,6 +178,11 @@ class AgentRequester:
         self._output_limit_override = 0
         self._llm_trace_id = ""
         self._llm_trace_log = True
+        self._trace_attempt = 1
+        self._trace_ttft_ms: float | None = None
+        self._trace_http_status: int | None = None
+        self._trace_attempt_started = 0.0
+        self._trace_ttft_noted = False
         self.thinking_level = self._normalize_thinking_level(
             platform.get("thinking") if thinking_level is None else thinking_level
         )
@@ -482,10 +501,12 @@ class AgentRequester:
                 break
         return result
 
-    @staticmethod
-    def _emit_text(callback: TextDeltaCallback | None, text: Any) -> None:
+    def _emit_text(self, callback: TextDeltaCallback | None, text: Any) -> None:
         """把供应商增量安全地交给 UI；UI 回调异常不能中断网络流。"""
-        if callback is None or not isinstance(text, str) or not text:
+        if not isinstance(text, str) or not text:
+            return
+        self._note_first_token()
+        if callback is None:
             return
         try:
             callback(text)
@@ -575,6 +596,7 @@ class AgentRequester:
                 if result.error_code == "TOOL_ARGUMENTS_TRUNCATED":
                     finish_reason = "length"
                 upstream_error = result.error_code not in {"NO_TOOLS", "UNSUPPORTED_AGENT_PLATFORM"}
+            self._flush_trace_metrics(result)
             get_llm_trace_store().finish(
                 trace_id,
                 status=status,
@@ -588,6 +610,9 @@ class AgentRequester:
                 error_message="" if result.success or result.error_code == "CANCELLED" else (
                     result.error_message or warning_reason
                 ),
+                ttft_ms=self._trace_ttft_ms,
+                http_status=self._trace_http_status,
+                attempt=self._trace_attempt,
                 empty_response=empty_response,
                 upstream_error=upstream_error,
                 log=log,
@@ -595,6 +620,98 @@ class AgentRequester:
             )
         except Exception:
             return
+
+    def _reset_trace_metrics(self) -> None:
+        self._trace_attempt = 1
+        self._trace_ttft_ms = None
+        self._trace_http_status = None
+        self._trace_attempt_started = time.perf_counter()
+        self._trace_ttft_noted = False
+
+    def _begin_trace_attempt(self, attempt: int) -> None:
+        try:
+            number = int(attempt)
+        except (TypeError, ValueError):
+            number = 1
+        self._trace_attempt = max(1, number)
+        self._trace_attempt_started = time.perf_counter()
+        self._trace_ttft_noted = False
+        self._trace_ttft_ms = None
+        self._push_trace_metrics(attempt=self._trace_attempt)
+
+    def _push_trace_metrics(self, **fields: Any) -> None:
+        trace_id = str(getattr(self, "_llm_trace_id", "") or "")
+        if not trace_id:
+            return
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            get_llm_trace_store().update_metrics(trace_id, **fields)
+        except Exception:
+            return
+
+    def _note_http_status(self, status: Any) -> None:
+        try:
+            value = int(status)
+        except (TypeError, ValueError):
+            return
+        if value < 100 or value > 599:
+            return
+        self._trace_http_status = value
+        self._push_trace_metrics(http_status=value)
+
+    def _http_status_from(self, value: Any) -> int | None:
+        seen: set[int] = set()
+        current = value
+        for _ in range(4):
+            if current is None:
+                return None
+            marker = id(current)
+            if marker in seen:
+                return None
+            seen.add(marker)
+            for name in ("status_code", "status"):
+                raw = getattr(current, name, None)
+                if raw is None and isinstance(current, dict):
+                    raw = current.get(name)
+                try:
+                    status = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 100 <= status <= 599:
+                    return status
+            current = (
+                getattr(current, "response", None)
+                or getattr(current, "_response", None)
+                or getattr(current, "http_response", None)
+            )
+        return None
+
+    def _note_http_from(self, value: Any) -> None:
+        status = self._http_status_from(value)
+        if status is not None:
+            self._note_http_status(status)
+
+    def _note_first_token(self) -> None:
+        if self._trace_ttft_noted:
+            return
+        started = self._trace_attempt_started or 0.0
+        if started <= 0:
+            return
+        self._trace_ttft_ms = round(max(0.0, (time.perf_counter() - started) * 1000), 3)
+        self._trace_ttft_noted = True
+        self._push_trace_metrics(ttft_ms=self._trace_ttft_ms)
+
+    def _flush_trace_metrics(self, result: AgentRequestResult | None) -> None:
+        if self._trace_ttft_ms is None and result is not None and result.success:
+            started = self._trace_attempt_started or 0.0
+            if started > 0:
+                self._trace_ttft_ms = round(max(0.0, (time.perf_counter() - started) * 1000), 3)
+        self._push_trace_metrics(
+            ttft_ms=self._trace_ttft_ms,
+            http_status=self._trace_http_status,
+            attempt=self._trace_attempt,
+        )
 
     def _note_trace_retry(self, reason: str) -> None:
         trace_id = getattr(self, "_llm_trace_id", "")
@@ -667,11 +784,14 @@ class AgentRequester:
 
         write_log = True
         self._llm_trace_log = write_log
+        self._reset_trace_metrics()
         trace_id = ""
         if record_trace:
             trace_id = self._begin_agent_trace(messages, tools, trace_caller, log=write_log)
         previous = getattr(self, "_llm_trace_id", "")
         self._llm_trace_id = trace_id
+        if trace_id:
+            self._push_trace_metrics(attempt=self._trace_attempt)
         if trace_id and on_reasoning_delta is not None:
             on_reasoning_delta = self._capture_reasoning(trace_id, on_reasoning_delta)
         result: AgentRequestResult | None = None
@@ -734,6 +854,7 @@ class AgentRequester:
                     "CANCELLED",
                     Localizer.get().agent_request_cancelled,
                 )
+            self._begin_trace_attempt(attempt + 1)
             try:
                 if api_format == str(Base.APIFormat.ANTHROPIC).casefold():
                     return self._request_anthropic(
@@ -757,6 +878,12 @@ class AgentRequester:
                 )
             except openai.BadRequestError as exc:
                 self._remember_error(exc)
+                # 上下文超长经常以 400 返回。原样重试没有意义，交给会话层压缩后再发。
+                if self._is_context_length_exceeded(exc):
+                    return AgentRequestResult.failure(
+                        "CONTEXT_LENGTH_EXCEEDED",
+                        Localizer.get().agent_request_context_length,
+                    )
                 # 不少兼容端点不接受「比它自己支持值更大」的 max_tokens，会在
                 # 参数校验阶段直接 400。此时把输出预算减半再试一次，而不是让用户
                 # 看到「请求失败」却不知道是预算过高。
@@ -773,6 +900,12 @@ class AgentRequester:
                     return AgentRequestResult.failure(
                         "CANCELLED",
                         Localizer.get().agent_request_cancelled,
+                    )
+                # 上下文超长不能当限流或普通失败：同一份消息再打一次仍会溢出。
+                if self._is_context_length_exceeded(exc):
+                    return AgentRequestResult.failure(
+                        "CONTEXT_LENGTH_EXCEEDED",
+                        Localizer.get().agent_request_context_length,
                     )
                 # 限流是唯一值得等待的错误：背靠背重试两次大概率仍是 429。
                 # 普通异常保持立即重试，不改变既有行为。
@@ -806,6 +939,12 @@ class AgentRequester:
             self._last_error_status = int(status) if status is not None else None
         except (TypeError, ValueError):
             self._last_error_status = None
+        if self._last_error_status is None:
+            self._last_error_status = self._http_status_from(exc)
+        if self._last_error_status is None:
+            self._last_error_status = self._http_status_from(getattr(exc, "response", None))
+        if self._last_error_status is not None:
+            self._note_http_status(self._last_error_status)
 
     def _request_failed_message(self) -> str:
         """真实失败原因：类型、HTTP 状态、截断后的消息。密钥打码，不含请求体。"""
@@ -818,6 +957,27 @@ class AgentRequester:
         if not reason:
             return Localizer.get().agent_request_failed
         return Localizer.get().agent_request_failed_detail.format(reason=reason)
+
+    def _error_haystack(self, exc: BaseException) -> str:
+        """拼出可用于分类的错误文本：消息、code、body 都看一眼。"""
+
+        parts = [str(exc)]
+        for attr in ("code", "type", "message"):
+            value = getattr(exc, attr, None)
+            if value:
+                parts.append(str(value))
+        body = getattr(exc, "body", None)
+        if body is not None:
+            parts.append(str(body))
+        return " ".join(parts)
+
+    def _is_context_length_exceeded(self, exc: BaseException) -> bool:
+        """识别上下文超长。必须先于限流判断，避免被当成可重试的上游错误。"""
+
+        name = type(exc).__name__.casefold()
+        if "contextlength" in name or "contextwindow" in name:
+            return True
+        return bool(self.RE_CONTEXT_LENGTH.search(self._error_haystack(exc)))
 
     def _is_rate_limited(self, exc: Exception) -> bool:
         """识别限流。兼容端点的报错文本不可控，所以类型与文本两路都看。"""
@@ -968,6 +1128,7 @@ class AgentRequester:
             )
 
         response = client.chat.completions.create(**payload)
+        self._note_http_from(response)
         return self._parse_openai_response(response)
 
     def _parse_openai_response(self, response: Any) -> AgentRequestResult:
@@ -997,10 +1158,14 @@ class AgentRequester:
         # finish_reason=length 说明输出被 max_tokens 砍断，参数一定不完整。
         if self._openai_hit_length(response):
             return self._truncation_failure()
+        text = str(self._value(message, "content", "") or "")
+        reasoning = str(self._value(message, "reasoning_content", "") or "")
+        if text or reasoning or calls:
+            self._note_first_token()
         return AgentRequestResult(
             success=True,
-            text=str(self._value(message, "content", "") or ""),
-            reasoning=str(self._value(message, "reasoning_content", "") or ""),
+            text=text,
+            reasoning=reasoning,
             tool_calls=calls,
             usage=usage,
         )
@@ -1015,6 +1180,7 @@ class AgentRequester:
         """使用底层块流；SDK 的便捷管理器不接受 tools/tool_choice 参数。"""
         completions = client.chat.completions
         raw_stream = completions.create(**payload, stream=True)
+        self._note_http_from(raw_stream)
         texts: list[str] = []
         reasoning: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
@@ -1047,7 +1213,10 @@ class AgentRequester:
                 if isinstance(thought, str) and thought:
                     reasoning.append(thought)
                     self._emit_text(reasoning_callback, thought)
-                for call_delta in self._value(delta, "tool_calls", []) or []:
+                tool_deltas = self._value(delta, "tool_calls", []) or []
+                if tool_deltas:
+                    self._note_first_token()
+                for call_delta in tool_deltas:
                     index = int(self._value(call_delta, "index", len(calls)))
                     item = calls.setdefault(index, {"id": f"call-{index}", "name": "", "arguments": ""})
                     call_id = self._value(call_delta, "id", None)
@@ -1180,6 +1349,7 @@ class AgentRequester:
             )
         if on_text_delta is not None or on_reasoning_delta is not None:
             with client.messages.stream(**payload) as stream:
+                self._note_http_from(stream)
                 for event in stream:
                     if self._cancelled():
                         return AgentRequestResult.failure(
@@ -1200,6 +1370,7 @@ class AgentRequester:
                 response = stream.get_final_message()
         else:
             response = client.messages.create(**payload)
+            self._note_http_from(response)
         return self._parse_anthropic_response(response)
 
     def _parse_anthropic_response(self, response: Any) -> AgentRequestResult:
@@ -1235,6 +1406,8 @@ class AgentRequester:
         )
         if self._anthropic_hit_limit(response):
             return self._truncation_failure()
+        if texts or thinking or calls:
+            self._note_first_token()
         return AgentRequestResult(
             success=True,
             text="".join(texts),
@@ -1375,6 +1548,7 @@ class AgentRequester:
             contents=contents,
             config=request_config,
         )
+        self._note_http_from(response)
         return self._parse_google_response(response)
 
     def _parse_google_response(self, response: Any) -> AgentRequestResult:
@@ -1403,6 +1577,8 @@ class AgentRequester:
         )
         if self._google_hit_limit(response):
             return self._truncation_failure()
+        if texts or reasoning or calls:
+            self._note_first_token()
         return AgentRequestResult(
             success=True,
             text="".join(texts),
@@ -1428,6 +1604,7 @@ class AgentRequester:
             contents=contents,
             config=request_config,
         )
+        self._note_http_from(stream)
         try:
             for chunk in stream:
                 if self._cancelled():
@@ -1462,6 +1639,7 @@ class AgentRequester:
                     function_call = self._value(part, "function_call", None)
                     if function_call is None:
                         continue
+                    self._note_first_token()
                     item = calls.setdefault(index, {
                         "id": f"call-{index}",
                         "name": "",

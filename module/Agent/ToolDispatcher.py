@@ -443,6 +443,7 @@ class ToolDispatcher:
                                     "id": {"type": "string"},
                                     "dst": {"type": "string"},
                                     "name_dst": {"type": "string"},
+                                    "src_fp": {"type": "string"},
                                 },
                                 "required": ["id", "dst"],
                                 "additionalProperties": False,
@@ -903,6 +904,31 @@ class ToolDispatcher:
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("harness_tools", "update_agent_plan", self.config_loader),
+            ),
+            "ask_user": ToolDef(
+                name="ask_user",
+                description=localizer.agent_tool_ask_user_description,
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": localizer.agent_tool_ask_user_question_description,
+                        },
+                        "options": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": localizer.agent_tool_ask_user_options_description,
+                        },
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+                handler=lambda **_arguments: ToolResult(
+                    False,
+                    localizer.agent_tool_ask_user_direct_call,
+                    code="ASK_USER_REQUIRES_SESSION",
+                ),
             ),
         }
 

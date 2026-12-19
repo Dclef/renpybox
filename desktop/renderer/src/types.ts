@@ -18,6 +18,8 @@ export interface AgentToolEntry {
     percent: number;
     detail: string;
   };
+  seconds?: number;
+  truncated?: boolean;
 }
 
 export interface AgentImageRef {
@@ -37,6 +39,7 @@ export interface AgentMessage {
   tool_images?: AgentImageRef[];
   status?: 'running' | 'done' | 'failed' | 'cancelled';
   error?: string;
+  error_code?: string;
 }
 
 export interface AgentSnapshot {
@@ -51,6 +54,9 @@ export interface AgentSnapshot {
     arguments: Record<string, unknown>;
     data: Record<string, unknown>;
     expires_at: number;
+    kind?: string;
+    question?: string;
+    options?: string[];
   } | null;
   stage?: string;
   budget?: {
@@ -71,11 +77,13 @@ export interface AgentSnapshot {
     cached_tokens?: number;
     total_tokens?: number;
     elapsed_seconds?: number;
+    generation_seconds?: number;
     tokens_per_second?: number;
     cache_hit_rate?: number | null;
     context_chars?: number;
     context_limit_chars?: number;
     context_percent?: number;
+    rounds?: { iteration?: number; seconds?: number; input_tokens?: number; output_tokens?: number }[];
   };
 }
 

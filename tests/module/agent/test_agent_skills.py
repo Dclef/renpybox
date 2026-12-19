@@ -48,6 +48,8 @@ def test_bundled_skills_reach_model_untruncated() -> None:
 
         message = result.model_message(tool.result_limit or ToolDispatcher.MAX_RESULT_CHARS)
 
+        assert result.truncated is False, meta.name
+        assert "OUTPUT_TRUNCATED" not in message, meta.name
         assert not message.endswith("[truncated]"), meta.name
         tail = json.dumps(result.data["content"][-20:], ensure_ascii = False)[1:-1]
         assert tail in message, meta.name
@@ -60,6 +62,8 @@ def test_read_skill_result_limit_fits_longest_allowed_body() -> None:
 
     message = result.model_message(tool.result_limit or ToolDispatcher.MAX_RESULT_CHARS)
 
+    assert result.truncated is False
+    assert "OUTPUT_TRUNCATED" not in message
     assert not message.endswith("[truncated]")
 
 

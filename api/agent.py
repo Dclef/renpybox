@@ -180,7 +180,7 @@ class AgentSession:
         self._status = "idle"
         self._messages: list[dict[str, Any]] = []
         self._confirmation: dict[str, Any] | None = None
-        self._confirmation_result: bool | None = None
+        self._confirmation_result: bool | str | None = None
         self._confirmation_event = threading.Event()
         self._cancel_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -225,6 +225,7 @@ class AgentSession:
                 "tools": [],
                 "status": "running",
                 "error": "",
+                "error_code": "",
             }
             user_message: dict[str, Any] = {
                 "id": f"{self._run_id}-user",
@@ -259,6 +260,7 @@ class AgentSession:
                 message["iteration"] = payload.get("iteration", 1)
             elif event == "error":
                 message["error"] = str(payload.get("message", ""))
+                message["error_code"] = str(payload.get("code") or "")
             elif event == "tool_start":
                 entry = {**payload, "status": "running"}
                 # 模型调工具前说的话挂到本轮第一张工具卡上，按时间顺序显示；
@@ -307,7 +309,7 @@ class AgentSession:
             self._revision += 1
         self._publish()
 
-    def _request_confirmation(self, name: str, payload: dict[str, Any]) -> bool | None:
+    def _request_confirmation(self, name: str, payload: dict[str, Any]) -> bool | str | None:
         confirmation_id = uuid.uuid4().hex
         with self._lock:
             if self._cancel_event.is_set():
@@ -337,7 +339,25 @@ class AgentSession:
                 raise RuntimeError("此确认已失效，请刷新当前会话")
             if time.time() >= pending["expires_at"]:
                 raise RuntimeError("工具确认已超时")
+            if str(pending.get("kind") or pending.get("name") or "") == "ask_user":
+                raise RuntimeError("当前是用户提问，请提交回答")
             self._confirmation_result = approved
+            self._confirmation = None
+            self._confirmation_event.set()
+            self._revision += 1
+        self._publish()
+        return self.snapshot()
+
+    def answer(self, confirmation_id: str, answer: str) -> dict[str, Any]:
+        with self._lock:
+            pending = self._confirmation
+            if self._status != "running" or pending is None or pending["id"] != confirmation_id:
+                raise RuntimeError("此确认已失效，请刷新当前会话")
+            if time.time() >= pending["expires_at"]:
+                raise RuntimeError("工具确认已超时")
+            if str(pending.get("kind") or pending.get("name") or "") != "ask_user":
+                raise RuntimeError("当前等待的不是用户提问")
+            self._confirmation_result = str(answer)
             self._confirmation = None
             self._confirmation_event.set()
             self._revision += 1
@@ -404,6 +424,8 @@ class AgentSession:
                 message["content"] = result.message
             else:
                 message["error"] = result.message
+                # 失败收尾也写入错误码：INTERNAL_ERROR 等路径可能没走过 error 事件。
+                message["error_code"] = str(result.code or "")
             for tool in message["tools"]:
                 if tool["status"] == "running":
                     tool["status"] = message["status"]

@@ -1,5 +1,26 @@
 // Agent 页的纯展示逻辑：不依赖 React，便于 node:test 直接覆盖。
 
+/** 当前确认是 ask_user 提问，而不是普通工具确认。 */
+export function isAskUserConfirmation(confirmation) {
+  if (!confirmation || typeof confirmation !== 'object') return false;
+  return confirmation.kind === 'ask_user' || confirmation.name === 'ask_user';
+}
+
+/** 提问的推荐选项：优先 confirmation.options，否则从 arguments.options 取，最多 5 个非空字符串。 */
+export function askUserOptions(confirmation) {
+  const raw = Array.isArray(confirmation?.options)
+    ? confirmation.options
+    : (Array.isArray(confirmation?.arguments?.options) ? confirmation.arguments.options : []);
+  const options = [];
+  for (const item of raw) {
+    const text = String(item ?? '').trim();
+    if (!text) continue;
+    options.push(text);
+    if (options.length >= 5) break;
+  }
+  return options;
+}
+
 /**
  * 工具卡片状态。后端拒绝/超时/项目变化都会落成 failed，
  * 这里按 code 区分，避免用户把「已拒绝」误读成执行出错。
@@ -69,6 +90,119 @@ export function planProgress(steps) {
     if (step?.status === 'completed' || step?.status === 'skipped') done += 1;
   }
   return { done, total: steps.length };
+}
+
+/** 当前计划步骤：优先 in_progress，否则第一个 pending。 */
+export function planCurrentStep(steps) {
+  if (!Array.isArray(steps) || !steps.length) return null;
+  const active = steps.find((step) => step?.status === 'in_progress' && String(step?.title ?? '').trim());
+  if (active) return active;
+  return steps.find((step) => step?.status === 'pending' && String(step?.title ?? '').trim()) || null;
+}
+
+/** 从会话消息里取最新一条有效计划步骤。 */
+export function latestPlanSteps(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (let mi = messages.length - 1; mi >= 0; mi -= 1) {
+    const tools = messages[mi]?.tools ?? [];
+    for (let ti = tools.length - 1; ti >= 0; ti -= 1) {
+      const steps = planSteps(tools[ti]);
+      if (steps) return steps;
+    }
+  }
+  return null;
+}
+
+/** 工具耗时展示：终态有有效秒数才返回，例如 1.2s。 */
+export function formatToolSeconds(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return '';
+  return `${(Math.round(value * 10) / 10).toFixed(1)}s`;
+}
+
+const TOOL_ARG_PREFERRED_KEYS = Object.freeze(['path', 'name', 'query', 'file', 'folder', 'pattern', 'id']);
+
+function truncateArgValue(value, limit) {
+  const text = String(value);
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, limit - 1))}…`;
+}
+
+/** 折叠态工具卡的关键参数摘要：优先常见标量字段，最多两项。 */
+export function toolArgSummary(args, limit = 48) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const maxLen = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 48;
+  const keys = [
+    ...TOOL_ARG_PREFERRED_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(args, key)),
+    ...Object.keys(args).filter((key) => !TOOL_ARG_PREFERRED_KEYS.includes(key)),
+  ];
+  const parts = [];
+  for (const key of keys) {
+    const value = args[key];
+    if (value === null || value === undefined || typeof value === 'object') continue;
+    const text = String(value).trim();
+    if (!text) continue;
+    parts.push(`${key}=${truncateArgValue(text, maxLen)}`);
+    if (parts.length >= 2) break;
+  }
+  return parts.join(' · ');
+}
+
+export function latestAssistantMessage(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'assistant') return messages[index];
+  }
+  return null;
+}
+
+/** 轮次用尽后是否显示「继续」：仅 idle、已连接、最新助手消息失败且 error_code 为 MAX_ITERATIONS。 */
+export function canContinueAfterMaxIterations({ sessionStatus, connected, message } = {}) {
+  return Boolean(
+    connected
+    && sessionStatus === 'idle'
+    && message?.role === 'assistant'
+    && message?.status === 'failed'
+    && String(message?.error_code ?? '') === 'MAX_ITERATIONS',
+  );
+}
+
+export function enqueueAgentMessage(queue, item) {
+  const current = Array.isArray(queue) ? queue : [];
+  const text = String(item?.text ?? '').trim();
+  const attachments = Array.isArray(item?.attachments) ? item.attachments.filter(Boolean) : [];
+  if (!text && !attachments.length) return current;
+  return [...current, { id: String(item?.id ?? `${Date.now()}`), text, attachments }];
+}
+
+export function removeQueuedAgentMessage(queue, id) {
+  if (!Array.isArray(queue)) return [];
+  return queue.filter((item) => item?.id !== id);
+}
+
+export function dequeueAgentMessage(queue) {
+  const current = Array.isArray(queue) ? queue : [];
+  if (!current.length) return { next: null, rest: current };
+  return { next: current[0], rest: current.slice(1) };
+}
+
+/** 空闲且未暂停时才自动发送队列下一条。 */
+export function canAutoSendQueuedMessage({
+  connected = false,
+  sessionStatus = '',
+  confirmation = null,
+  pending = false,
+  paused = false,
+  queueLength = 0,
+} = {}) {
+  return Boolean(
+    connected
+    && sessionStatus === 'idle'
+    && !confirmation
+    && !pending
+    && !paused
+    && queueLength > 0,
+  );
 }
 
 /** 对齐 ProjectPaths._language_from_tl_path：取最近的 tl/<语言> 目录名，路径不含 tl 时返回空串。 */
@@ -165,6 +299,8 @@ export function metricsParts(metrics) {
     totalTokens: '',
     cacheHitPercent: null,
     contextPercent: 0,
+    lastRoundSeconds: 0,
+    generationSeconds: 0,
     hasData: false,
   };
   if (!metrics || typeof metrics !== 'object') return empty;
@@ -180,6 +316,10 @@ export function metricsParts(metrics) {
     ? Math.max(0, Math.min(1, metrics.cache_hit_rate))
     : null;
   const contextPercent = positiveNumber(metrics.context_percent);
+  const generationSeconds = positiveNumber(metrics.generation_seconds);
+  const roundItems = Array.isArray(metrics.rounds) ? metrics.rounds : [];
+  const lastRound = roundItems.length ? roundItems[roundItems.length - 1] : null;
+  const lastRoundSeconds = positiveNumber(lastRound?.seconds);
 
   return {
     rounds,
@@ -191,6 +331,8 @@ export function metricsParts(metrics) {
     totalTokens,
     cacheHitPercent: hitRate === null ? null : Math.round(hitRate * 100),
     contextPercent: contextPercent > 0 ? Math.round(contextPercent * 100) : 0,
-    hasData: rounds > 0 || Boolean(totalTokens) || contextPercent > 0,
+    lastRoundSeconds,
+    generationSeconds,
+    hasData: rounds > 0 || Boolean(totalTokens) || contextPercent > 0 || lastRoundSeconds > 0,
   };
 }

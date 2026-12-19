@@ -86,6 +86,7 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
         "list_llm_traces",
         "get_llm_trace",
         "update_agent_plan",
+        "ask_user",
     ]
     assert "path" in dispatcher.tools["set_project"].parameters_schema["properties"]
     for name in (
@@ -775,3 +776,17 @@ def test_list_project_images_reports_alpha_and_truncates(tmp_path: Path) -> None
     assert listed["gui/a_rgba.png"] == {"path": "gui/a_rgba.png", "width": 2, "height": 3, "alpha": True}
     assert listed["gui/b_rgb.png"]["alpha"] is False
     assert ToolDispatcher(config_loader=lambda: Config()).execute("list_project_images", {}).code == "PROJECT_NOT_SET"
+
+
+def test_ask_user_is_registered_and_cannot_run_directly() -> None:
+    dispatcher = ToolDispatcher()
+    tool = dispatcher.tools["ask_user"]
+    assert tool.requires_confirmation is False
+    assert tool.requires_idle_engine is False
+    assert tool.parameters_schema["required"] == ["question"]
+    assert tool.parameters_schema["additionalProperties"] is False
+    assert "options" in tool.parameters_schema["properties"]
+
+    result = dispatcher.execute("ask_user", {"question": "要继续翻译吗？"})
+    assert result.success is False
+    assert result.code == "ASK_USER_REQUIRES_SESSION"

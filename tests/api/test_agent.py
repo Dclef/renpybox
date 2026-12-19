@@ -21,7 +21,7 @@ from api.routes import agent, ws
 from module.Agent.AgentImage import prepare_image
 from module.Agent.AgentService import AgentService
 from module.Agent.AgentSessionStore import AgentSessionStore
-from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
+from module.Agent.types import AgentRequestResult, AgentRunResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
 from module.Engine.TaskRequester import TaskRequester
 
@@ -379,3 +379,66 @@ def test_context_images_round_trip_and_expire_oldest(tmp_path: Path):
     assert restored.width == image.width
     assert restored.original_width == image.original_width
     assert restored.name == image.name
+
+
+def test_max_iterations_error_code_is_kept_on_snapshot(agent_app, monkeypatch):
+    def fake_run(text, callback=None, **_kwargs):
+        if callback is not None:
+            callback("error", {"code": "MAX_ITERATIONS", "message": "已达轮次上限"})
+        return AgentRunResult(False, "已达轮次上限", code="MAX_ITERATIONS")
+
+    monkeypatch.setattr(agent_app.service, "run", fake_run)
+    client = agent_app.client
+    assert client.post("/api/agent/message", json={"message": "继续翻译"}).status_code == 200
+    snapshot = wait_snapshot(client, lambda item: item["status"] == "idle")
+    message = snapshot["messages"][-1]
+    assert message["error"] == "已达轮次上限"
+    assert message["error_code"] == "MAX_ITERATIONS"
+
+
+def test_ask_user_answer_is_returned_to_waiting_session(agent_app, monkeypatch):
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {
+            "question": "目标语言？",
+            "options": ["中文", "英文"],
+        })]),
+        AgentRequestResult(True, text="按中文继续"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
+    client = agent_app.client
+    client.post("/api/agent/message", json={"message": "开始翻译"})
+    pending = wait_snapshot(client, lambda snapshot: snapshot["confirmation"] is not None)["confirmation"]
+    assert pending["kind"] == "ask_user"
+    assert pending["name"] == "ask_user"
+    assert pending["question"] == "目标语言？"
+    assert pending["options"] == ["中文", "英文"]
+    assert client.post("/api/agent/confirm", json={"confirmation_id": pending["id"], "approved": True}).status_code == 409
+    assert client.post("/api/agent/answer", json={"confirmation_id": "0" * 32, "answer": "中文"}).status_code == 409
+    response = client.post("/api/agent/answer", json={"confirmation_id": pending["id"], "answer": "中文"})
+    assert response.status_code == 200
+    completed = wait_snapshot(client, lambda snapshot: snapshot["status"] == "idle")
+    tool = completed["messages"][-1]["tools"][0]
+    assert tool["success"] is True
+    assert tool["data"]["answer"] == "中文"
+    assert completed["messages"][-1]["content"] == "按中文继续"
+    assert client.post("/api/agent/answer", json={"confirmation_id": pending["id"], "answer": "中文"}).status_code == 409
+
+
+def test_ask_user_timeout_continues_the_conversation(agent_app, monkeypatch):
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还要继续吗？"})]),
+        AgentRequestResult(True, text="先按已有信息继续"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
+    agent_app.service.confirmation_timeout = 0.15
+    client = agent_app.client
+    client.post("/api/agent/message", json={"message": "开始翻译"})
+    pending = wait_snapshot(client, lambda snapshot: snapshot["confirmation"] is not None)["confirmation"]
+    assert pending["kind"] == "ask_user"
+    completed = wait_snapshot(client, lambda snapshot: snapshot["status"] == "idle")
+    tool = completed["messages"][-1]["tools"][0]
+    assert tool["success"] is True
+    assert tool["code"] == "ASK_USER_TIMEOUT"
+    assert tool["data"]["timed_out"] is True
+    assert completed["messages"][-1]["content"] == "先按已有信息继续"
+    assert completed["confirmation"] is None

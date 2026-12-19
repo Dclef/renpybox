@@ -8,6 +8,10 @@ export type AgentToolStatusKey =
   | 'agent_page_tool_status_stale'
   | 'agent_page_tool_status_failed';
 
+export function isAskUserConfirmation(confirmation: { kind?: string; name?: string } | null | undefined): boolean;
+
+export function askUserOptions(confirmation: { options?: unknown; arguments?: { options?: unknown } } | null | undefined): string[];
+
 export function toolStatusInfo(tool: { status?: string; code?: string } | null | undefined): { key: AgentToolStatusKey; tone: AgentToolTone };
 
 export type AgentPlanStatus = 'pending' | 'in_progress' | 'completed' | 'blocked' | 'skipped';
@@ -29,6 +33,40 @@ export function planSteps(tool: {
 } | null | undefined): AgentPlanStep[] | null;
 
 export function planProgress(steps: readonly { status?: string }[] | null | undefined): { done: number; total: number };
+
+export function planCurrentStep(steps: readonly { title?: string; status?: string }[] | null | undefined): AgentPlanStep | null;
+
+export function latestPlanSteps(messages: readonly { tools?: unknown[] }[] | null | undefined): AgentPlanStep[] | null;
+
+export function formatToolSeconds(seconds: unknown): string;
+
+export function toolArgSummary(args: Record<string, unknown> | null | undefined, limit?: number): string;
+
+export function latestAssistantMessage(messages: readonly { id?: string; role?: string; status?: string; error_code?: string }[] | null | undefined): { id?: string; role?: string; status?: string; error_code?: string } | null;
+
+export function canContinueAfterMaxIterations(input?: {
+  sessionStatus?: string;
+  connected?: boolean;
+  message?: { role?: string; status?: string; error_code?: string } | null;
+}): boolean;
+
+export interface AgentQueuedMessage {
+  id: string;
+  text: string;
+  attachments: unknown[];
+}
+
+export function enqueueAgentMessage(queue: readonly AgentQueuedMessage[] | null | undefined, item: { id?: string; text?: string; attachments?: unknown[] }): AgentQueuedMessage[];
+export function removeQueuedAgentMessage(queue: readonly AgentQueuedMessage[] | null | undefined, id: string): AgentQueuedMessage[];
+export function dequeueAgentMessage(queue: readonly AgentQueuedMessage[] | null | undefined): { next: AgentQueuedMessage | null; rest: AgentQueuedMessage[] };
+export function canAutoSendQueuedMessage(input?: {
+  connected?: boolean;
+  sessionStatus?: string;
+  confirmation?: unknown;
+  pending?: boolean;
+  paused?: boolean;
+  queueLength?: number;
+}): boolean;
 
 export function languageFromTlPath(path: string | null | undefined): string;
 
@@ -63,6 +101,8 @@ export interface AgentMetricsParts {
   totalTokens: string;
   cacheHitPercent: number | null;
   contextPercent: number;
+  lastRoundSeconds: number;
+  generationSeconds: number;
   hasData: boolean;
 }
 
@@ -76,4 +116,6 @@ export function metricsParts(metrics: {
   total_tokens?: number;
   cache_hit_rate?: number | null;
   context_percent?: number;
+  generation_seconds?: number;
+  rounds?: readonly { seconds?: number }[];
 } | null | undefined): AgentMetricsParts;

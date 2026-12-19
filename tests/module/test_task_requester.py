@@ -390,3 +390,79 @@ def test_quota_hint_distinguishes_access_errors_and_nonfree_providers():
     assert not requester._free_translation_quota_hint(RuntimeError("SSL connection timeout"))
     requester.platform["api_format"] = Base.APIFormat.OPENAI
     assert not requester._free_translation_quota_hint(RuntimeError("HTTP 429: too many requests"))
+
+
+def test_request_text_delegates_to_agent_requester(monkeypatch) -> None:
+    seen: dict = {}
+
+    class FakeAgentRequester:
+        def __init__(self, config, platform, thinking_level=None):
+            seen["config"] = config
+            seen["platform"] = platform
+            seen["thinking_level"] = thinking_level
+
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None):
+            seen["messages"] = messages
+            seen["on_text_delta"] = on_text_delta
+            seen["on_reasoning_delta"] = on_reasoning_delta
+            return SimpleNamespace(success=True, text="摘要")
+
+        def cancel(self):
+            seen["cancelled"] = True
+
+        def close(self):
+            seen["closed"] = True
+
+    monkeypatch.setattr("module.Agent.AgentRequester.AgentRequester", FakeAgentRequester)
+    requester = _openai_requester()
+    deltas: list[str] = []
+    result = requester.request_text(
+        [{"role": "user", "content": "压缩这段"}],
+        on_text_delta=deltas.append,
+    )
+
+    assert result.text == "摘要"
+    assert seen["messages"][0]["content"] == "压缩这段"
+    assert seen["on_text_delta"] is not None
+    assert requester._agent_requester is not None
+    requester.cancel_tools()
+    requester.close_tools()
+    assert seen.get("cancelled") is True
+    assert seen.get("closed") is True
+    assert requester._agent_requester is None
+
+
+def test_agent_service_summarize_uses_task_requester_request_text(monkeypatch) -> None:
+    from module.Agent.AgentService import AgentService
+    from module.Agent.types import AgentRequestResult
+
+    class FakeAgentRequester:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request_text(self, messages, **kwargs):
+            del kwargs
+            assert messages[0]["role"] == "system"
+            return AgentRequestResult(True, text="压缩摘要")
+
+        def cancel(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("module.Agent.AgentRequester.AgentRequester", FakeAgentRequester)
+    service = AgentService(config_loader=lambda: Config(), dispatcher=SimpleNamespace(tools={}))
+    service._requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+        },
+        0,
+    )
+
+    summary = service._summarize([{"role": "user", "content": "很长的历史"}])
+    assert summary == "压缩摘要"

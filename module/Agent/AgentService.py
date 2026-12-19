@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 EventCallback = Callable[[str, dict[str, Any]], None]
-ConfirmationCallback = Callable[[str, dict[str, Any]], bool | None]
+ConfirmationCallback = Callable[[str, dict[str, Any]], bool | str | None]
 
 
 def _user_content(text: str, images: list[AgentImage] | None) -> str | list[dict[str, Any]]:
@@ -102,6 +102,11 @@ class AgentService:
     POLLING_ITERATIONS_CEILING = 240
     # 工具参数被输出上限截断后允许模型自我纠正的次数；超过仍不收敛才判失败。
     MAX_TRUNCATION_RETRIES = 3
+    # 供应商回报上下文超长后，允许主动压缩并重试同一请求的次数。
+    MAX_CONTEXT_RETRIES = 2
+    # 实际 usage 相对字符估算的折算比例上下限，防止异常 usage 把预算打飞。
+    TOKEN_RATIO_MIN = 0.25
+    TOKEN_RATIO_MAX = 8.0
     # 摘要消息的标记键：裁剪时据它识别「这条不是真正的用户请求」，
     # 避免摘要被当成一个用户回合再次删掉。
     SUMMARY_FLAG = "summary"
@@ -161,6 +166,8 @@ class AgentService:
         # 本会话的有效批次上限（0 表示不限制，按模型容量推导）。
         # 工具参数被输出截断时对半压小，成功跑完一批后逐步回升。
         self._batch_ceiling = 0
+        # 实际输入 token / 字符估算 的折算比例。1.0 表示尚未用 usage 校准。
+        self._token_ratio = 1.0
 
     @staticmethod
     def _empty_metrics() -> dict[str, Any]:
@@ -173,6 +180,10 @@ class AgentService:
             "cached_tokens": 0,
             "cache_reported": 0,
             "elapsed_seconds": 0.0,
+            # 各次模型请求的生成耗时合计，不含工具执行与等待确认。
+            "generation_seconds": 0.0,
+            # 每轮模型请求：iteration / seconds / input_tokens / output_tokens。
+            "rounds": [],
         }
 
     def _begin_run_metrics(self) -> None:
@@ -216,14 +227,21 @@ class AgentService:
         """
 
         metrics = dict(self._metrics)
+        metrics["rounds"] = [
+            dict(item) for item in (metrics.get("rounds") or []) if isinstance(item, dict)
+        ]
         elapsed = float(metrics.get("elapsed_seconds", 0.0) or 0.0)
         if self._run_started_at:
             elapsed += max(0.0, time.monotonic() - self._run_started_at)
+        generation = float(metrics.get("generation_seconds", 0.0) or 0.0)
         output_tokens = int(metrics.get("output_tokens", 0) or 0)
         input_tokens = int(metrics.get("input_tokens", 0) or 0)
         cached_tokens = int(metrics.get("cached_tokens", 0) or 0)
         metrics["elapsed_seconds"] = round(elapsed, 3)
-        metrics["tokens_per_second"] = round(output_tokens / elapsed, 2) if elapsed > 0 else 0.0
+        metrics["generation_seconds"] = round(generation, 3)
+        # 吞吐按生成时间算；旧会话没有 generation_seconds 时回退到墙钟口径。
+        denom = generation if generation > 0 else elapsed
+        metrics["tokens_per_second"] = round(output_tokens / denom, 2) if denom > 0 else 0.0
         metrics["total_tokens"] = input_tokens + output_tokens
         metrics["cache_hit_rate"] = (
             round(cached_tokens / input_tokens, 4)
@@ -254,6 +272,8 @@ class AgentService:
         self._run_started_at = 0.0
         # 批次上限是会话内状态，新建任务必须一并清掉。
         self._batch_ceiling = 0
+        # 校准比例跟当前会话的真实 usage 绑定，新建任务必须回到未校准。
+        self._token_ratio = 1.0
 
     def _current_batch_ceiling_hint(self) -> int:
         """截断时用来对半压小的基准值：已有上限就沿用，否则取按模型推导的批次容量。"""
@@ -315,8 +335,33 @@ class AgentService:
                         restored[key] = 0
                     else:
                         restored[key] = raw
+                elif isinstance(value, list):
+                    restored[key] = self._restore_rounds(raw)
         self._metrics = restored
         self._run_started_at = 0.0
+        # 校准比例不进持久化 metrics：恢复后的历史未必对应上一次请求的 usage。
+        self._token_ratio = 1.0
+
+    @staticmethod
+    def _restore_rounds(raw: Any) -> list[dict[str, Any]]:
+        """恢复每轮耗时列表；脏条目丢弃，缺字段的旧数据按空列表处理。"""
+
+        if not isinstance(raw, list):
+            return []
+        rounds: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rounds.append({
+                    "iteration": int(item.get("iteration") or 0),
+                    "seconds": float(item.get("seconds") or 0.0),
+                    "input_tokens": int(item.get("input_tokens") or 0),
+                    "output_tokens": int(item.get("output_tokens") or 0),
+                })
+            except (TypeError, ValueError):
+                continue
+        return rounds
 
     def _close_requester(self) -> None:
         requester = self._requester
@@ -435,6 +480,7 @@ class AgentService:
         tool_name = str(name or "")
         tool = self.dispatcher.tools.get(tool_name)
         localizer = Localizer.get()
+        tool_seconds = 0.0
         if tool is None:
             tool_result = ToolResult(
                 False,
@@ -468,7 +514,7 @@ class AgentService:
                     code="USER_CANCELLED",
                 )
             else:
-                tool_result = self.dispatcher.execute(
+                tool_result, tool_seconds = self._execute_tool_timed(
                     tool_name,
                     {},
                     confirmed=True,
@@ -477,12 +523,16 @@ class AgentService:
                     progress_callback=self._progress_callback(callback),
                 )
 
+        limit = tool.result_limit if tool is not None and tool.result_limit else self.result_limit
+        tool_result.model_message(limit)
         detail = {
             "name": tool_name,
             "success": tool_result.success,
             "code": tool_result.code,
             "message": tool_result.message,
             "data": tool_result.data,
+            "seconds": tool_seconds,
+            "truncated": bool(tool_result.truncated),
         }
         self._emit(callback, "tool_done", detail)
         return AgentRunResult(
@@ -570,18 +620,162 @@ class AgentService:
                 usable_tokens = 0
             self.max_iterations = max(8, min(32, usable_tokens // 16000))
 
-    def _estimate_tokens(self, messages: list[dict[str, Any]] | None = None) -> int:
-        """按字符数折算 token 估算，用于判断上下文是否真的快满了。
-
-        字符口径对中英混排偏差很大（英文约 4 字符/token、中文接近 1 字符/token），
-        这也是之前只看字符数容易误判的原因。
-        """
+    def _raw_token_estimate(self, messages: list[dict[str, Any]] | None = None) -> int:
+        """未校准的字符折算：chars / CHARS_PER_TOKEN。"""
 
         from module.Agent.ModelBudget import CHARS_PER_TOKEN
 
         target = self.messages if messages is None else messages
         chars = sum(_message_chars(message) for message in target)
         return int(chars / CHARS_PER_TOKEN) if CHARS_PER_TOKEN > 0 else chars
+
+    def _estimate_tokens(self, messages: list[dict[str, Any]] | None = None) -> int:
+        """按字符数折算 token 估算，用于判断上下文是否真的快满了。
+
+        字符口径对中英混排偏差很大（英文约 4 字符/token、中文接近 1 字符/token），
+        这也是之前只看字符数容易误判的原因。成功请求带回输入 token 后，
+        再用实际 usage 校准这个折算比例。
+        """
+
+        raw = self._raw_token_estimate(messages)
+        ratio = float(self._token_ratio or 1.0)
+        if ratio <= 0:
+            ratio = 1.0
+        return max(0, int(raw * ratio))
+
+    def _calibrate_token_estimate(
+        self,
+        messages: list[dict[str, Any]],
+        usage: dict[str, int] | None,
+    ) -> None:
+        """用本次成功请求的实际输入 token 校准字符估算。
+
+        比例 = 实际 input_tokens / 未校准字符估算，再 clamp 到合理区间。
+        """
+
+        if not isinstance(usage, dict):
+            return
+        try:
+            actual = int(usage.get("input_tokens", 0) or 0)
+        except (TypeError, ValueError):
+            return
+        if actual <= 0:
+            return
+        raw = max(1, self._raw_token_estimate(messages))
+        ratio = actual / raw
+        self._token_ratio = min(self.TOKEN_RATIO_MAX, max(self.TOKEN_RATIO_MIN, ratio))
+
+    def _usage_amount(self, usage: dict[str, int] | None, name: str) -> int:
+        if not isinstance(usage, dict):
+            return 0
+        try:
+            return max(0, int(usage.get(name, 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _record_generation_round(
+        self,
+        *,
+        iteration: int,
+        seconds: float,
+        usage: dict[str, int] | None,
+    ) -> None:
+        """记下一次模型请求的生成耗时与本轮 token。"""
+
+        elapsed = round(max(0.0, float(seconds)), 3)
+        self._metrics["generation_seconds"] = round(
+            float(self._metrics.get("generation_seconds", 0.0) or 0.0) + elapsed,
+            3,
+        )
+        rounds = self._metrics.get("rounds")
+        if not isinstance(rounds, list):
+            rounds = []
+            self._metrics["rounds"] = rounds
+        rounds.append({
+            "iteration": int(iteration),
+            "seconds": elapsed,
+            "input_tokens": self._usage_amount(usage, "input_tokens"),
+            "output_tokens": self._usage_amount(usage, "output_tokens"),
+        })
+
+    def _execute_tool_timed(self, *args: Any, **kwargs: Any) -> tuple[ToolResult, float]:
+        """执行工具并返回耗时秒数，供工具卡展示。"""
+
+        started = time.monotonic()
+        result = self.dispatcher.execute(*args, **kwargs)
+        return result, round(max(0.0, time.monotonic() - started), 3)
+
+    @staticmethod
+    def _ask_user_options(raw: Any) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        options: list[str] = []
+        for item in raw:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            options.append(text)
+            if len(options) >= 5:
+                break
+        return options
+
+    def _handle_ask_user(
+        self,
+        call: Any,
+        confirmation_callback: ConfirmationCallback | None,
+        cancel_event: threading.Event | None,
+        callback: EventCallback | None,
+    ) -> ToolResult:
+        """拦截 ask_user：向用户提问并等待回答；超时后让模型继续推进。"""
+
+        arguments = call.arguments if isinstance(getattr(call, "arguments", None), dict) else {}
+        question = str(arguments.get("question") or "").strip()
+        options = self._ask_user_options(arguments.get("options"))
+        self._emit(callback, "tool_start", {
+            "name": "ask_user",
+            "arguments": arguments,
+        })
+        if not question:
+            return ToolResult(
+                False,
+                Localizer.get().agent_ask_user_question_required,
+                code="INVALID_TOOL_ARGUMENTS",
+            )
+        if self._is_cancelled(cancel_event):
+            return ToolResult(False, self._cancelled_message(), code="USER_CANCELLED")
+        payload = {
+            "kind": "ask_user",
+            "name": "ask_user",
+            "arguments": arguments,
+            "question": question,
+            "options": options,
+        }
+        reply: bool | str | None
+        if confirmation_callback is None:
+            reply = None
+        else:
+            reply = confirmation_callback("ask_user", payload)
+        if self._is_cancelled(cancel_event) or reply is False:
+            return ToolResult(False, self._cancelled_message(), code="USER_CANCELLED")
+        if reply is None or reply is True:
+            return ToolResult(
+                True,
+                Localizer.get().agent_ask_user_timeout,
+                data={"answer": None, "timed_out": True},
+                code="ASK_USER_TIMEOUT",
+            )
+        answer = str(reply)
+        if not answer.strip():
+            return ToolResult(
+                True,
+                Localizer.get().agent_ask_user_empty_answer,
+                data={"answer": answer},
+            )
+        return ToolResult(
+            True,
+            Localizer.get().agent_ask_user_answered.format(answer=answer),
+            data={"answer": answer},
+        )
 
     def _usable_tokens(self) -> int:
         """本轮可用的输入预算；取不到时按 max_context_chars 折算。"""
@@ -617,15 +811,27 @@ class AgentService:
         ]
         # 摘要只看文字。替换发生在副本上，不改已经发给模型的原消息。
         payload.extend(_summary_chunk(chunk))
+        started = time.monotonic()
         try:
             result = self._requester.request_text(payload)
         except Exception as exc:  # noqa: BLE001 - 摘要失败必须可降级
+            self._record_generation_round(
+                iteration=int(self._metrics.get("iterations", 0) or 0),
+                seconds=time.monotonic() - started,
+                usage=None,
+            )
             LogManager.get().warning(f"Agent 上下文摘要请求失败：{exc}")
             return ""
+        self._record_generation_round(
+            iteration=int(self._metrics.get("iterations", 0) or 0),
+            seconds=time.monotonic() - started,
+            usage=result.usage,
+        )
         if not result.success:
             return ""
         # 摘要本身也是一次真实消耗，必须计入用量，否则界面的吞吐与总量对不上。
         self._accumulate_usage(result.usage)
+        # 摘要请求的消息集与主对话不同，不用它校准主会话的 token 比例。
         return str(result.text or "").strip()
 
     def _compact(self) -> bool:
@@ -721,6 +927,46 @@ class AgentService:
             return False
         del self.messages[start + 1:boundary]
         return True
+
+    def _latest_summary_text(self) -> str:
+        for message in self.messages:
+            if isinstance(message, dict) and message.get(self.SUMMARY_FLAG):
+                return str(message.get("content") or "")
+        return ""
+
+    def _shrink_context_after_overflow(self) -> dict[str, Any]:
+        """供应商已报上下文超长时强制压缩，即使本地预算判断尚未成立。
+
+        优先摘要较早回合；摘要失败或不够时丢掉较早回合，只剩当前回合再丢掉
+        回合内较早的工具往返。system、摘要消息和当前用户最新诉求都保留。
+        """
+
+        before = self._context_size()
+        if self._requester is not None and self._compact():
+            return {
+                "shrunk": True,
+                "strategy": "summary",
+                "summary": self._latest_summary_text(),
+            }
+        user_indices = [
+            index
+            for index, message in enumerate(self.messages)
+            if message.get("role") == "user" and not message.get(self.SUMMARY_FLAG)
+        ]
+        if len(user_indices) >= 2:
+            del self.messages[user_indices[0]:user_indices[1]]
+            return {
+                "shrunk": self._context_size() < before,
+                "strategy": "drop_turn",
+                "summary": self._latest_summary_text(),
+            }
+        if self._trim_within_turn():
+            return {
+                "shrunk": True,
+                "strategy": "drop_tool_round",
+                "summary": self._latest_summary_text(),
+            }
+        return {"shrunk": False, "strategy": "", "summary": ""}
 
     def _finalize(self, result: AgentRunResult) -> AgentRunResult:
         # 本轮结束即冻结计时：否则界面空闲时 tok/s 会随时间不断衰减，
@@ -865,6 +1111,7 @@ class AgentService:
         long_iterations = 0
         polling_iterations = 0
         truncated = 0
+        context_retries = 0
         while iteration < self.max_iterations:
             iteration_results: list[ToolResult] = []
             # 会话级累计：追问时数字继续往上加，而不是从 1 重新数。
@@ -879,6 +1126,8 @@ class AgentService:
                     code="CANCELLED",
                 ))
             self._emit(callback, "request", {"iteration": iteration + 1})
+            request_started = time.monotonic()
+            sent_messages = list(self.messages)
             if callback is None:
                 result = self._requester.request_tools(
                     self.messages,
@@ -907,9 +1156,40 @@ class AgentService:
                 # 某些兼容端点只在最终响应中提供 reasoning_content。
                 if result.success and result.reasoning and not reasoning_seen:
                     emit_reasoning(result.reasoning)
+            self._record_generation_round(
+                iteration=iteration + 1,
+                seconds=time.monotonic() - request_started,
+                usage=result.usage,
+            )
             # 用量按每次请求累加（失败的响应通常也带 usage，计入更接近真实消耗）。
             self._accumulate_usage(result.usage)
+            if result.success:
+                self._calibrate_token_estimate(sent_messages, result.usage)
             if not result.success:
+                # 供应商已经报上下文超长：本地估算可能仍偏乐观，必须主动压缩再重试。
+                if result.error_code == "CONTEXT_LENGTH_EXCEEDED":
+                    if context_retries < self.MAX_CONTEXT_RETRIES:
+                        shrink = self._shrink_context_after_overflow()
+                        if shrink.get("shrunk"):
+                            context_retries += 1
+                            self._emit(callback, "context_compacted", {
+                                "code": "CONTEXT_LENGTH_EXCEEDED",
+                                "message": Localizer.get().agent_context_compacted,
+                                "retries": context_retries,
+                                "strategy": shrink.get("strategy") or "",
+                                "summary": shrink.get("summary") or "",
+                            })
+                            continue
+                    self._emit(callback, "error", {
+                        "code": result.error_code,
+                        "message": result.error_message,
+                    })
+                    return self._finalize(AgentRunResult(
+                        False,
+                        result.error_message,
+                        data={"events": details},
+                        code=result.error_code,
+                    ))
                 # 输出被 max_tokens 截断属于可自愈错误：模型只要降低单次条目数就能
                 # 继续。以前这里直接终止，模型连「为什么失败」都看不到，只能一直报
                 # 同一句「缺少必填参数」。把原因作为工具结果喂回去让它自己收敛。
@@ -957,12 +1237,22 @@ class AgentService:
             self.messages.append(self._assistant_message(result))
             for call_index, call in enumerate(result.tool_calls):
                 tool = self.dispatcher.tools.get(call.name)
+                tool_seconds = 0.0
                 if self._is_cancelled(cancel_event):
                     tool_result = ToolResult(
                         False,
                         self._cancelled_message(),
                         code="USER_CANCELLED",
                     )
+                elif call.name == "ask_user":
+                    started = time.monotonic()
+                    tool_result = self._handle_ask_user(
+                        call,
+                        confirmation_callback,
+                        cancel_event,
+                        callback,
+                    )
+                    tool_seconds = round(max(0.0, time.monotonic() - started), 3)
                 elif tool is not None and tool.requires_confirmation:
                     confirmation = {
                         "name": call.name,
@@ -1017,7 +1307,7 @@ class AgentService:
                                     code="USER_CANCELLED",
                                 )
                             else:
-                                tool_result = self.dispatcher.execute(
+                                tool_result, tool_seconds = self._execute_tool_timed(
                                     call.name,
                                     call.arguments,
                                     confirmed=True,
@@ -1030,7 +1320,7 @@ class AgentService:
                         "name": call.name,
                         "arguments": call.arguments,
                     })
-                    tool_result = self.dispatcher.execute(
+                    tool_result, tool_seconds = self._execute_tool_timed(
                         call.name,
                         call.arguments,
                         cancel_check=self._cancel_check,
@@ -1084,6 +1374,8 @@ class AgentService:
                     "code": tool_result.code,
                     "message": tool_result.message,
                     "data": tool_result.data,
+                    "seconds": tool_seconds,
+                    "truncated": bool(tool_result.truncated),
                 }
                 details.append(detail)
                 self._emit(callback, "tool_done", detail)

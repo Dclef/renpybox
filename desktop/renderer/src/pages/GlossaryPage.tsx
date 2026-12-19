@@ -5,7 +5,7 @@ import { Check, Copy, FileJson, FileSpreadsheet, FileText, Plus, Search } from '
 
 import { cancelJob, charactersFromGlossary, request } from '../api';
 import { DataSheet, type DataSheetEditTarget } from '../components/DataSheet';
-import { checkpointScanRequestBody, glossaryConvertDoneMessage, glossaryScanOutcome } from '../glossaryView.mjs';
+import { checkpointScanRequestBody, glossaryCaseConflictIndexes, glossaryConvertDoneMessage, glossaryScanOutcome } from '../glossaryView.mjs';
 import { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } from '../glossarySelection.mjs';
 import { applyTranslate, translateSnapshotsMatch, translateTargetRows } from '../glossaryTranslate.mjs';
 import type { RowSelectionState } from '../glossarySelection.mjs';
@@ -764,6 +764,7 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
     .map((row, index) => ({ row, index }))
     .filter(({ row }) => `${row.src} ${row.dst} ${displayType(row)} ${noteOf(row)}`.toLowerCase().includes(query.toLowerCase()));
   const candidateCount = rows.filter((row) => row.candidate).length;
+  const caseConflicts = glossaryCaseConflictIndexes(rows);
   const emptyText = busy ? '正在读取词库…' : query ? '没有匹配的词条' : '词库为空，新增或导入词条开始整理';
   const jobResult = job?.result && typeof job.result === 'object' ? job.result : null;
 
@@ -919,7 +920,12 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
           editRequest={editRequest}
           onEditRequestConsumed={() => setEditRequest(null)}
           columns={[
-            { key: 'src', title: t('sheet_src'), width: '22%', editKey: 'src', render: ({ row }) => row.src },
+            { key: 'src', title: t('sheet_src'), width: '22%', editKey: 'src', render: ({ row, index }) => (
+              <span className="rb-term-marks">
+                {row.src}
+                {caseConflicts.has(index) ? <Tag color="warning" title={t('lexicon_case_conflict_hint')}>{t('lexicon_case_conflict')}</Tag> : null}
+              </span>
+            ) },
             { key: 'dst', title: t('sheet_dst'), width: '22%', editKey: 'dst', render: ({ row }) => row.dst },
             { key: 'type', title: t('sheet_category'), width: '14%', editKey: 'type', render: ({ row }) => (
               <span className="rb-term-marks">

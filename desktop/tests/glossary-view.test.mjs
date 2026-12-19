@@ -17,6 +17,7 @@ import {
   readApiError,
   estimateDialogActions,
   glossaryConvertDoneMessage,
+  glossaryCaseConflictIndexes,
 } from '../renderer/src/glossaryView.mjs';
 
 test('零候选且 written=false：不覆盖草稿、不标脏、无警告', () => {
@@ -454,6 +455,23 @@ test('转角色卡结果在 non_character_selected>0 时追加提示', () => {
     glossaryConvertDoneMessage('新增 {added}，更新 {updated}，跳过 {skipped}', '其中 {count} 条不是角色类型，也一并转换了', { added: 1, updated: 0, skipped: 0, non_character_selected: 0 }),
     '新增 1，更新 0，跳过 0',
   );
+});
+
+test('术语表大小写冲突：忽略大小写同组且敏感设置或译文不一致时标记', () => {
+  const rows = [
+    { src: 'Alice', dst: '爱丽丝', case_sensitive: false },
+    { src: 'alice', dst: '爱丽丝', case_sensitive: false },
+    { src: 'Bob', dst: '鲍勃', case_sensitive: true },
+    { src: 'Bob', dst: '鲍伯', case_sensitive: true },
+    { src: 'Carol', dst: '卡萝', case_sensitive: false },
+    { src: '  ', dst: '空', case_sensitive: false },
+    { src: 'Dave', dst: '戴夫', case_sensitive: false },
+    { src: 'Dave', dst: '戴夫', case_sensitive: true },
+  ];
+  const conflicts = glossaryCaseConflictIndexes(rows);
+  assert.deepEqual([...conflicts].sort((a, b) => a - b), [0, 1, 2, 3, 6, 7]);
+  assert.equal(conflicts.has(4), false);
+  assert.equal(conflicts.has(5), false);
 });
 
 

@@ -1021,6 +1021,14 @@ class LocalizerEN(LocalizerZH):
     agent_tool_list_llm_traces_description: str = "List recent LLM call traces filtered by caller or status to diagnose issues."
     agent_tool_get_llm_trace_description: str = "Inspect full chunk preview, full thinking text, raw response, and warning reason for one LLM trace."
     agent_tool_update_agent_plan_description: str = "Record or update the multi-step execution checklist for the current task."
+    agent_tool_ask_user_description: str = (
+        "Ask the user a question to clarify requirements or get a decision. "
+        "Use it only when necessary information is missing, and keep the question specific and short. "
+        "The user may not answer before the timeout; if that happens, continue with what you already know."
+    )
+    agent_tool_ask_user_question_description: str = "The question to ask the user."
+    agent_tool_ask_user_options_description: str = "Optional suggested choices (1-5). The user may also type a free-form answer."
+    agent_tool_ask_user_direct_call: str = "ask_user must be handled by the session so the user can answer; it cannot run directly."
 
     # Agent runtime
     agent_request_schema_only: str = "Schema only."
@@ -1033,6 +1041,8 @@ class LocalizerEN(LocalizerZH):
     agent_request_failed_detail: str = "Agent request failed: {reason}"
     agent_error_more: str = " ({count} more warnings; expand to view all)"
     agent_request_rate_limited: str = "Rate limited by the provider; retries with backoff still failed. Please try again later."
+    agent_request_context_length: str = "The conversation exceeds the model context window and must be compacted before retrying."
+    agent_context_compacted: str = "The context was too long; earlier turns were compacted and the request will be retried."
     agent_tool_arguments_must_be_object: str = "Tool arguments must be a JSON object."
     agent_tool_undeclared_arguments: str = "Undeclared arguments: {names}."
     agent_tool_missing_arguments: str = "Missing required arguments: {names}."
@@ -1111,6 +1121,13 @@ class LocalizerEN(LocalizerZH):
     agent_api_not_set: str = "The Agent API is not set."
     agent_reply_empty: str = "The Agent did not return any displayable content."
     agent_confirmation_timeout: str = "Confirmation timed out. The tool was not run."
+    agent_ask_user_question_required: str = "The question cannot be empty."
+    agent_ask_user_timeout: str = (
+        "The user did not answer in time. Continue with the information you already have; "
+        "if you still need a decision, say so in the final reply."
+    )
+    agent_ask_user_answered: str = "User answer: {answer}"
+    agent_ask_user_empty_answer: str = "The user submitted an empty answer."
     agent_project_changed: str = "The project changed. Review the operation and confirm it again."
     agent_max_iterations: str = "The Agent reached the maximum number of tool rounds and stopped."
     agent_project_not_set_ask: str = "No project is set. Ask the user for the game folder, then call set_project."
@@ -1213,26 +1230,29 @@ class LocalizerEN(LocalizerZH):
     # Agent-owned translation
     agent_tool_read_translation_batch_description: str = (
         "Read a batch of entries. mode=translate (default) returns untranslated entries. Each item has "
-        "an id, the source text src, an optional name_src (character name), and text_type. mode=polish "
-        "returns already-translated entries and adds the existing translation dst and name_dst, so you "
-        "can polish existing work against the source. Entries come from the project's translation cache "
-        "and are the same data the translation engine uses. An empty batch means everything is done "
+        "an id, the source text src, a source fingerprint src_fp, an optional name_src (character name), "
+        "and text_type. mode=polish returns already-translated entries and adds the existing translation "
+        "dst and name_dst, so you can polish existing work against the source. Echo src_fp unchanged when "
+        "writing back; a changed source will reject that row. Entries come from the project's translation "
+        "cache and are the same data the translation engine uses. An empty batch means everything is done "
         "for that mode, or text has not been extracted yet."
     )
     agent_tool_write_translation_batch_description: str = (
         "Write translations back to the project: into the cache, through the project's quality "
         "checks (markup preservation, glossary, similarity), and into the .rpy files under the "
         "translation output folder. Ids must come from read_translation_batch, and mode must match the "
-        "read call: translate marks entries translated, polish marks them polished. Entries that fail "
-        "quality checks are reset to untranslated and counted as failed; they are not written. This "
-        "writes the translation workspace, not the game folder; apply_translation is still required "
-        "to put translations into the game."
+        "read call: translate marks entries translated, polish marks them polished. If a row includes "
+        "src_fp, it is compared with the current source fingerprint and rejected on mismatch. Rows "
+        "without src_fp still write as before. Entries that fail quality checks are reset to untranslated "
+        "and counted as failed; they are not written. This writes the translation workspace, not the "
+        "game folder; apply_translation is still required to put translations into the game."
     )
     agent_translate_batch_param_description: str = "Maximum entries to return; omit it to let the current model's output capacity decide."
     agent_translate_max_chars_param_description: str = "Source character budget for the batch; omit it to let the current model's context capacity decide."
     agent_translate_translations_param_description: str = (
         "Array of objects. Each object holds the id from read_translation_batch, a dst field "
-        "(the translation), and an optional name_dst field (character name translation)."
+        "(the translation), and optional name_dst (character name translation) and src_fp "
+        "(the source fingerprint returned by read_translation_batch)."
     )
     agent_translate_output_missing: str = "No translation output folder is set. Set the project and extract text first."
     agent_translate_cache_failed: str = "Failed to read the translation cache: {detail}"
