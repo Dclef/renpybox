@@ -141,6 +141,9 @@ class Config():
     # 用户在解包确认框勾选「不再询问」后，Agent 解包跳过确认对话框。
     # 服务端仍会核对确认上下文快照，项目变化时照样拒绝执行。
     agent_unpack_auto_confirm: bool = False
+    # 开启后，所有 requires_confirmation 工具自动放行，不再弹确认卡。
+    # ask_user 问答不受影响。默认关闭，保持现有确认流程。
+    agent_full_access: bool = False
     # ask_user 等待用户回答的秒数；与工具确认超时相互独立。
     agent_ask_user_timeout: int = 300
     platforms: list[dict[str, Any]] = None

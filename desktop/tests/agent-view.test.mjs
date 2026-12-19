@@ -318,3 +318,20 @@ test('ask_user 文案走 i18n，中英文都有', () => {
   }
 });
 
+test('完全权限设置开关与中英文案对齐', () => {
+  const zh = fs.readFileSync(new URL('../renderer/src/i18n/zh.ts', import.meta.url), 'utf8');
+  const en = fs.readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');
+  const page = fs.readFileSync(new URL('../renderer/src/pages/AgentPage.tsx', import.meta.url), 'utf8');
+  for (const key of [
+    'agent_page_settings_full_access',
+    'agent_page_settings_full_access_hint',
+  ]) {
+    assert.match(zh, new RegExp(`\\b${key}:`));
+    assert.match(en, new RegExp(`\\b${key}:`));
+  }
+  assert.match(page, /values\.agent_full_access === true/);
+  assert.match(page, /state\.setSetting\('agent_full_access', event\.target\.checked\)/);
+  assert.match(page, /t\('agent_page_settings_full_access'\)/);
+  assert.match(page, /t\('agent_page_settings_full_access_hint'\)/);
+});
+
