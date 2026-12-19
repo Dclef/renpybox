@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -393,19 +394,65 @@ def run_project_extraction(
     return ToolResult(True, message, data=data)
 
 
-def translation_status(
-    *,
-    config_loader: ConfigLoader | None = None,
-) -> ToolResult:
-    """只读查询当前翻译引擎与项目进度，不修改文件也不占用引擎。"""
+_STATUS_WAIT_MAX = 30.0
+_STATUS_WAIT_POLL = 0.25
+_STATUS_WAIT_SLICE = 0.1
 
-    localizer = Localizer.get()
-    config = config_loader() if config_loader is not None else Config().load()
-    paths = RenpyProjectPaths.from_config(config)
-    if paths is None or not paths.game_dir.is_dir():
-        return ToolResult(False, localizer.agent_project_not_set, code="PROJECT_NOT_SET")
 
-    data = _translation_state_snapshot(config)
+def _clamp_wait_seconds(value: Any) -> float:
+    try:
+        seconds = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if seconds != seconds:  # NaN
+        return 0.0
+    return max(0.0, min(_STATUS_WAIT_MAX, seconds))
+
+
+def _status_watch_key(data: dict[str, Any]) -> tuple[Any, ...]:
+    progress = data.get("progress") if isinstance(data.get("progress"), dict) else {}
+    running = data.get("running") if isinstance(data.get("running"), dict) else {}
+    return (
+        data.get("engine_status"),
+        data.get("untranslated_count"),
+        progress.get("line"),
+        progress.get("total_line"),
+        progress.get("percent"),
+        running.get("running"),
+        data.get("project_status"),
+        data.get("cache_ready"),
+        data.get("stop_barrier"),
+        data.get("single_tasks"),
+    )
+
+
+def _status_worth_waiting(data: dict[str, Any]) -> bool:
+    status = str(data.get("engine_status") or "")
+    if status and status != Engine.Status.IDLE.value:
+        return True
+    running = data.get("running") if isinstance(data.get("running"), dict) else {}
+    try:
+        running_count = int(running.get("running") or 0)
+    except (TypeError, ValueError):
+        running_count = 0
+    if running_count > 0:
+        return True
+    return bool(data.get("stop_barrier") or data.get("single_tasks"))
+
+
+def _sleep_until(deadline: float, cancel_check: Callable[[], bool] | None) -> bool:
+    """分片睡眠；被取消时返回 True。"""
+
+    while True:
+        if cancel_check is not None and cancel_check():
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(_STATUS_WAIT_SLICE, remaining))
+
+
+def _translation_status_message(localizer: Any, data: dict[str, Any]) -> str:
     message = localizer.agent_translation_status_ready.format(
         engine_status=data["engine_status"],
         untranslated_count=data["untranslated_count"],
@@ -413,7 +460,67 @@ def translation_status(
     candidates = data.get("quality_candidates") or {}
     if int(candidates.get("polish") or 0) > 0:
         message = f"{message} {localizer.agent_quality_candidates_ready.format(polish=candidates.get('polish', 0), proofread=candidates.get('proofread', 0))}"
-    return ToolResult(True, message, data=data)
+    return message
+
+
+def translation_status(
+    *,
+    config_loader: ConfigLoader | None = None,
+    wait_seconds: float | int = 0,
+    __cancel_check__: Callable[[], bool] | None = None,
+) -> ToolResult:
+    """只读查询当前翻译引擎与项目进度，不修改文件也不占用引擎。
+
+    ``wait_seconds`` 为 0 时立即返回，行为与旧版完全一致。大于 0 时，
+    若引擎仍在跑就按短间隔重取快照，直到关键字段变化、等到上限或被取消。
+    """
+
+    localizer = Localizer.get()
+    config = config_loader() if config_loader is not None else Config().load()
+    paths = RenpyProjectPaths.from_config(config)
+    if paths is None or not paths.game_dir.is_dir():
+        return ToolResult(False, localizer.agent_project_not_set, code="PROJECT_NOT_SET")
+
+    wait = _clamp_wait_seconds(wait_seconds)
+    data = _translation_state_snapshot(config)
+    if wait <= 0:
+        return ToolResult(True, _translation_status_message(localizer, data), data=data)
+
+    started = time.monotonic()
+    first_key = _status_watch_key(data)
+    changed = False
+    cancelled = False
+    if _status_worth_waiting(data):
+        deadline = started + wait
+        while time.monotonic() < deadline:
+            remaining = min(_STATUS_WAIT_POLL, deadline - time.monotonic())
+            if remaining <= 0:
+                break
+            if _sleep_until(time.monotonic() + remaining, __cancel_check__):
+                cancelled = True
+                break
+            data = _translation_state_snapshot(config)
+            if _status_watch_key(data) != first_key:
+                changed = True
+                break
+            if not _status_worth_waiting(data):
+                changed = True
+                break
+
+    waited = round(max(0.0, time.monotonic() - started), 3)
+    payload = dict(data)
+    payload["wait_seconds"] = wait
+    payload["waited_seconds"] = waited
+    payload["changed"] = changed
+    if cancelled:
+        payload["cancelled"] = True
+        return ToolResult(
+            False,
+            localizer.agent_tool_cancelled,
+            data=payload,
+            code="CANCELLED",
+        )
+    return ToolResult(True, _translation_status_message(localizer, data), data=payload)
 
 
 def refresh_replace_fallback(

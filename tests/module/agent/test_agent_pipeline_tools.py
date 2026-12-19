@@ -254,6 +254,130 @@ def test_translation_status_while_engine_is_translating(tmp_path, monkeypatch) -
     assert result.data["running"]["running"] == 2
     assert result.data["progress"]["line"] == 5
     assert result.data["progress"]["percent"] == 50.0
+    assert "wait_seconds" not in result.data
+    assert "changed" not in result.data
+
+
+def test_translation_status_wait_zero_matches_immediate_snapshot(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "Game"
+    (root / "game").mkdir(parents=True)
+    config = _config_for(root)
+    fake_engine = _FakeEngine(status=Engine.Status.TRANSLATING)
+    fake_engine.translator = SimpleNamespace(
+        extras={"progress": {"line": 5, "total_line": 10}},
+    )
+    monkeypatch.setattr(Engine, "get", lambda: fake_engine)
+    monkeypatch.setattr(
+        "module.Agent.tools.pipeline_tools.resolve_translation_output",
+        lambda _config: None,
+    )
+
+    immediate = translation_status(config_loader=lambda: config)
+    waited = translation_status(config_loader=lambda: config, wait_seconds=0)
+
+    assert immediate.success is True
+    assert waited.success is True
+    assert waited.data == immediate.data
+    assert "waited_seconds" not in waited.data
+
+
+def _status_snapshot(**overrides):
+    data = {
+        "engine_status": Engine.Status.TRANSLATING.value,
+        "running": {"running": 1, "max": 8},
+        "progress": {"line": 1, "total_line": 10, "percent": 10.0},
+        "untranslated_count": 9,
+        "cache_ready": False,
+        "project_status": Engine.Status.TRANSLATING.value,
+        "stop_barrier": False,
+        "single_tasks": False,
+        "quality_candidates": {"polish": 0, "proofread": 0, "total": 0},
+    }
+    data.update(overrides)
+    return data
+
+
+def test_translation_status_wait_returns_when_progress_changes(tmp_path, monkeypatch) -> None:
+    import time
+
+    import module.Agent.tools.pipeline_tools as pipeline_tools
+
+    root = tmp_path / "Game"
+    (root / "game").mkdir(parents=True)
+    config = _config_for(root)
+    calls = {"n": 0}
+
+    def fake_snapshot(_config):
+        calls["n"] += 1
+        line = 1 if calls["n"] == 1 else 4
+        return _status_snapshot(progress={"line": line, "total_line": 10, "percent": line * 10.0})
+
+    monkeypatch.setattr(pipeline_tools, "_translation_state_snapshot", fake_snapshot)
+    started = time.monotonic()
+    result = translation_status(config_loader=lambda: config, wait_seconds=5)
+    elapsed = time.monotonic() - started
+
+    assert result.success is True
+    assert result.data["changed"] is True
+    assert result.data["progress"]["line"] == 4
+    assert result.data["wait_seconds"] == 5
+    assert result.data["waited_seconds"] < 2
+    assert elapsed < 2
+
+
+def test_translation_status_wait_times_out_when_unchanged(tmp_path, monkeypatch) -> None:
+    import time
+
+    import module.Agent.tools.pipeline_tools as pipeline_tools
+
+    root = tmp_path / "Game"
+    (root / "game").mkdir(parents=True)
+    config = _config_for(root)
+    monkeypatch.setattr(
+        pipeline_tools,
+        "_translation_state_snapshot",
+        lambda _config: _status_snapshot(),
+    )
+    started = time.monotonic()
+    result = translation_status(config_loader=lambda: config, wait_seconds=0.4)
+    elapsed = time.monotonic() - started
+
+    assert result.success is True
+    assert result.data["changed"] is False
+    assert result.data["wait_seconds"] == 0.4
+    assert result.data["waited_seconds"] >= 0.3
+    assert elapsed >= 0.3
+    assert elapsed < 2
+
+
+def test_translation_status_wait_skips_when_engine_idle(tmp_path, monkeypatch) -> None:
+    import time
+
+    import module.Agent.tools.pipeline_tools as pipeline_tools
+
+    root = tmp_path / "Game"
+    (root / "game").mkdir(parents=True)
+    config = _config_for(root)
+    monkeypatch.setattr(
+        pipeline_tools,
+        "_translation_state_snapshot",
+        lambda _config: _status_snapshot(
+            engine_status=Engine.Status.IDLE.value,
+            running={"running": 0, "max": 8},
+            progress={},
+            untranslated_count=3,
+            cache_ready=True,
+            project_status="TRANSLATED",
+        ),
+    )
+    started = time.monotonic()
+    result = translation_status(config_loader=lambda: config, wait_seconds=5)
+    elapsed = time.monotonic() - started
+
+    assert result.success is True
+    assert result.data["changed"] is False
+    assert result.data["waited_seconds"] < 0.5
+    assert elapsed < 0.5
 
 
 def test_refresh_replace_fallback_up_to_date(tmp_path) -> None:

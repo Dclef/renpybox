@@ -8,6 +8,10 @@ export type AgentToolStatusKey =
   | 'agent_page_tool_status_stale'
   | 'agent_page_tool_status_failed';
 
+export function contextCompactedCount(message: { context_compacted_count?: number } | null | undefined): number;
+
+export function contextCompactedNotice(message: { context_compacted_count?: number } | null | undefined, template?: string): string;
+
 export function isAskUserConfirmation(confirmation: { kind?: string; name?: string } | null | undefined): boolean;
 
 export function askUserOptions(confirmation: { options?: unknown; arguments?: { options?: unknown } } | null | undefined): string[];

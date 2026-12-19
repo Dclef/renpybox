@@ -783,7 +783,8 @@ class LocalizerEN(LocalizerZH):
     agent_tool_translation_status_description: str = (
         "Read-only query of engine status, running task counts, cache progress, and untranslated "
         "entry counts. Safe to call while translation is running; does not modify files or require "
-        "an idle engine."
+        "an idle engine. Optional wait_seconds (0-30): when greater than 0, wait until progress "
+        "changes or the timeout elapses, instead of polling in a tight loop."
     )
     agent_tool_refresh_replace_fallback_description: str = (
         "Refresh the replace_text runtime fallback so supplemental extraction translations take "
@@ -1156,6 +1157,9 @@ class LocalizerEN(LocalizerZH):
     agent_translation_status_ready: str = (
         "Translation status: engine {engine_status}, {untranslated_count} untranslated entries."
     )
+    agent_translation_status_wait_param_description: str = (
+        "Seconds to wait for a progress change, from 0 to 30; 0 returns the current status immediately."
+    )
     agent_quality_candidates_ready: str = (
         "{polish} entries can be polished and {proofread} can be proofread. "
         "Polishing only touches translated lines, so size the batches from these counts "
@@ -1232,16 +1236,18 @@ class LocalizerEN(LocalizerZH):
         "Read a batch of entries. mode=translate (default) returns untranslated entries. Each item has "
         "an id, the source text src, a source fingerprint src_fp, an optional name_src (character name), "
         "and text_type. mode=polish returns already-translated entries and adds the existing translation "
-        "dst and name_dst, so you can polish existing work against the source. Echo src_fp unchanged when "
-        "writing back; a changed source will reject that row. Entries come from the project's translation "
-        "cache and are the same data the translation engine uses. An empty batch means everything is done "
-        "for that mode, or text has not been extracted yet."
+        "dst and name_dst, so you can polish existing work against the source. mode=review returns the "
+        "same translated entries for read-only inspection and will not write anything back. Echo src_fp "
+        "unchanged when writing back; a changed source will reject that row. Entries come from the "
+        "project's translation cache and are the same data the translation engine uses. An empty batch "
+        "means everything is done for that mode, or text has not been extracted yet."
     )
     agent_tool_write_translation_batch_description: str = (
         "Write translations back to the project: into the cache, through the project's quality "
         "checks (markup preservation, glossary, similarity), and into the .rpy files under the "
         "translation output folder. Ids must come from read_translation_batch, and mode must match the "
-        "read call: translate marks entries translated, polish marks them polished. If a row includes "
+        "read call: translate marks entries translated, polish marks them polished. mode=review is "
+        "read-only and will be rejected; use polish or translate to write changes. If a row includes "
         "src_fp, it is compared with the current source fingerprint and rejected on mismatch. Rows "
         "without src_fp still write as before. Entries that fail quality checks are reset to untranslated "
         "and counted as failed; they are not written. This writes the translation workspace, not the "
@@ -1263,12 +1269,21 @@ class LocalizerEN(LocalizerZH):
     agent_translate_writeback_failed: str = "Translations reached the cache but writing the output folder failed: {detail}"
     agent_translate_batch_written: str = "Wrote {written} translations; {failed} failed the quality checks."
     agent_translate_mode_param_description: str = (
-        "Which entries to take: translate (default, untranslated ones) or polish (already translated "
-        "ones; the response also carries the current translation in dst, for polishing against the source)."
+        "Which entries to take: translate (default, untranslated ones), polish (already translated "
+        "ones; the response also carries the current translation in dst, for polishing against the source), "
+        "or review (the same translated entries, read-only, nothing is written back)."
     )
     agent_polish_batch_ready: str = "{count} translated entries in this batch, {remaining} left to polish."
     agent_polish_batch_empty: str = "Nothing to polish; this project may not have any translations yet."
     agent_polish_batch_written: str = "Wrote {written} polished entries; {failed} failed the quality checks."
+    agent_review_batch_ready: str = (
+        "Review batch: {count} translated entries (read-only, nothing will be written back; "
+        "use mode=polish or translate to make changes). {remaining} left to review."
+    )
+    agent_review_batch_empty: str = "Nothing to review; this project may not have any translations yet."
+    agent_review_write_rejected: str = (
+        "mode=review is read-only and cannot write. Use mode=polish or translate to make changes."
+    )
     agent_translate_glossary_header: str = "Glossary for this batch (source -> target)"
     agent_translate_glossary_truncated: str = "Too many terms; the rest are omitted."
     agent_translate_do_not_translate_header: str = "Do-not-translate items (preserve verbatim)"

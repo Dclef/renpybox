@@ -13,6 +13,7 @@ from module.Engine.TaskRequester import TaskRequester
 from module.Agent.tools.agent_translation_tools import (
     MAX_BATCH_CHARS,
     MAX_BATCH_SIZE,
+    MODE_REVIEW,
     read_translation_batch,
     write_translation_batch,
 )
@@ -490,3 +491,61 @@ def test_long_run_trims_history_within_a_single_turn(monkeypatch) -> None:
     # 上下文不能随轮次线性增长
     tool_messages = [item for item in service.messages if item.get("role") == "tool"]
     assert len(tool_messages) <= 2
+
+
+def test_review_mode_returns_translated_entries_read_only(tmp_path: Path) -> None:
+    config = _config_for(tmp_path)
+    pending = _make_item(1, "Hello", status = Base.TranslationStatus.UNTRANSLATED)
+    translated = _make_item(2, "World", status = Base.TranslationStatus.TRANSLATED)
+    translated.set_dst("世界")
+    _seed_cache(config, [pending, translated])
+    before = [(item.get_status(), item.get_dst()) for item in _load_items(config)]
+
+    result = read_translation_batch(config_loader = lambda: config, mode = MODE_REVIEW)
+
+    assert result.success is True
+    assert result.continues is False
+    assert result.data["mode"] == MODE_REVIEW
+    assert result.data["read_only"] is True
+    assert result.data["returned"] == 1
+    entry = result.data["items"][0]
+    assert entry["src"] == "World"
+    assert entry["dst"] == "世界"
+    assert entry["src_fp"]
+    after = [(item.get_status(), item.get_dst()) for item in _load_items(config)]
+    assert after == before
+
+
+def test_review_mode_reports_empty_batch(tmp_path: Path) -> None:
+    config = _config_for(tmp_path)
+    _seed_cache(config, [_make_item(1, "Hello", status = Base.TranslationStatus.UNTRANSLATED)])
+
+    result = read_translation_batch(config_loader = lambda: config, mode = "REVIEW")
+
+    assert result.success is True
+    assert result.continues is False
+    assert result.data["mode"] == MODE_REVIEW
+    assert result.data["read_only"] is True
+    assert result.data["remaining"] == 0
+    assert result.data["items"] == []
+
+
+def test_write_review_mode_is_rejected_without_changing_cache(tmp_path: Path) -> None:
+    config = _config_for(tmp_path)
+    translated = _make_item(1, "Hello", status = Base.TranslationStatus.TRANSLATED)
+    translated.set_dst("你好")
+    _seed_cache(config, [translated])
+    batch = read_translation_batch(config_loader = lambda: config, mode = MODE_REVIEW)
+    item_id = batch.data["items"][0]["id"]
+
+    result = write_translation_batch(
+        config_loader = lambda: config,
+        mode = "Review",
+        translations = [{"id": item_id, "dst": "您好"}],
+    )
+
+    assert result.success is False
+    assert result.code == "REVIEW_READ_ONLY"
+    stored = _load_items(config)[0]
+    assert stored.get_dst() == "你好"
+    assert stored.get_status() == Base.TranslationStatus.TRANSLATED

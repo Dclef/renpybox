@@ -40,6 +40,12 @@ export interface AgentMessage {
   status?: 'running' | 'done' | 'failed' | 'cancelled';
   error?: string;
   error_code?: string;
+  context_compacted_count?: number;
+  context_compacted_last?: {
+    retries?: number;
+    strategy?: string;
+    message?: string;
+  };
 }
 
 export interface AgentSnapshot {

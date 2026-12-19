@@ -126,6 +126,16 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
     status = dispatcher.tools["translation_status"]
     assert status.requires_confirmation is False
     assert status.requires_idle_engine is False
+    assert "wait_seconds" in status.parameters_schema["properties"]
+    assert dispatcher.tools["read_translation_batch"].parameters_schema["properties"]["mode"]["enum"] == [
+        "translate",
+        "polish",
+        "review",
+    ]
+    assert dispatcher.tools["write_translation_batch"].parameters_schema["properties"]["mode"]["enum"] == [
+        "translate",
+        "polish",
+    ]
     refresh = dispatcher.tools["refresh_replace_fallback"]
     assert refresh.requires_confirmation is True
     assert refresh.requires_idle_engine is True

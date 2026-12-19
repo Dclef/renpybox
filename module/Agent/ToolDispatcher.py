@@ -275,7 +275,19 @@ class ToolDispatcher:
             "translation_status": ToolDef(
                 name="translation_status",
                 description=localizer.agent_tool_translation_status_description,
-                parameters_schema=deepcopy(empty_schema),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "wait_seconds": {
+                            "type": "number",
+                            "description": localizer.agent_translation_status_wait_param_description,
+                            "default": 0,
+                            "minimum": 0,
+                            "maximum": 30,
+                        },
+                    },
+                    "additionalProperties": False,
+                },
                 handler=_lazy_tool_handler(
                     "pipeline_tools",
                     "translation_status",
@@ -400,7 +412,7 @@ class ToolDispatcher:
                     "properties": {
                         "mode": {
                             "type": "string",
-                            "enum": ["translate", "polish"],
+                            "enum": ["translate", "polish", "review"],
                             "description": localizer.agent_translate_mode_param_description,
                         },
                         "batch_size": {

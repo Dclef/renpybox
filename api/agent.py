@@ -306,6 +306,13 @@ class AgentSession:
                         "percent": payload.get("percent", -1),
                         "detail": payload.get("detail", ""),
                     }
+            elif event == "context_compacted":
+                message["context_compacted_count"] = int(message.get("context_compacted_count", 0) or 0) + 1
+                message["context_compacted_last"] = {
+                    "retries": payload.get("retries", 0),
+                    "strategy": str(payload.get("strategy") or ""),
+                    "message": str(payload.get("message") or ""),
+                }
             self._revision += 1
         self._publish()
 

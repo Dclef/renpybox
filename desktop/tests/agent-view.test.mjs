@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, isAskUserConfirmation, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/agentView.mjs';
+import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, contextCompactedCount, contextCompactedNotice, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, isAskUserConfirmation, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/agentView.mjs';
 
 test('工具卡片按状态与错误码区分取消、超时和失败', () => {
   assert.deepEqual(toolStatusInfo({ status: 'running' }), { key: 'agent_page_tool_status_running', tone: 'running' });
@@ -283,6 +283,23 @@ test('ask_user 确认与推荐选项', () => {
   assert.deepEqual(askUserOptions({ options: [' 中文 ', '', '英文', '日文', '韩文', '法文', '德文'] }), ['中文', '英文', '日文', '韩文', '法文']);
   assert.deepEqual(askUserOptions({ arguments: { options: ['A', 'B'] } }), ['A', 'B']);
   assert.deepEqual(askUserOptions({}), []);
+});
+
+test('上下文压缩提示：无字段或 0 不显示，计数大于 0 填入文案', () => {
+  const zh = '上下文过长，已自动压缩 {count} 次并重试';
+  assert.equal(contextCompactedCount(null), 0);
+  assert.equal(contextCompactedCount({}), 0);
+  assert.equal(contextCompactedCount({ context_compacted_count: 0 }), 0);
+  assert.equal(contextCompactedNotice({}, zh), '');
+  assert.equal(contextCompactedCount({ context_compacted_count: 2 }), 2);
+  assert.equal(contextCompactedNotice({ context_compacted_count: 2 }, zh), '上下文过长，已自动压缩 2 次并重试');
+});
+
+test('上下文压缩提示文案走 i18n，中英文都有', () => {
+  const zh = fs.readFileSync(new URL('../renderer/src/i18n/zh.ts', import.meta.url), 'utf8');
+  const en = fs.readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');
+  assert.match(zh, /\bagent_page_context_compacted:/);
+  assert.match(en, /\bagent_page_context_compacted:/);
 });
 
 test('ask_user 文案走 i18n，中英文都有', () => {

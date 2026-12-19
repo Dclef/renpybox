@@ -110,6 +110,41 @@ def test_open_session_restores_messages_and_context(history_app) -> None:
     assert any(item.get("role") == "user" for item in history_app.session.service.messages)
 
 
+def test_context_compacted_survives_session_save_and_restore(history_app, monkeypatch) -> None:
+    def fake_run(text, callback=None, **_kwargs):
+        if callback is not None:
+            callback("context_compacted", {
+                "code": "CONTEXT_LENGTH_EXCEEDED",
+                "message": "上下文超长，已压缩较早对话后重试。",
+                "retries": 1,
+                "strategy": "drop_oldest",
+            })
+            callback("context_compacted", {
+                "retries": 2,
+                "strategy": "summarize",
+                "message": "再次压缩",
+            })
+        return AgentRunResult(True, "已继续完成")
+
+    monkeypatch.setattr(history_app.session.service, "run", fake_run)
+    client = history_app.client
+    client.post("/api/agent/message", json={"message": "继续翻译", "thinking_level": "OFF"})
+    finished = _wait_idle(client)
+    saved_id = finished["session_id"]
+    stored = finished["messages"][-1]
+    assert stored["context_compacted_count"] == 2
+    assert stored["context_compacted_last"]["retries"] == 2
+    assert stored["context_compacted_last"]["strategy"] == "summarize"
+    assert stored["context_compacted_last"]["message"] == "再次压缩"
+
+    _wait_saved(history_app.store, saved_id)
+    client.post("/api/agent/reset")
+    opened = client.post(f"/api/agent/sessions/{saved_id}/open").json()
+    restored = opened["messages"][-1]
+    assert restored["context_compacted_count"] == 2
+    assert restored["context_compacted_last"] == stored["context_compacted_last"]
+
+
 def test_error_code_survives_session_save_and_restore(history_app, monkeypatch) -> None:
     def fake_run(text, callback=None, **_kwargs):
         if callback is not None:

@@ -30,6 +30,9 @@
 - [x] 阶段栏固定显示当前计划步骤
 - [x] write_translation_batch 支持原文指纹 src_fp 校验，防止写错行
 - [x] 术语表标记大小写冲突条目
+- [x] read_translation_batch 支持只读审阅模式（mode=review），write_translation_batch 拒绝 review 写入
+- [x] translation_status 支持 wait_seconds 等待进度变化，减少轮询请求
+- [x] Agent 消息显示上下文自动压缩次数
 
 ## 翻译任务
 

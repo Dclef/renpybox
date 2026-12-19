@@ -3210,6 +3210,13 @@
     line-height: 1.5;
   }
 
+  .agent-context-compacted {
+    margin: 6px 0 8px;
+    color: var(--rb-text-secondary);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
   .agent-message-error {
     margin-top: 8px;
     padding: 8px 10px;

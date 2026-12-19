@@ -3,7 +3,7 @@ import { Button, Checkbox, Popover, Select } from 'antd';
 import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, ScrollText, Settings, Square } from 'lucide-react';
 import * as api from '../api';
 import { AgentMessageBody } from '../AgentMessageBody';
-import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatToolSeconds, isAskUserConfirmation, isMachineApiFormat, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../agentView.mjs';
+import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, contextCompactedNotice, dequeueAgentMessage, enqueueAgentMessage, formatToolSeconds, isAskUserConfirmation, isMachineApiFormat, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../agentView.mjs';
 import type { AgentQueuedMessage } from '../agentView.mjs';
 import type { AgentImageRef, AgentSnapshot, AgentThinkingLevel } from '../types';
 import type { AppState } from '../useAppState';
@@ -1033,6 +1033,11 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                 });
                 })()}
                 <MessageImages images={message.images} />
+                {message.role === 'assistant' && contextCompactedNotice(message, t('agent_page_context_compacted')) ? (
+                  <div className="agent-context-compacted" role="status">
+                    {contextCompactedNotice(message, t('agent_page_context_compacted'))}
+                  </div>
+                ) : null}
                 {message.role === 'assistant' ? <AgentMessageBody text={message.content} onCopyError={reportCopyError} /> : <div className="agent-plain-text">{message.content}</div>}
                 {message.status === 'running' && !message.content ? (
                   <span className="agent-processing">

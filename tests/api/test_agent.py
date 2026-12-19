@@ -306,6 +306,42 @@ def test_narration_before_tools_stays_in_order_and_final_reply_is_clean(agent_ap
     assert [tool.get("note") for tool in message["tools"]] == ["先看看项目。", None, "再检查脚本。"]
 
 
+def test_context_compacted_event_is_kept_on_assistant_message():
+    service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
+    session = AgentSession(service, lambda _payload: None)
+    message = {"id": "1-assistant", "role": "assistant", "content": "", "tools": []}
+    session._messages = [message]
+
+    session._event(message, "context_compacted", {
+        "code": "CONTEXT_LENGTH_EXCEEDED",
+        "message": "上下文超长，已压缩较早对话后重试。",
+        "retries": 1,
+        "strategy": "drop_oldest",
+        "summary": "dropped 2 turns",
+    })
+    snapshot = session.snapshot()
+    stored = snapshot["messages"][-1]
+    assert stored["context_compacted_count"] == 1
+    assert stored["context_compacted_last"] == {
+        "retries": 1,
+        "strategy": "drop_oldest",
+        "message": "上下文超长，已压缩较早对话后重试。",
+    }
+
+    session._event(message, "context_compacted", {
+        "retries": 2,
+        "strategy": "summarize",
+        "message": "再次压缩",
+    })
+    stored = session.snapshot()["messages"][-1]
+    assert stored["context_compacted_count"] == 2
+    assert stored["context_compacted_last"] == {
+        "retries": 2,
+        "strategy": "summarize",
+        "message": "再次压缩",
+    }
+
+
 def test_tool_images_event_copies_data_url_into_src():
     service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
     session = AgentSession(service, lambda _payload: None)

@@ -1,5 +1,19 @@
 // Agent 页的纯展示逻辑：不依赖 React，便于 node:test 直接覆盖。
 
+/** 本条 assistant 消息里上下文被自动压缩的次数；无字段或非正数视为 0。 */
+export function contextCompactedCount(message) {
+  const count = Number(message?.context_compacted_count);
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Math.floor(count);
+}
+
+/** 压缩提示文案；不需要显示时返回空串。 */
+export function contextCompactedNotice(message, template) {
+  const count = contextCompactedCount(message);
+  if (count <= 0) return '';
+  return String(template || '').replace('{count}', String(count));
+}
+
 /** 当前确认是 ask_user 提问，而不是普通工具确认。 */
 export function isAskUserConfirmation(confirmation) {
   if (!confirmation || typeof confirmation !== 'object') return false;

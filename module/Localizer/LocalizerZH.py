@@ -762,6 +762,7 @@ class LocalizerZH():
     agent_tool_translation_status_description: str = (
         "只读查询当前翻译引擎状态、运行任务数、缓存进度与待翻译条目数。"
         "翻译进行中也可调用；不修改任何文件，不要求引擎空闲。"
+        "可选 wait_seconds（0–30）：大于 0 时等到进度变化或超时再返回，避免空转轮询。"
     )
     agent_tool_refresh_replace_fallback_description: str = (
         "刷新 replace_text 运行时兜底补丁，使补充抽取译文生效。前置：项目已设定且体检显示 "
@@ -1079,6 +1080,9 @@ class LocalizerZH():
     agent_translation_status_ready: str = (
         "翻译状态：引擎 {engine_status}，待翻译 {untranslated_count} 条。"
     )
+    agent_translation_status_wait_param_description: str = (
+        "等待进度变化的秒数，范围 0–30；0 表示立即返回当前状态。"
+    )
     agent_quality_candidates_ready: str = (
         "可润色 {polish} 条，可校对 {proofread} 条；润色只处理已翻译的句子，"
         "先按这个数量决定分批，不要先读一批再看。"
@@ -1151,7 +1155,8 @@ class LocalizerZH():
     agent_tool_read_translation_batch_description: str = (
         "读取一批条目。mode=translate（默认）取待翻译条目，返回每条的 id、原文 src、"
         "原文指纹 src_fp、可选的 name_src（角色姓名）与 text_type；mode=polish 取已经译好的条目，"
-        "额外返回现有译文 dst 与 name_dst，用于按原文润色已有翻译。"
+        "额外返回现有译文 dst 与 name_dst，用于按原文润色已有翻译；"
+        "mode=review 取同一批已译条目，但只读审阅，不会写回。"
         "写回时请原样带回 src_fp，原文若已变化该行会被拒绝。"
         "这些条目来自当前项目的翻译缓存，与翻译引擎共用同一份数据。"
         "拿不到条目说明已经译完（或还没开始译）或尚未抽取文本。"
@@ -1162,6 +1167,7 @@ class LocalizerZH():
         "若条目带有 src_fp，写回前会与当前原文指纹比对，不一致则拒绝该行。"
         "未带 src_fp 时仍按旧方式写入。"
         "mode 要与读批时一致：translate 写入后标记为已翻译，polish 写入后标记为已润色。"
+        "mode=review 只读，写回会被拒绝；如需修改请改用 polish 或 translate。"
         "质量检查不通过的条目会被打回未翻译并计入 failed，不会写入文件。"
         "写回的是翻译工作目录，不是游戏目录；要让译文进游戏仍需 apply_translation。"
     )
@@ -1180,12 +1186,21 @@ class LocalizerZH():
     agent_translate_writeback_failed: str = "译文已进入缓存，但写回输出目录失败：{detail}"
     agent_translate_batch_written: str = "已写入 {written} 条译文，{failed} 条未通过质量检查。"
     agent_translate_mode_param_description: str = (
-        "取数口径：translate（默认，取还没翻译的条目）或 polish"
-        "（取已经译好的条目，返回值里带现有译文 dst，用于按原文润色）。"
+        "取数口径：translate（默认，取还没翻译的条目）、polish"
+        "（取已经译好的条目，返回值里带现有译文 dst，用于按原文润色）"
+        "或 review（同样取已译条目，但只读审阅，不会写回）。"
     )
     agent_polish_batch_ready: str = "本批 {count} 条已译条目，剩余 {remaining} 条可润色。"
     agent_polish_batch_empty: str = "没有可润色的条目，当前项目可能还没开始翻译。"
     agent_polish_batch_written: str = "已写回 {written} 条润色译文，{failed} 条未通过质量检查。"
+    agent_review_batch_ready: str = (
+        "审阅批次：共 {count} 条已译条目（只读，不会写回；如需修改请改用 mode=polish 或 translate 写回）。"
+        "剩余 {remaining} 条可审阅。"
+    )
+    agent_review_batch_empty: str = "没有可审阅的已译条目，当前项目可能还没开始翻译。"
+    agent_review_write_rejected: str = (
+        "mode=review 只用于只读审阅，不能写回。如需修改请改用 mode=polish 或 translate。"
+    )
     agent_translate_glossary_header: str = "本批术语表（原文 -> 译文）"
     agent_translate_glossary_truncated: str = "术语过多，其余未显示。"
     agent_translate_do_not_translate_header: str = "禁翻项（必须逐字符原样保留）"
