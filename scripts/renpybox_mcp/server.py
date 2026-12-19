@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -18,7 +19,7 @@ import httpx
 DEFAULT_API_URL = "http://127.0.0.1:9712"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 SERVER_NAME = "renpybox"
-SERVER_VERSION = "0.9.18"
+DEFAULT_SERVER_VERSION = "0.0.0"
 HTTP_TIMEOUT_S = 120.0
 
 PARSE_ERROR = -32700
@@ -45,6 +46,45 @@ def _configure_stdio() -> None:
 
 def api_base_url() -> str:
     return str(os.environ.get("RENPYBOX_API_URL") or DEFAULT_API_URL).rstrip("/")
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _normalize_version(value: str) -> str:
+    text = str(value or "").strip().lstrip("\ufeff")
+    if text[:1] in {"v", "V"}:
+        text = text[1:]
+    return text.strip()
+
+
+def _version_from_file(path: Path) -> str:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    first = next((line.strip() for line in raw.splitlines() if line.strip()), "")
+    return _normalize_version(first)
+
+
+def _version_from_module() -> str:
+    root = str(_repo_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from base.Version import Version
+    except Exception:  # noqa: BLE001 - version fallback must not break initialize
+        return ""
+    return _normalize_version(getattr(Version, "CURRENT", ""))
+
+
+def read_server_version() -> str:
+    version = _version_from_file(_repo_root() / "version.txt")
+    if version:
+        return version
+    version = _version_from_module()
+    return version or DEFAULT_SERVER_VERSION
 
 
 def _env_default(name: str) -> str:
@@ -204,7 +244,7 @@ class RenpyBoxMcpServer:
         return {
             "protocolVersion": protocol or DEFAULT_PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            "serverInfo": {"name": SERVER_NAME, "version": read_server_version()},
             "instructions": (
                 "这是 RenpyBox 本地 FastAPI 的薄转发层。先启动 RenpyBox 桌面端"
                 "（默认 http://127.0.0.1:9712），再用 tools/list 查看工具。"

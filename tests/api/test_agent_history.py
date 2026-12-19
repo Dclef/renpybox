@@ -186,3 +186,72 @@ def test_busy_session_refuses_switch(history_app, monkeypatch) -> None:
     finally:
         release.set()
         _wait_idle(client)
+
+
+def _plan_workspace(tmp_path, monkeypatch):
+    from module.Engine.Translator.ProjectAssetsRepository import ProjectAssetsRepository
+
+    monkeypatch.setattr(ProjectAssetsRepository, "_resolve_active_project", lambda self: None)
+    project = tmp_path / "my_vn"
+    game_dir = project / "game"
+    tl_dir = game_dir / "tl" / "chinese"
+    tl_dir.mkdir(parents=True)
+    (game_dir / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    config = Config()
+    config.renpy_project_path = str(project)
+    config.renpy_game_folder = str(game_dir)
+    config.renpy_tl_folder = str(tl_dir)
+    config.renpy_tl_name = "chinese"
+    config.input_folder = str(tl_dir)
+    config.output_folder = str(project / "RenpyBox_Translation" / "chinese")
+    config.cache_use_sqlite = False
+    ProjectAssetsRepository.from_config(config).load(config)
+    return config
+
+
+def test_reset_and_open_keep_session_plans_isolated(monkeypatch, tmp_path) -> None:
+    from module.Agent.ToolDispatcher import ToolDispatcher
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    config = _plan_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    store = AgentSessionStore(tmp_path / "sessions")
+    session = AgentSession(AgentService(config_loader=lambda: config), lambda _payload: None, store=store)
+    try:
+        session._messages = [{"id": "1-user", "role": "user", "content": "会话A"}]
+        dispatcher.execute("update_agent_plan", {"steps": [{"title": "A 计划", "status": "in_progress"}]})
+        session._persist()
+        session_a = session.session_id
+        saved_a = store.load(session_a)
+        assert saved_a is not None
+        assert saved_a["plan"][0]["title"] == "A 计划"
+
+        session.reset()
+        assert dispatcher.execute("get_app_workspace_state", {}).data["agent_plan"] == []
+
+        session._messages = [{"id": "1-user", "role": "user", "content": "会话B"}]
+        dispatcher.execute("update_agent_plan", {"steps": [{"title": "B 计划", "status": "pending"}]})
+        session._persist()
+        session_b = session.session_id
+        saved_b = store.load(session_b)
+        assert saved_b is not None
+        assert saved_b["plan"][0]["title"] == "B 计划"
+        reloaded_a = store.load(session_a)
+        assert reloaded_a is not None
+        assert reloaded_a["plan"][0]["title"] == "A 计划"
+
+        session.open_session(session_a)
+        restored_a = dispatcher.execute("get_app_workspace_state", {})
+        assert restored_a.data["agent_plan"][0]["title"] == "A 计划"
+
+        session.open_session(session_b)
+        restored_b = dispatcher.execute("get_app_workspace_state", {})
+        assert restored_b.data["agent_plan"][0]["title"] == "B 计划"
+
+        session.delete_session(session_b)
+        assert session.session_id != session_b
+        assert dispatcher.execute("get_app_workspace_state", {}).data["agent_plan"] == []
+    finally:
+        session.close()
+        harness_tools_module.reset_agent_plan_state_for_tests()

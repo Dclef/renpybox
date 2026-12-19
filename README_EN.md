@@ -110,6 +110,10 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-20 v0.9.20:
+  - Fixed Agent task plans leaking across sessions when creating, switching or deleting a session: a new session no longer shows the previous session's plan, each session keeps its own plan, and reopening a history session restores that session's plan.
+  - The external MCP server now reads its reported version from the version file at runtime instead of a hard-coded string.
+
 - 2026-12-20 v0.9.19:
   - External harness support: a zero-dependency stdio MCP server (`scripts/renpybox_mcp/`) exposes 16 tools for project info, snapshots, extraction, do-not-translate lists, glossary, character cards and worldbook, job status and LLM traces to DSH, Claude Code and Cursor.
   - Agent page: task plans render as checklists, Esc stops a running turn, and code blocks can be copied in one click. Deleting glossary/preserve entries or character cards and restoring snapshots now ask for confirmation, and plans are saved with the session. Translation and Agent pages gain a Recent AI Calls entry.
@@ -121,10 +125,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
   - Glossary extraction now builds sequential file-order chunks with a read-only pre-run estimate dialog; incremental extraction merges directly into `tl/<language>` by default with automatic zip snapshots and reversible one-click restore.
   - Character scanning now catches prioritized `define`, `default`, `DynamicCharacter`, and `[variable]` speakers, and Workbench adds previewed Backfill from Worldbook, Import from Glossary, and Excel/CSV import; do-not-translate Rescan now merges non-destructively and falls back to existing tl files when source scripts are packaged.
   - Agent Assistant adds image input and scene restoration, plus localization harness tools for read-only source search, character/worldbook/lexicon editing, snapshot-protected tl edits and rollback, and log/LLM trace inspection; also fixes Claude thinking 400 errors and one-click apply errors under in-place incremental mode.
-
-- 2026-12-16 v0.9.17:
-  - Fixed missing glyphs on custom buttons and combat text. Run **One-click replace** under **Font Injection** > **Advanced** to update hard-coded `style` and `text` fonts.
-  - Font scans report the number of compiled scripts without sources. Decompile those `.rpyc` or `.rpymc` files before replacing their fonts.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 

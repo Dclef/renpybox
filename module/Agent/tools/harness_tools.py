@@ -50,8 +50,8 @@ _BINARY_SUFFIXES = frozenset({
 
 _PLAN_LOCK = threading.Lock()
 _PLANS: dict[str, list[dict[str, str]]] = {}
-# 会话级计划：工具上下文拿不到 session_id（api 层不能改），由 AgentSessionStore
-# 在 save/load 时回写当前会话，计划随会话 JSON 落盘并在打开历史会话时恢复。
+# 会话级计划：api 层在新建/切换/删除会话时显式 bind 或 apply，
+# 计划随会话 JSON 落盘；load() 只读文件，不再改这里的全局状态。
 _CURRENT_SESSION_ID = ""
 _LATEST_PLAN: list[dict[str, str]] = []
 _LATEST_PLAN_KEY = ""
@@ -140,6 +140,11 @@ def _remember_plan_unlocked(plan_key: str, steps: list[dict[str, str]]) -> None:
         _SESSION_PLANS[_CURRENT_SESSION_ID] = (plan_key, stored)
 
 
+def _stash_current_session_unlocked() -> None:
+    if _CURRENT_SESSION_ID:
+        _SESSION_PLANS[_CURRENT_SESSION_ID] = (_LATEST_PLAN_KEY, _copy_plan(_LATEST_PLAN))
+
+
 def export_plan_for_session_save(session_id: str) -> dict[str, Any]:
     """供会话落盘读取当前应写入该 session 的计划；打开其它会话后仍保存被切走的那份。"""
     sid = str(session_id or "")
@@ -156,7 +161,21 @@ def export_plan_for_session_save(session_id: str) -> dict[str, Any]:
         return {"plan": _copy_plan(steps), "plan_project": plan_key}
 
 
-def import_plan_from_session_load(session_id: str, payload: dict[str, Any] | None) -> None:
+def bind_agent_session(session_id: str) -> None:
+    """切换到新会话：当前会话默认没有计划，避免读到上一会话的清单。"""
+    sid = str(session_id or "")
+    with _PLAN_LOCK:
+        global _CURRENT_SESSION_ID, _LATEST_PLAN, _LATEST_PLAN_KEY
+        if _CURRENT_SESSION_ID and _CURRENT_SESSION_ID != sid:
+            _stash_current_session_unlocked()
+        _CURRENT_SESSION_ID = sid
+        _LATEST_PLAN = []
+        _LATEST_PLAN_KEY = ""
+        if sid:
+            _SESSION_PLANS[sid] = ("", [])
+
+
+def apply_plan_from_session_load(session_id: str, payload: dict[str, Any] | None) -> None:
     """打开历史会话时恢复该会话保存的计划；旧文件没有 plan 字段时视为空计划。"""
     sid = str(session_id or "")
     data = payload if isinstance(payload, dict) else {}
@@ -165,7 +184,7 @@ def import_plan_from_session_load(session_id: str, payload: dict[str, Any] | Non
     with _PLAN_LOCK:
         global _CURRENT_SESSION_ID, _LATEST_PLAN, _LATEST_PLAN_KEY
         if _CURRENT_SESSION_ID and _CURRENT_SESSION_ID != sid:
-            _SESSION_PLANS[_CURRENT_SESSION_ID] = (_LATEST_PLAN_KEY, _copy_plan(_LATEST_PLAN))
+            _stash_current_session_unlocked()
         _CURRENT_SESSION_ID = sid
         _SESSION_PLANS[sid] = (plan_key, steps)
         _LATEST_PLAN = steps
@@ -175,6 +194,11 @@ def import_plan_from_session_load(session_id: str, payload: dict[str, Any] | Non
         elif not steps:
             # 旧会话没有计划时不要误清其它项目仍在内存里的清单。
             pass
+
+
+def import_plan_from_session_load(session_id: str, payload: dict[str, Any] | None) -> None:
+    """兼容旧名：显式恢复历史会话计划。"""
+    apply_plan_from_session_load(session_id, payload)
 
 
 def reset_agent_plan_state_for_tests() -> None:
@@ -972,9 +996,16 @@ def get_app_workspace_state(
 
         plan_key = str(paths.project_root.resolve())
         with _PLAN_LOCK:
-            current_plan = list(_PLANS.get(plan_key, []))
-            if not current_plan and _LATEST_PLAN_KEY in ("", plan_key):
-                current_plan = list(_LATEST_PLAN)
+            if _CURRENT_SESSION_ID:
+                session_key, session_steps = _SESSION_PLANS.get(
+                    _CURRENT_SESSION_ID,
+                    (_LATEST_PLAN_KEY, _LATEST_PLAN),
+                )
+                current_plan = list(session_steps) if session_key in ("", plan_key) else []
+            else:
+                current_plan = list(_PLANS.get(plan_key, []))
+                if not current_plan and _LATEST_PLAN_KEY in ("", plan_key):
+                    current_plan = list(_LATEST_PLAN)
 
         state_data.update({
             "project_root": str(paths.project_root),
