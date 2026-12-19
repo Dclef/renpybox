@@ -498,7 +498,6 @@ def test_source_continue_requires_resumable_cache(mode_app):
 def test_mode_source_continue_skips_prebackup(mode_app):
     """续跑不重复前置备份：直接进入翻译，不再跑备份 job / 生成 .bak。"""
     client = mode_app["client"]
-    app = mode_app["app"]
     source_in = mode_app["source_in"]
     rpy = source_in / "story.rpy"
     rpy.write_text('label start:\n    "hi"\n', encoding = "utf-8")
@@ -960,6 +959,9 @@ def test_reinject_emits_cache_reinject_for_selected_tl(mode_app):
     event, payload = mode_app["emitted"][0]
     assert event == Base.Event.TRANSLATION_CACHE_REINJECT
     assert Path(payload["output_folder"]) == tl.resolve()
+    assert payload["engine_reserved"] is True
+    assert mode_app["engine"].get_status() == Engine.Status.TESTING
+    mode_app["engine"].release_status(Engine.Status.TESTING)
 
 
 def test_reinject_rejects_without_cache_and_no_emit(mode_app):
@@ -971,6 +973,7 @@ def test_reinject_rejects_without_cache_and_no_emit(mode_app):
     )
     assert response.status_code == 404, response.text
     assert mode_app["emitted"] == []
+    assert mode_app["engine"].get_status() == Engine.Status.IDLE
 
 
 def test_reinject_owner_mismatch_rejects_without_emit(mode_app):
@@ -985,6 +988,24 @@ def test_reinject_owner_mismatch_rejects_without_emit(mode_app):
     )
     assert response.status_code == 409, response.text
     assert mode_app["emitted"] == []
+    assert mode_app["engine"].get_status() == Engine.Status.IDLE
+
+
+def test_reinject_rejects_when_engine_busy(mode_app):
+    client = mode_app["client"]
+    tl = mode_app["tl"]
+    (tl / "cache").mkdir()
+    (tl / "cache" / "project.json").write_text("{}", encoding="utf-8")
+    assert mode_app["engine"].try_set_status(Engine.Status.IDLE, Engine.Status.TESTING)
+
+    response = client.post(
+        "/api/translation/reinject",
+        json={"output_folder": str(tl), "project_key": mode_app["paths"].project_key},
+    )
+    assert response.status_code == 409, response.text
+    assert mode_app["emitted"] == []
+    assert mode_app["engine"].get_status() == Engine.Status.TESTING
+    mode_app["engine"].release_status(Engine.Status.TESTING)
 
 
 def test_mode_supplement_explicit_tl_parent(mode_app, tmp_path):

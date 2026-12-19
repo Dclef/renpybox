@@ -105,6 +105,7 @@ class Config():
         "llm_trace_response_bytes": (1, SETTING_VALUE_MAX),
         "llm_trace_translate_preview_bytes": (1, SETTING_VALUE_MAX),
         "llm_trace_save_full_keep_days": (0, SETTING_VALUE_MAX),
+        "agent_ask_user_timeout": (1, SETTING_VALUE_MAX),
     }
 
     # Qt5 在设备像素比小于 1 时会错误绘制 QWidget 后备缓冲，因此只提供放大比例。
@@ -140,6 +141,8 @@ class Config():
     # 用户在解包确认框勾选「不再询问」后，Agent 解包跳过确认对话框。
     # 服务端仍会核对确认上下文快照，项目变化时照样拒绝执行。
     agent_unpack_auto_confirm: bool = False
+    # ask_user 等待用户回答的秒数；与工具确认超时相互独立。
+    agent_ask_user_timeout: int = 300
     platforms: list[dict[str, Any]] = None
 
     # AppSettingsPage
@@ -305,14 +308,14 @@ class Config():
     llm_trace_log_think_chars: int = 2000
     # 开启后把每条完成的 LLM 调用完整 JSON（chunk/messages、think、response、error）写入 log/llm/<YYYY-MM-DD>/<trace_id>.json
     llm_trace_save_full: bool = False
-    # 内存中思考文本上限（UTF-8 字节）；默认 32KB，与历史常量一致。
-    llm_trace_think_bytes: int = 32 * 1024
-    # 请求预览上限（UTF-8 字节）；默认 16KB。
-    llm_trace_chunk_preview_bytes: int = 16 * 1024
-    # 内存中返回正文上限（UTF-8 字节）；默认 16KB。
-    llm_trace_response_bytes: int = 16 * 1024
-    # 翻译调用写入 trace 的输入预览上限（UTF-8 字节）；默认 2KB。
-    llm_trace_translate_preview_bytes: int = 2 * 1024
+    # 内存中思考文本上限（UTF-8 字节）；默认 64KB。
+    llm_trace_think_bytes: int = 64 * 1024
+    # 请求预览上限（UTF-8 字节）；默认 32KB。
+    llm_trace_chunk_preview_bytes: int = 32 * 1024
+    # 内存中返回正文上限（UTF-8 字节）；默认 32KB。
+    llm_trace_response_bytes: int = 32 * 1024
+    # 翻译调用写入 trace 的输入预览上限（UTF-8 字节）；默认 8KB。
+    llm_trace_translate_preview_bytes: int = 8 * 1024
     # llm_trace_save_full 落盘目录保留天数；0 表示不清理。
     llm_trace_save_full_keep_days: int = 7
 

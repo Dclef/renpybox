@@ -282,9 +282,9 @@ def test_memory_caps_and_save_full_json(monkeypatch: pytest.MonkeyPatch, tmp_pat
         lambda: SimpleNamespace(log_path=tmp_path),
     )
     config = SimpleNamespace(llm_trace_save_full=True, llm_trace_log_think_chars=20)
-    chunk = "片" * 30 + "b" * (20 * 1024)
-    think = "思" + "a" * (40 * 1024)
-    response = "返" + "c" * (20 * 1024)
+    chunk = "片" * 30 + "b" * (40 * 1024)
+    think = "思" + "a" * (70 * 1024)
+    response = "返" + "c" * (40 * 1024)
     store = LlmTraceStore()
     trace_id = store.begin(caller="workbench_worldbook", chunk_preview=chunk, config=config)
     store.finish(
@@ -499,9 +499,9 @@ def test_translate_trace_keeps_short_preview(monkeypatch: pytest.MonkeyPatch) ->
 
     assert result == (False, "思考摘要", "译文", 8, 9)
     trace = get_llm_trace_store().list_recent(caller="translate")[0]
-    assert len(trace.chunk_preview.encode("utf-8")) <= 2 * 1024
+    assert len(trace.chunk_preview.encode("utf-8")) <= 8 * 1024
     assert trace.chunk_preview.startswith("user: ")
-    assert trace.input_bytes > 2 * 1024
+    assert trace.input_bytes > 8 * 1024
     assert trace.think == "思考摘要"
     assert trace.response_text == "译文"
     assert trace.input_tokens == 8
@@ -596,6 +596,17 @@ def test_evict_preserves_running_trace_when_finished_traces_exist() -> None:
     assert store.get(fast2) is not None
     closed = store.finish(slow, status="ok", think="慢请求思考", response_text="done", log=False)
     assert closed is not None and closed.think == "慢请求思考"
+
+
+def test_default_trace_limits_are_relaxed() -> None:
+    config = Config()
+    assert config.llm_trace_think_bytes == 64 * 1024
+    assert config.llm_trace_chunk_preview_bytes == 32 * 1024
+    assert config.llm_trace_response_bytes == 32 * 1024
+    assert config.llm_trace_translate_preview_bytes == 8 * 1024
+    assert THINK_BYTES == 64 * 1024
+    assert CHUNK_PREVIEW_BYTES == 32 * 1024
+    assert RESPONSE_BYTES == 32 * 1024
 
 
 def test_config_limits_override_memory_and_translate_preview(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -781,7 +792,7 @@ def test_debug_payload_is_capped_and_redacts_secrets(llm_logs: _CaptureLog) -> N
     debug_lines = llm_logs.of("DEBUG")
     assert len(debug_lines) == 1
     assert "已截断" in debug_lines[0]
-    assert len(debug_lines[0].encode("utf-8")) < 20000
+    assert len(debug_lines[0].encode("utf-8")) < CHUNK_PREVIEW_BYTES + 1024
     all_logs = "\n".join(msg for _lvl, msg in llm_logs.lines)
     assert secret_a not in all_logs
     assert "tok_secret_abcdefghijklmno" not in all_logs
@@ -956,7 +967,7 @@ def test_translate_trace_records_attempt_ttft_and_http_status(monkeypatch: pytes
     )
 
     class Stream:
-        status_code = 200
+        response = SimpleNamespace(status_code=200)
 
         def __iter__(self):
             yield SimpleNamespace(
@@ -1022,4 +1033,155 @@ def test_translate_retry_increments_attempt_and_keeps_error_status(monkeypatch: 
     trace = get_llm_trace_store().list_recent(caller="translate")[0]
     assert trace.attempt == 2
     assert trace.http_status == 200
+    get_llm_trace_store().clear()
+
+
+def test_httpx_observer_records_success_status() -> None:
+    import httpx
+
+    from module.Engine.LlmTrace import (
+        attach_sdk_http_observer,
+        consume_http_observation,
+        reset_http_observation,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(201, json={"ok": True})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    attach_sdk_http_observer(client)
+    reset_http_observation()
+    response = client.get("https://example.invalid/ok")
+    assert response.status_code == 201
+    status, headers_at = consume_http_observation()
+    client.close()
+    assert status == 201
+    assert headers_at is not None
+
+
+def test_google_stream_records_http_status_after_lazy_iteration(monkeypatch: pytest.MonkeyPatch) -> None:
+    from module.Engine.LlmTrace import note_http_observation
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.GOOGLE,
+            "model": "gemini-2.5-flash",
+            "thinking": False,
+        },
+        0,
+    )
+
+    class Stream:
+        def __iter__(self):
+            note_http_observation(200)
+            yield SimpleNamespace(
+                candidates=[SimpleNamespace(
+                    finish_reason="STOP",
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(text='{"translations":[]}', thought=False)],
+                    ),
+                )],
+                usage_metadata=SimpleNamespace(prompt_token_count=1, total_token_count=2),
+                prompt_feedback=None,
+            )
+
+        def close(self) -> None:
+            return None
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=lambda **_kwargs: Stream()))
+    monkeypatch.setattr(TaskRequester, "get_client", classmethod(lambda cls, **_kwargs: client))
+    monkeypatch.setattr(requester, "generate_google_args", lambda *args, **kwargs: {})
+
+    requester.request([{"role": "user", "content": "Hello"}])
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.http_status == 200
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
+    get_llm_trace_store().clear()
+
+
+def test_googlefree_nonstream_uses_header_ttft_when_observed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from base.BaseLanguage import BaseLanguage
+    from module.Engine.LlmTrace import note_http_observation
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(source_language=BaseLanguage.Enum.EN, target_language=BaseLanguage.Enum.ZH),
+        {
+            "api_key": ["no_key_required"],
+            "api_url": "",
+            "api_format": Base.APIFormat.GOOGLEFREE,
+            "model": "free",
+            "thinking": False,
+        },
+        0,
+    )
+
+    class FakeItem:
+        def __init__(self, text: str) -> None:
+            self.translatedText = text
+
+    class FakeClient:
+        def translate(self, q, **kwargs):
+            del kwargs
+            note_http_observation(200)
+            time.sleep(0.06)
+            return [FakeItem(f"T:{v}") for v in q]
+
+    monkeypatch.setattr(TaskRequester, "get_client", classmethod(lambda cls, **_kwargs: FakeClient()))
+    result = requester.request([{
+        "role": "user",
+        "content": '```jsonline\n{"0": "hello"}\n```',
+    }])
+    assert result[0] is False
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.http_status == 200
+    assert trace.ttft_ms is not None
+    assert trace.ttft_ms < 40
+    get_llm_trace_store().clear()
+
+
+def test_googlefree_nonstream_falls_back_to_elapsed_ttft(monkeypatch: pytest.MonkeyPatch) -> None:
+    from base.BaseLanguage import BaseLanguage
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(source_language=BaseLanguage.Enum.EN, target_language=BaseLanguage.Enum.ZH),
+        {
+            "api_key": ["no_key_required"],
+            "api_url": "",
+            "api_format": Base.APIFormat.GOOGLEFREE,
+            "model": "free",
+            "thinking": False,
+        },
+        0,
+    )
+
+    class FakeItem:
+        def __init__(self, text: str) -> None:
+            self.translatedText = text
+
+    class FakeClient:
+        def translate(self, q, **kwargs):
+            del kwargs
+            return [FakeItem(f"T:{v}") for v in q]
+
+    monkeypatch.setattr(TaskRequester, "get_client", classmethod(lambda cls, **_kwargs: FakeClient()))
+    result = requester.request([{
+        "role": "user",
+        "content": '```jsonline\n{"0": "hello"}\n```',
+    }])
+    assert result[0] is False
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.http_status is None
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
     get_llm_trace_store().clear()

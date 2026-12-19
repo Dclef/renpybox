@@ -1271,7 +1271,7 @@ async def import_characters_file(
     file: UploadFile = File(...),
     preview: bool = Form(True),
     strategy: Literal["merge", "skip", "overwrite"] = Form("merge"),
-    mapping_json: str = Form(""),
+    mapping_json: str | None = Form(None),
     storage_key: str | None = Form(None),
     revision: int | None = Form(None),
 ) -> dict[str, Any]:
@@ -1289,14 +1289,18 @@ async def import_characters_file(
     filename = str(file.filename or "characters.csv")
 
     mapping: dict[str, str] | None = None
-    if mapping_json.strip():
-        try:
-            parsed_mapping = json.loads(mapping_json)
-            if not isinstance(parsed_mapping, dict):
-                raise ValueError("mapping_json 必须是 JSON 对象")
-            mapping = {str(k): str(v) for k, v in parsed_mapping.items()}
-        except Exception as exc:
-            raise HTTPException(status_code = 400, detail = f"列映射参数格式错误：{exc}") from exc
+    if mapping_json is not None:
+        text = mapping_json.strip()
+        if not text:
+            mapping = {}
+        else:
+            try:
+                parsed_mapping = json.loads(text)
+                if not isinstance(parsed_mapping, dict):
+                    raise ValueError("mapping_json 必须是 JSON 对象")
+                mapping = {str(k): str(v) for k, v in parsed_mapping.items()}
+            except Exception as exc:
+                raise HTTPException(status_code = 400, detail = f"列映射参数格式错误：{exc}") from exc
 
     version = (
         AssetVersion(storage_key = storage_key, revision = revision)

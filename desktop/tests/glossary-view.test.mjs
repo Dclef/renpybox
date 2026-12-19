@@ -18,6 +18,12 @@ import {
   estimateDialogActions,
   glossaryConvertDoneMessage,
   glossaryCaseConflictIndexes,
+  CHARACTER_SCAN_KIND,
+  CHARACTER_SCAN_PATH,
+  characterScanDialogBody,
+  glossaryRowsForScan,
+  lexiconJobRunning,
+  acceptLexiconJob,
 } from '../renderer/src/glossaryView.mjs';
 
 test('零候选且 written=false：不覆盖草稿、不标脏、无警告', () => {
@@ -472,6 +478,31 @@ test('术语表大小写冲突：忽略大小写同组且敏感设置或译文�
   assert.deepEqual([...conflicts].sort((a, b) => a - b), [0, 1, 2, 3, 6, 7]);
   assert.equal(conflicts.has(4), false);
   assert.equal(conflicts.has(5), false);
+});
+
+test('Agent 提取人名确认框带 character_only，扫描请求会剥掉该字段', () => {
+  const rows = glossaryRowsForScan([{ src: 'Alice', dst: '爱丽丝', info: '主角', candidate: true }]);
+  const body = characterScanDialogBody(rows);
+  assert.equal(CHARACTER_SCAN_PATH, '/api/lexicon/glossary/scan-characters');
+  assert.equal(CHARACTER_SCAN_KIND, 'lexicon_scan_characters');
+  assert.equal(body.confirm, true);
+  assert.equal(body.character_only, true);
+  assert.equal(body.rows[0].src, 'Alice');
+  assert.equal(body.rows[0].comment, '主角');
+  const cap = { extraction_capabilities: { checkpoint_resume: true } };
+  const scanBody = checkpointScanRequestBody(CHARACTER_SCAN_PATH, body, cap);
+  assert.equal('character_only' in scanBody, false);
+  assert.equal(scanBody.confirm, true);
+  assert.deepEqual(scanBody.rows, body.rows);
+});
+
+test('词库任务只接受当前项目的指定 kind，运行中看 status 或 worker_active', () => {
+  const job = { id: 'j1', kind: 'lexicon_scan_characters', status: 'running', result: { project_key: 'p', output_folder: 'out', worker_active: true } };
+  assert.equal(acceptLexiconJob(job, 'lexicon_scan_characters', 'p', 'out')?.id, 'j1');
+  assert.equal(acceptLexiconJob(job, 'lexicon_translate', 'p', 'out'), null);
+  assert.equal(acceptLexiconJob(job, 'lexicon_scan_characters', 'other', 'out'), null);
+  assert.equal(lexiconJobRunning(job), true);
+  assert.equal(lexiconJobRunning({ ...job, status: 'done', result: { ...job.result, worker_active: false } }), false);
 });
 
 

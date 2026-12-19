@@ -275,7 +275,19 @@ class ToolDispatcher:
             "translation_status": ToolDef(
                 name="translation_status",
                 description=localizer.agent_tool_translation_status_description,
-                parameters_schema=deepcopy(empty_schema),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "wait_seconds": {
+                            "type": "number",
+                            "description": localizer.agent_translation_status_wait_param_description,
+                            "default": 0,
+                            "minimum": 0,
+                            "maximum": 30,
+                        },
+                    },
+                    "additionalProperties": False,
+                },
                 handler=_lazy_tool_handler(
                     "pipeline_tools",
                     "translation_status",
@@ -400,7 +412,7 @@ class ToolDispatcher:
                     "properties": {
                         "mode": {
                             "type": "string",
-                            "enum": ["translate", "polish"],
+                            "enum": ["translate", "polish", "review"],
                             "description": localizer.agent_translate_mode_param_description,
                         },
                         "batch_size": {
@@ -559,7 +571,7 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "identifier": {"type": "string", "description": "角色 ID、原名或别名"},
+                        "identifier": {"type": "string", "description": localizer.agent_tool_character_identifier_description},
                     },
                     "required": ["identifier"],
                     "additionalProperties": False,
@@ -573,13 +585,14 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "card": {"type": "object", "description": "单张角色卡对象（需包含 name）"},
-                        "cards": {"type": "array", "items": {"type": "object"}, "description": "多张角色卡数组"},
+                        "card": {"type": "object", "description": localizer.agent_tool_character_card_description},
+                        "cards": {"type": "array", "items": {"type": "object"}, "description": localizer.agent_tool_character_cards_description},
                         "strategy": {"type": "string", "enum": ["merge", "skip", "overwrite"], "default": "overwrite"},
                     },
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("character_tools", "upsert_character_card", self.config_loader),
+                requires_confirmation=True,
             ),
             "delete_character_card": ToolDef(
                 name="delete_character_card",
@@ -587,7 +600,7 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "identifier": {"type": "string", "description": "要删除的角色 ID 或名称"},
+                        "identifier": {"type": "string", "description": localizer.agent_tool_delete_character_identifier_description},
                     },
                     "required": ["identifier"],
                     "additionalProperties": False,
@@ -638,13 +651,14 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "fields": {"type": "object", "description": "要更新的世界观字段映射"},
+                        "fields": {"type": "object", "description": localizer.agent_tool_worldbook_fields_description},
                         "enabled": {"type": "boolean"},
                     },
                     "required": ["fields"],
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("character_tools", "update_worldbook", self.config_loader),
+                requires_confirmation=True,
             ),
             # --- 项目源码只读探索 ---
             "list_project_files": ToolDef(
@@ -668,7 +682,7 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "相对项目根的文件路径"},
+                        "path": {"type": "string", "description": localizer.agent_tool_project_file_path_description},
                         "start_line": {"type": "integer", "default": 1},
                         "line_count": {"type": "integer", "default": 120},
                     },
@@ -684,7 +698,7 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "pattern": {"type": "string", "description": "正则或字面关键词"},
+                        "pattern": {"type": "string", "description": localizer.agent_tool_grep_pattern_description},
                         "subdir": {"type": "string", "default": ""},
                         "max_matches": {"type": "integer", "default": 50},
                         "case_sensitive": {"type": "boolean", "default": False},
@@ -702,15 +716,16 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "相对项目根的 game/tl/<语言>/... 译文文件路径"},
-                        "old_text": {"type": "string", "description": "原文本（需在文件中唯一匹配，除非 replace_all=true）"},
-                        "new_text": {"type": "string", "description": "替换后的新文本"},
+                        "path": {"type": "string", "description": localizer.agent_tool_edit_tl_path_description},
+                        "old_text": {"type": "string", "description": localizer.agent_tool_edit_tl_old_text_description},
+                        "new_text": {"type": "string", "description": localizer.agent_tool_edit_tl_new_text_description},
                         "replace_all": {"type": "boolean", "default": False},
                     },
                     "required": ["path", "old_text", "new_text"],
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("harness_tools", "edit_tl_file", self.config_loader),
+                requires_confirmation=True,
                 requires_idle_engine=True,
             ),
             "list_tl_snapshots": ToolDef(
@@ -732,7 +747,7 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "snapshot_id": {"type": "string", "description": "快照 ID"},
+                        "snapshot_id": {"type": "string", "description": localizer.agent_tool_snapshot_id_description},
                         "language": {"type": "string", "default": ""},
                     },
                     "required": ["snapshot_id"],
@@ -771,6 +786,7 @@ class ToolDispatcher:
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("harness_tools", "upsert_glossary_entries", self.config_loader),
+                requires_confirmation=True,
             ),
             "delete_glossary_entries": ToolDef(
                 name="delete_glossary_entries",
@@ -813,6 +829,7 @@ class ToolDispatcher:
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("harness_tools", "upsert_preserve_entries", self.config_loader),
+                requires_confirmation=True,
             ),
             "delete_preserve_entries": ToolDef(
                 name="delete_preserve_entries",
@@ -883,7 +900,7 @@ class ToolDispatcher:
                 parameters_schema={
                     "type": "object",
                     "properties": {
-                        "trace_id": {"type": "string", "description": "从 list_llm_traces 或日志拿到的 trace_id"},
+                        "trace_id": {"type": "string", "description": localizer.agent_tool_llm_trace_id_description},
                     },
                     "required": ["trace_id"],
                     "additionalProperties": False,

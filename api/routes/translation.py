@@ -1164,31 +1164,30 @@ def _resolve_reinject_tl(live: Any, body: TranslationReinjectRequest) -> Path:
 def reinject_translation(request: Request, body: TranslationReinjectRequest) -> dict:
     """手动把缓存译文写回选定 TL（对齐 Qt DirectRpyTranslatePage 手动写回）。
 
-    拒绝阶段校验 owner / 缓存存在性，不写盘、不 emit。
+    拒绝阶段校验 owner / 缓存存在性；空闲时先预占 TESTING 再 emit，不写盘。
     """
     live = request.app.state.config
     _check_owner_key(live, body.project_key)
 
-    engine = Engine.get()
-    if engine.get_status() != Engine.Status.IDLE or engine.has_stop_barrier():
-        raise HTTPException(status_code = 409, detail = "翻译任务正在运行或停止收尾，请结束后再写回")
-    if engine.has_single_tasks():
-        raise HTTPException(status_code = 409, detail = "有单条重译任务正在运行，请稍候再写回")
+    engine = _acquire_testing()
+    try:
+        output = _resolve_reinject_tl(live, body)
+        cache_dir = output / "cache"
+        db_file = output / "cache.db"
+        bound_store = CacheManager.db_path_for(str(output))
+        if not cache_dir.exists() and not db_file.exists() and not os.path.isfile(bound_store):
+            raise HTTPException(status_code = 404, detail = "目标目录没有可写回的翻译缓存")
 
-    output = _resolve_reinject_tl(live, body)
-    cache_dir = output / "cache"
-    db_file = output / "cache.db"
-    bound_store = CacheManager.db_path_for(str(output))
-    if not cache_dir.exists() and not db_file.exists() and not os.path.isfile(bound_store):
-        raise HTTPException(status_code = 404, detail = "目标目录没有可写回的翻译缓存")
-
-    folder = str(output.resolve(strict = False))
-    request_id = str(body.request_id or "").strip()
-    payload: dict[str, Any] = {"output_folder": folder}
-    if request_id:
-        payload["request_id"] = request_id
-    _emit(Base.Event.TRANSLATION_CACHE_REINJECT, payload)
-    return {"ok": True, "output_folder": folder}
+        folder = str(output.resolve(strict = False))
+        request_id = str(body.request_id or "").strip()
+        payload: dict[str, Any] = {"output_folder": folder, "engine_reserved": True}
+        if request_id:
+            payload["request_id"] = request_id
+        _emit(Base.Event.TRANSLATION_CACHE_REINJECT, payload)
+        return {"ok": True, "output_folder": folder}
+    except Exception:
+        engine.release_status(Engine.Status.TESTING)
+        raise
 
 
 @router.get("/resumable", response_model = TranslationResumableResponse)

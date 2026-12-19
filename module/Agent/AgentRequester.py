@@ -316,6 +316,12 @@ class AgentRequester:
         with self.CLIENT_LOCK:
             cached = self.CLIENT_REGISTRY.get(key)
             if cached is not None:
+                try:
+                    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+                    attach_sdk_http_observer(cached)
+                except Exception:
+                    pass
                 return cached
 
         timeout = self._timeout()
@@ -352,8 +358,20 @@ class AgentRequester:
             existing = self.CLIENT_REGISTRY.get(key)
             if existing is not None:
                 self._close_client(client)
+                try:
+                    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+                    attach_sdk_http_observer(existing)
+                except Exception:
+                    pass
                 return existing
             self.CLIENT_REGISTRY[key] = client
+            try:
+                from module.Engine.LlmTrace import attach_sdk_http_observer
+
+                attach_sdk_http_observer(client)
+            except Exception:
+                pass
             return client
 
     @classmethod
@@ -637,6 +655,12 @@ class AgentRequester:
         self._trace_attempt_started = time.perf_counter()
         self._trace_ttft_noted = False
         self._trace_ttft_ms = None
+        try:
+            from module.Engine.LlmTrace import reset_http_observation
+
+            reset_http_observation()
+        except Exception:
+            pass
         self._push_trace_metrics(attempt=self._trace_attempt)
 
     def _push_trace_metrics(self, **fields: Any) -> None:
@@ -684,6 +708,8 @@ class AgentRequester:
                 getattr(current, "response", None)
                 or getattr(current, "_response", None)
                 or getattr(current, "http_response", None)
+                or getattr(current, "sdk_http_response", None)
+                or getattr(current, "_raw_stream", None)
             )
         return None
 
@@ -691,6 +717,28 @@ class AgentRequester:
         status = self._http_status_from(value)
         if status is not None:
             self._note_http_status(status)
+
+    def _consume_http_observation(self, *, note_header_ttft: bool = False) -> None:
+        try:
+            from module.Engine.LlmTrace import consume_http_observation
+
+            status, headers_at = consume_http_observation()
+        except Exception:
+            return
+        if status is not None:
+            self._note_http_status(status)
+        if note_header_ttft:
+            self._note_header_ttft(headers_at)
+
+    def _note_header_ttft(self, headers_at: Any) -> None:
+        if self._trace_ttft_noted:
+            return
+        started = self._trace_attempt_started or 0.0
+        if started <= 0 or not isinstance(headers_at, (int, float)):
+            return
+        self._trace_ttft_ms = round(max(0.0, (float(headers_at) - started) * 1000), 3)
+        self._trace_ttft_noted = True
+        self._push_trace_metrics(ttft_ms=self._trace_ttft_ms)
 
     def _note_first_token(self) -> None:
         if self._trace_ttft_noted:
@@ -1128,6 +1176,7 @@ class AgentRequester:
             )
 
         response = client.chat.completions.create(**payload)
+        self._consume_http_observation(note_header_ttft=True)
         self._note_http_from(response)
         return self._parse_openai_response(response)
 
@@ -1180,6 +1229,7 @@ class AgentRequester:
         """使用底层块流；SDK 的便捷管理器不接受 tools/tool_choice 参数。"""
         completions = client.chat.completions
         raw_stream = completions.create(**payload, stream=True)
+        self._consume_http_observation()
         self._note_http_from(raw_stream)
         texts: list[str] = []
         reasoning: list[str] = []
@@ -1349,6 +1399,7 @@ class AgentRequester:
             )
         if on_text_delta is not None or on_reasoning_delta is not None:
             with client.messages.stream(**payload) as stream:
+                self._consume_http_observation()
                 self._note_http_from(stream)
                 for event in stream:
                     if self._cancelled():
@@ -1370,6 +1421,7 @@ class AgentRequester:
                 response = stream.get_final_message()
         else:
             response = client.messages.create(**payload)
+            self._consume_http_observation(note_header_ttft=True)
             self._note_http_from(response)
         return self._parse_anthropic_response(response)
 
@@ -1548,6 +1600,7 @@ class AgentRequester:
             contents=contents,
             config=request_config,
         )
+        self._consume_http_observation(note_header_ttft=True)
         self._note_http_from(response)
         return self._parse_google_response(response)
 
@@ -1604,9 +1657,12 @@ class AgentRequester:
             contents=contents,
             config=request_config,
         )
+        self._consume_http_observation()
         self._note_http_from(stream)
         try:
             for chunk in stream:
+                # Google 流在首次迭代前不会真正发请求，状态码要等响应头到达后再取。
+                self._consume_http_observation()
                 if self._cancelled():
                     return AgentRequestResult.failure(
                         "CANCELLED",
@@ -1652,6 +1708,7 @@ class AgentRequester:
                     if isinstance(args, dict):
                         item["arguments"].update(args)
         finally:
+            self._consume_http_observation()
             close = getattr(stream, "close", None)
             if callable(close):
                 close()

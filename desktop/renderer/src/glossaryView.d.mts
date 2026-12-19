@@ -89,4 +89,15 @@ export function estimateDialogActions(input?: { checking?: boolean; estimating?:
 };
 export function glossaryConvertDoneMessage(doneTemplate?: unknown, extraTemplate?: unknown, result?: Record<string, unknown> | null): string;
 export function glossaryCaseConflictIndexes(rows: readonly { src?: string; dst?: string; case_sensitive?: boolean }[] | null | undefined): Set<number>;
+export const CHARACTER_SCAN_PATH: '/api/lexicon/glossary/scan-characters';
+export const CHARACTER_SCAN_KIND: 'lexicon_scan_characters';
+export function characterScanDialogBody(rows?: unknown): { confirm: true; character_only: true; rows: Record<string, unknown>[] };
+export function glossaryRowsForScan(rows?: unknown): Record<string, unknown>[];
+export function lexiconJobRunning(job?: { status?: string; result?: unknown } | null): boolean;
+export function acceptLexiconJob<T extends { kind?: string; result?: unknown }>(
+  job: T | null | undefined,
+  kind: string,
+  projectKey: string,
+  outputFolder: string,
+): T | null;
 

@@ -110,6 +110,41 @@ def test_open_session_restores_messages_and_context(history_app) -> None:
     assert any(item.get("role") == "user" for item in history_app.session.service.messages)
 
 
+def test_context_compacted_survives_session_save_and_restore(history_app, monkeypatch) -> None:
+    def fake_run(text, callback=None, **_kwargs):
+        if callback is not None:
+            callback("context_compacted", {
+                "code": "CONTEXT_LENGTH_EXCEEDED",
+                "message": "上下文超长，已压缩较早对话后重试。",
+                "retries": 1,
+                "strategy": "drop_oldest",
+            })
+            callback("context_compacted", {
+                "retries": 2,
+                "strategy": "summarize",
+                "message": "再次压缩",
+            })
+        return AgentRunResult(True, "已继续完成")
+
+    monkeypatch.setattr(history_app.session.service, "run", fake_run)
+    client = history_app.client
+    client.post("/api/agent/message", json={"message": "继续翻译", "thinking_level": "OFF"})
+    finished = _wait_idle(client)
+    saved_id = finished["session_id"]
+    stored = finished["messages"][-1]
+    assert stored["context_compacted_count"] == 2
+    assert stored["context_compacted_last"]["retries"] == 2
+    assert stored["context_compacted_last"]["strategy"] == "summarize"
+    assert stored["context_compacted_last"]["message"] == "再次压缩"
+
+    _wait_saved(history_app.store, saved_id)
+    client.post("/api/agent/reset")
+    opened = client.post(f"/api/agent/sessions/{saved_id}/open").json()
+    restored = opened["messages"][-1]
+    assert restored["context_compacted_count"] == 2
+    assert restored["context_compacted_last"] == stored["context_compacted_last"]
+
+
 def test_error_code_survives_session_save_and_restore(history_app, monkeypatch) -> None:
     def fake_run(text, callback=None, **_kwargs):
         if callback is not None:
@@ -275,4 +310,41 @@ def test_reset_and_open_keep_session_plans_isolated(monkeypatch, tmp_path) -> No
         assert dispatcher.execute("get_app_workspace_state", {}).data["agent_plan"] == []
     finally:
         session.close()
+        harness_tools_module.reset_agent_plan_state_for_tests()
+
+
+def test_two_agent_sessions_do_not_share_plan_state(monkeypatch, tmp_path) -> None:
+    from module.Agent.ToolDispatcher import ToolDispatcher
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    config = _plan_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    store = AgentSessionStore(tmp_path / "sessions")
+    session_a = AgentSession(AgentService(config_loader=lambda: config), lambda _payload: None, store=store)
+    session_b = AgentSession(AgentService(config_loader=lambda: config), lambda _payload: None, store=store)
+    try:
+        with harness_tools_module.agent_session_context(session_a.session_id):
+            dispatcher.execute("update_agent_plan", {"steps": [{"title": "会话A计划", "status": "in_progress"}]})
+        with harness_tools_module.agent_session_context(session_b.session_id):
+            dispatcher.execute("update_agent_plan", {"steps": [{"title": "会话B计划", "status": "pending"}]})
+
+        session_a._messages = [{"id": "1-user", "role": "user", "content": "A"}]
+        session_b._messages = [{"id": "1-user", "role": "user", "content": "B"}]
+        session_a._persist()
+        session_b._persist()
+        saved_a = store.load(session_a.session_id)
+        saved_b = store.load(session_b.session_id)
+        assert saved_a is not None and saved_a["plan"][0]["title"] == "会话A计划"
+        assert saved_b is not None and saved_b["plan"][0]["title"] == "会话B计划"
+
+        with harness_tools_module.agent_session_context(session_a.session_id):
+            visible_a = dispatcher.execute("get_app_workspace_state", {})
+        with harness_tools_module.agent_session_context(session_b.session_id):
+            visible_b = dispatcher.execute("get_app_workspace_state", {})
+        assert visible_a.data["agent_plan"][0]["title"] == "会话A计划"
+        assert visible_b.data["agent_plan"][0]["title"] == "会话B计划"
+    finally:
+        session_a.close()
+        session_b.close()
         harness_tools_module.reset_agent_plan_state_for_tests()

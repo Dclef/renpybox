@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextvars
 import fnmatch
 import os
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import regex as regex_lib
 
@@ -20,6 +22,7 @@ from module.Config import Config
 from module.Engine.Engine import Engine
 from module.Engine.LlmTrace import get_llm_trace_store
 from module.Engine.Translator.ProjectAssetsRepository import ProjectAssetsRepository
+from module.Localizer.Localizer import Localizer
 from module.Tool import LexiconOps
 from module.Tool.TlBackupService import (
     TlBackupError,
@@ -52,10 +55,41 @@ _PLAN_LOCK = threading.Lock()
 _PLANS: dict[str, list[dict[str, str]]] = {}
 # 会话级计划：api 层在新建/切换/删除会话时显式 bind 或 apply，
 # 计划随会话 JSON 落盘；load() 只读文件，不再改这里的全局状态。
+# 工具执行时优先读 ContextVar，避免多个 AgentSession 共用进程内“当前会话”。
+_CURRENT_AGENT_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "renpybox_agent_session_id",
+    default="",
+)
 _CURRENT_SESSION_ID = ""
 _LATEST_PLAN: list[dict[str, str]] = []
 _LATEST_PLAN_KEY = ""
 _SESSION_PLANS: dict[str, tuple[str, list[dict[str, str]]]] = {}
+
+
+def set_current_agent_session(session_id: str) -> contextvars.Token[str]:
+    """把当前工具调用所属会话写入 ContextVar，返回可用于恢复的 token。"""
+    return _CURRENT_AGENT_SESSION.set(str(session_id or ""))
+
+
+def get_current_agent_session() -> str:
+    """读取当前上下文中的会话 id；未设置时返回空串。"""
+    return str(_CURRENT_AGENT_SESSION.get() or "")
+
+
+@contextmanager
+def agent_session_context(session_id: str) -> Iterator[str]:
+    """在 with 块内把计划读写绑定到指定会话，退出后恢复原上下文。"""
+    sid = str(session_id or "")
+    token = set_current_agent_session(sid)
+    try:
+        yield sid
+    finally:
+        _CURRENT_AGENT_SESSION.reset(token)
+
+
+def _active_session_id_unlocked() -> str:
+    """有会话上下文时用 ContextVar；否则回退到 bind/apply 留下的进程绑定。"""
+    return get_current_agent_session() or _CURRENT_SESSION_ID
 
 
 def _is_within(target: Path, root: Path) -> bool:
@@ -136,13 +170,17 @@ def _remember_plan_unlocked(plan_key: str, steps: list[dict[str, str]]) -> None:
     _PLANS[plan_key] = stored
     _LATEST_PLAN = stored
     _LATEST_PLAN_KEY = plan_key
-    if _CURRENT_SESSION_ID:
-        _SESSION_PLANS[_CURRENT_SESSION_ID] = (plan_key, stored)
+    session_id = _active_session_id_unlocked()
+    if session_id:
+        _SESSION_PLANS[session_id] = (plan_key, stored)
 
 
 def _stash_current_session_unlocked() -> None:
-    if _CURRENT_SESSION_ID:
-        _SESSION_PLANS[_CURRENT_SESSION_ID] = (_LATEST_PLAN_KEY, _copy_plan(_LATEST_PLAN))
+    sid = _CURRENT_SESSION_ID
+    # 会话计划已按 id 落在 _SESSION_PLANS 时不要用 _LATEST_PLAN 覆盖，
+    # 否则另一会话在 ContextVar 里刚写下的清单会串进来。
+    if sid and sid not in _SESSION_PLANS:
+        _SESSION_PLANS[sid] = (_LATEST_PLAN_KEY, _copy_plan(_LATEST_PLAN))
 
 
 def export_plan_for_session_save(session_id: str) -> dict[str, Any]:
@@ -150,15 +188,19 @@ def export_plan_for_session_save(session_id: str) -> dict[str, Any]:
     sid = str(session_id or "")
     with _PLAN_LOCK:
         global _CURRENT_SESSION_ID
-        if not _CURRENT_SESSION_ID or _CURRENT_SESSION_ID == sid:
+        if sid and sid in _SESSION_PLANS:
+            plan_key, steps = _SESSION_PLANS[sid]
+            return {"plan": _copy_plan(steps), "plan_project": plan_key}
+        active = _active_session_id_unlocked()
+        if sid and active and active != sid:
+            return {"plan": [], "plan_project": ""}
+        if not _CURRENT_SESSION_ID and sid:
             _CURRENT_SESSION_ID = sid
-            plan_key = _LATEST_PLAN_KEY
-            steps = _copy_plan(_LATEST_PLAN)
-            if sid:
-                _SESSION_PLANS[sid] = (plan_key, steps)
-            return {"plan": steps, "plan_project": plan_key}
-        plan_key, steps = _SESSION_PLANS.get(sid, ("", []))
-        return {"plan": _copy_plan(steps), "plan_project": plan_key}
+        plan_key = _LATEST_PLAN_KEY
+        steps = _copy_plan(_LATEST_PLAN)
+        if sid:
+            _SESSION_PLANS[sid] = (plan_key, steps)
+        return {"plan": steps, "plan_project": plan_key}
 
 
 def bind_agent_session(session_id: str) -> None:
@@ -173,6 +215,7 @@ def bind_agent_session(session_id: str) -> None:
         _LATEST_PLAN_KEY = ""
         if sid:
             _SESSION_PLANS[sid] = ("", [])
+    set_current_agent_session(sid)
 
 
 def apply_plan_from_session_load(session_id: str, payload: dict[str, Any] | None) -> None:
@@ -194,6 +237,7 @@ def apply_plan_from_session_load(session_id: str, payload: dict[str, Any] | None
         elif not steps:
             # 旧会话没有计划时不要误清其它项目仍在内存里的清单。
             pass
+    set_current_agent_session(sid)
 
 
 def import_plan_from_session_load(session_id: str, payload: dict[str, Any] | None) -> None:
@@ -210,6 +254,7 @@ def reset_agent_plan_state_for_tests() -> None:
         _CURRENT_SESSION_ID = ""
         _LATEST_PLAN = []
         _LATEST_PLAN_KEY = ""
+    set_current_agent_session("")
 
 
 def _tl_write_language(target: Path, tl_root: Path) -> str | None:
@@ -246,9 +291,9 @@ def list_project_files(
 
     base = _resolve_project_subpath(paths.project_root, subdir)
     if base is None:
-        return ToolResult(False, "拒绝访问项目根目录之外的路径。", code="PATH_OUTSIDE_PROJECT")
+        return ToolResult(False, Localizer.get().agent_tool_path_outside_project, code="PATH_OUTSIDE_PROJECT")
     if not base.exists() or not base.is_dir():
-        return ToolResult(False, f"目录不存在：{subdir or '.'}", code="DIR_NOT_FOUND")
+        return ToolResult(False, Localizer.get().agent_tool_dir_not_found.format(path=subdir or "."), code="DIR_NOT_FOUND")
 
     cap = max(1, min(int(limit or 100), MAX_LIST_FILES))
     pat = str(pattern or "*").strip() or "*"
@@ -278,9 +323,15 @@ def list_project_files(
         if truncated:
             break
 
+    localizer = Localizer.get()
+    truncated_note = localizer.agent_tool_list_truncated_suffix if truncated else ""
     return ToolResult(
         True,
-        f"在 {subdir or '.'} 找到 {len(matched)} 个文件{'（已截断）' if truncated else ''}。",
+        localizer.agent_tool_list_project_files_done.format(
+            subdir=subdir or ".",
+            count=len(matched),
+            truncated=truncated_note,
+        ),
         data={
             "subdir": subdir or ".",
             "pattern": pat,
@@ -305,23 +356,26 @@ def read_project_file(
     if paths is None:
         return _not_set()
     if not str(path or "").strip():
-        return ToolResult(False, "请提供相对项目根的文件路径。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_read_path_required, code="INVALID_ARGUMENT")
 
     target = _resolve_project_subpath(paths.project_root, path)
     if target is None:
-        return ToolResult(False, "拒绝读取项目根目录之外的文件。", code="PATH_OUTSIDE_PROJECT")
+        return ToolResult(False, Localizer.get().agent_tool_read_outside_project, code="PATH_OUTSIDE_PROJECT")
     if not target.exists() or not target.is_file():
-        return ToolResult(False, f"文件不存在：{path}", code="FILE_NOT_FOUND")
+        return ToolResult(False, Localizer.get().agent_tool_file_not_found.format(path=path), code="FILE_NOT_FOUND")
     if target.suffix.lower() in _BINARY_SUFFIXES:
-        return ToolResult(False, f"不支持直接读取二进制文件：{path}", code="BINARY_FILE")
+        return ToolResult(False, Localizer.get().agent_tool_binary_file_read.format(path=path), code="BINARY_FILE")
     try:
         file_size = target.stat().st_size
     except OSError as exc:
-        return ToolResult(False, f"读取文件失败：{exc}", code="READ_FAILED")
+        return ToolResult(False, Localizer.get().agent_tool_file_read_failed.format(error=exc), code="READ_FAILED")
     if file_size > MAX_READ_BYTES:
         return ToolResult(
             False,
-            f"文件过大（{file_size} 字节，超过 {MAX_READ_BYTES // (1024 * 1024)} MB 上限），请改用 grep_project_files 检索。",
+            Localizer.get().agent_tool_file_too_large.format(
+                size=file_size,
+                limit_mb=MAX_READ_BYTES // (1024 * 1024),
+            ),
             code="FILE_TOO_LARGE",
         )
 
@@ -330,7 +384,7 @@ def read_project_file(
     try:
         raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
-        return ToolResult(False, f"读取文件失败：{exc}", code="READ_FAILED")
+        return ToolResult(False, Localizer.get().agent_tool_file_read_failed.format(error=exc), code="READ_FAILED")
 
     total_lines = len(raw_lines)
     slice_lines = raw_lines[start - 1: start - 1 + count]
@@ -339,7 +393,12 @@ def read_project_file(
     rel = target.relative_to(paths.project_root.resolve()).as_posix()
     return ToolResult(
         True,
-        f"已读取 {rel} 第 {start}-{end_line} 行（共 {total_lines} 行）。",
+        Localizer.get().agent_tool_file_read_done.format(
+            path=rel,
+            start=start,
+            end=end_line,
+            total=total_lines,
+        ),
         data={
             "path": rel,
             "start_line": start,
@@ -367,13 +426,13 @@ def grep_project_files(
         return _not_set()
     query = str(pattern or "")
     if not query.strip():
-        return ToolResult(False, "搜索关键词不能为空。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_grep_query_required, code="INVALID_ARGUMENT")
 
     base = _resolve_project_subpath(paths.project_root, subdir)
     if base is None:
-        return ToolResult(False, "拒绝搜索项目根目录之外的路径。", code="PATH_OUTSIDE_PROJECT")
+        return ToolResult(False, Localizer.get().agent_tool_grep_outside_project, code="PATH_OUTSIDE_PROJECT")
     if not base.exists():
-        return ToolResult(False, f"目录不存在：{subdir or '.'}", code="DIR_NOT_FOUND")
+        return ToolResult(False, Localizer.get().agent_tool_dir_not_found.format(path=subdir or "."), code="DIR_NOT_FOUND")
 
     flags = 0 if case_sensitive else regex_lib.IGNORECASE
     compiled, literal_fallback = _compile_grep_regex(query, flags)
@@ -414,7 +473,7 @@ def grep_project_files(
             if remaining <= 0:
                 return ToolResult(
                     False,
-                    "正则匹配超时，已停止搜索。请简化正则或改用更具体的关键词。",
+                    Localizer.get().agent_tool_grep_timeout,
                     code="GREP_TIMEOUT",
                     data={
                         "pattern": query,
@@ -433,7 +492,7 @@ def grep_project_files(
             except TimeoutError:
                 return ToolResult(
                     False,
-                    "正则匹配超时，已停止搜索。请简化正则或改用更具体的关键词。",
+                    Localizer.get().agent_tool_grep_timeout,
                     code="GREP_TIMEOUT",
                     data={
                         "pattern": query,
@@ -447,7 +506,7 @@ def grep_project_files(
             except regex_lib.error as exc:
                 return ToolResult(
                     False,
-                    f"正则匹配失败：{exc}",
+                    Localizer.get().agent_tool_grep_regex_error.format(error=exc),
                     code="GREP_REGEX_ERROR",
                     data={
                         "pattern": query,
@@ -466,9 +525,11 @@ def grep_project_files(
         if truncated:
             break
 
+    localizer = Localizer.get()
+    truncated_note = localizer.agent_tool_grep_truncated_suffix if truncated else ""
     return ToolResult(
         True,
-        f"匹配到 {len(matches)} 处{'（已达上限）' if truncated else ''}。",
+        localizer.agent_tool_grep_done.format(count=len(matches), truncated=truncated_note),
         data={
             "pattern": query,
             "subdir": subdir or ".",
@@ -498,28 +559,27 @@ def edit_tl_file(
     if paths is None:
         return _not_set()
     if not str(path or "").strip() or not old_text:
-        return ToolResult(False, "path 和 old_text 均不能为空。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_edit_tl_args_required, code="INVALID_ARGUMENT")
 
     target = _resolve_project_subpath(paths.project_root, path)
     if target is None:
-        return ToolResult(False, "拒绝访问项目根目录之外的路径。", code="PATH_OUTSIDE_PROJECT")
+        return ToolResult(False, Localizer.get().agent_tool_path_outside_project, code="PATH_OUTSIDE_PROJECT")
     language = _tl_write_language(target, paths.tl_root)
     if language is None:
         return ToolResult(
             False,
-            "安全限制：仅允许修改 game/tl/<语言>/ 下的译文文件，禁止改写游戏源码；"
-            "RenpyBox_Translation 下的缓存与输出请用 write_translation_batch 修改。",
+            Localizer.get().agent_tool_edit_tl_forbidden,
             code="WRITE_OUTSIDE_TL_FORBIDDEN",
         )
     if not target.exists() or not target.is_file():
-        return ToolResult(False, f"目标译文文件不存在：{path}", code="FILE_NOT_FOUND")
+        return ToolResult(False, Localizer.get().agent_tool_edit_tl_not_found.format(path=path), code="FILE_NOT_FOUND")
     if target.suffix.lower() in _BINARY_SUFFIXES:
-        return ToolResult(False, "不能编辑二进制文件。", code="BINARY_FILE")
+        return ToolResult(False, Localizer.get().agent_tool_edit_tl_binary, code="BINARY_FILE")
 
     try:
         original = target.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        return ToolResult(False, f"读取文件失败：{exc}", code="READ_FAILED")
+        return ToolResult(False, Localizer.get().agent_tool_file_read_failed.format(error=exc), code="READ_FAILED")
 
     # read_project_file 返回的行不带 \r：统一按 \n 匹配，写回时还原文件原有换行。
     newline = "\r\n" if "\r\n" in original else "\n"
@@ -528,20 +588,24 @@ def edit_tl_file(
     new = new_text.replace("\r\n", "\n")
     occurrences = text.count(old)
     if occurrences == 0:
-        return ToolResult(False, "未在文件中找到完全匹配的 old_text，未作任何修改。", code="OLD_TEXT_NOT_FOUND")
+        return ToolResult(False, Localizer.get().agent_tool_edit_tl_old_missing, code="OLD_TEXT_NOT_FOUND")
     if occurrences > 1 and not replace_all:
         return ToolResult(
             False,
-            f"old_text 在文件中出现了 {occurrences} 次，请补充更多上下文使其唯一，或显式设置 replace_all=true。",
+            Localizer.get().agent_tool_edit_tl_old_not_unique.format(count=occurrences),
             code="OLD_TEXT_NOT_UNIQUE",
         )
 
     try:
         snapshot = create_snapshot(paths.project_root, language, "agent_edit", keep=AGENT_EDIT_SNAPSHOT_KEEP)
     except (TlBackupError, OSError) as exc:
-        return ToolResult(False, f"翻译目录快照失败，已中止写入：{exc}", code="SNAPSHOT_FAILED")
+        return ToolResult(False, Localizer.get().agent_tool_edit_tl_snapshot_failed.format(error=exc), code="SNAPSHOT_FAILED")
     if snapshot is None:
-        return ToolResult(False, f"没能给 tl/{language} 打快照，已中止写入。", code="SNAPSHOT_FAILED")
+        return ToolResult(
+            False,
+            Localizer.get().agent_tool_edit_tl_snapshot_missing.format(language=language),
+            code="SNAPSHOT_FAILED",
+        )
 
     updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
     try:
@@ -549,7 +613,10 @@ def edit_tl_file(
     except OSError as exc:
         return ToolResult(
             False,
-            f"写入文件失败（改前快照 {snapshot['snapshot_id']} 可用于回档）：{exc}",
+            Localizer.get().agent_tool_edit_tl_write_failed.format(
+                snapshot_id=snapshot["snapshot_id"],
+                error=exc,
+            ),
             code="WRITE_FAILED",
         )
 
@@ -557,7 +624,11 @@ def edit_tl_file(
     replaced_count = occurrences if replace_all else 1
     return ToolResult(
         True,
-        f"已安全修改 {rel}（替换 {replaced_count} 处，已自动打快照 {snapshot['snapshot_id']}）。",
+        Localizer.get().agent_tool_edit_tl_done.format(
+            path=rel,
+            count=replaced_count,
+            snapshot_id=snapshot["snapshot_id"],
+        ),
         data={
             "path": rel,
             "replaced": replaced_count,
@@ -582,7 +653,7 @@ def list_tl_snapshots(
     snaps = list_snapshots(paths.project_root, lang)
     return ToolResult(
         True,
-        f"找到 {len(snaps)} 份 tl 快照。",
+        Localizer.get().agent_tool_tl_snapshots_listed.format(count=len(snaps)),
         data={"language": lang or "", "count": len(snaps), "snapshots": snaps},
     )
 
@@ -603,12 +674,17 @@ def restore_tl_snapshot(
     try:
         res = restore_snapshot(paths.project_root, lang, snapshot_id)
     except (TlBackupError, OSError) as exc:
-        return ToolResult(False, f"回档失败：{exc}", code="SNAPSHOT_RESTORE_FAILED")
+        return ToolResult(False, Localizer.get().agent_tool_restore_snapshot_failed.format(error=exc), code="SNAPSHOT_RESTORE_FAILED")
     pre_id = str((res.get("pre_restore_snapshot") or {}).get("snapshot_id") or "")
-    backup_note = f"恢复前已自动备份当前状态为 {pre_id}" if pre_id else "恢复前 tl 目录为空，没有可备份的内容"
+    localizer = Localizer.get()
+    backup_note = (
+        localizer.agent_tool_restore_backup_note.format(snapshot_id=pre_id)
+        if pre_id
+        else localizer.agent_tool_restore_empty_note
+    )
     return ToolResult(
         True,
-        f"已恢复快照 {snapshot_id}（{backup_note}）。",
+        localizer.agent_tool_restore_snapshot_done.format(snapshot_id=snapshot_id, note=backup_note),
         data=res,
     )
 
@@ -669,7 +745,11 @@ def list_glossary(
     page = rows[start: start + cap]
     return ToolResult(
         True,
-        f"术语表共 {total} 条匹配，返回第 {start + 1}-{start + len(page)} 条。",
+        Localizer.get().agent_tool_glossary_listed.format(
+            total=total,
+            start=start + 1,
+            end=start + len(page),
+        ),
         data={"enabled": enabled, "total": total, "offset": start, "entries": page},
     )
 
@@ -685,7 +765,7 @@ def upsert_glossary_entries(
     if _resolve_paths(current) is None:
         return _not_set()
     if not isinstance(entries, list) or not entries:
-        return ToolResult(False, "entries 必须是非空数组。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_entries_required, code="INVALID_ARGUMENT")
 
     with CacheManager.LOCK:
         repo = ProjectAssetsRepository.from_config(current)
@@ -737,10 +817,16 @@ def upsert_glossary_entries(
         repo.replace_glossary(rows, enabled=enabled, consumed_candidate_ids=consumed)
         repo.load_into_config(current)
 
-    suffix = "" if enabled else "（术语表开关当前关闭，条目已保存但翻译时不会生效，需要用户在术语表页打开）"
+    localizer = Localizer.get()
+    suffix = "" if enabled else localizer.agent_tool_glossary_disabled_suffix
     return ToolResult(
         True,
-        f"术语表已保存：新增 {added} 条，更新 {updated} 条（总计 {len(rows)} 条）。{suffix}",
+        localizer.agent_tool_glossary_saved.format(
+            added=added,
+            updated=updated,
+            total=len(rows),
+            suffix=suffix,
+        ),
         data={"added": added, "updated": updated, "total": len(rows), "table_enabled": enabled},
     )
 
@@ -757,7 +843,7 @@ def delete_glossary_entries(
         return _not_set()
     targets = {normalize_text(s).casefold() for s in (srcs or []) if normalize_text(s)}
     if not targets:
-        return ToolResult(False, "请提供至少一个待删除的术语原文（srcs）。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_glossary_delete_required, code="INVALID_ARGUMENT")
 
     with CacheManager.LOCK:
         repo = ProjectAssetsRepository.from_config(current)
@@ -777,7 +863,7 @@ def delete_glossary_entries(
 
     return ToolResult(
         True,
-        f"已删除 {removed} 条术语（剩余 {len(kept)} 条）。",
+        Localizer.get().agent_tool_glossary_deleted.format(removed=removed, remaining=len(kept)),
         data={"removed": removed, "remaining": len(kept)},
     )
 
@@ -819,7 +905,11 @@ def list_preserve(
     cap = max(1, min(int(limit or 100), 200))
     return ToolResult(
         True,
-        f"禁翻表共 {total} 条匹配，返回第 {start + 1}-{start + len(rows[start:start + cap])} 条。",
+        Localizer.get().agent_tool_preserve_listed.format(
+            total=total,
+            start=start + 1,
+            end=start + len(rows[start:start + cap]),
+        ),
         data={"enabled": enabled, "total": total, "offset": start, "entries": rows[start: start + cap]},
     )
 
@@ -835,7 +925,7 @@ def upsert_preserve_entries(
     if _resolve_paths(current) is None:
         return _not_set()
     if not isinstance(entries, list) or not entries:
-        return ToolResult(False, "entries 必须是非空数组。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_entries_required, code="INVALID_ARGUMENT")
 
     with CacheManager.LOCK:
         repo = ProjectAssetsRepository.from_config(current)
@@ -873,10 +963,16 @@ def upsert_preserve_entries(
         repo.replace_do_not_translate(rows, enabled=enabled)
         repo.load_into_config(current)
 
-    suffix = "" if enabled else "（禁翻表开关当前关闭，条目已保存但翻译时不会生效，需要用户在禁翻表页打开）"
+    localizer = Localizer.get()
+    suffix = "" if enabled else localizer.agent_tool_preserve_disabled_suffix
     return ToolResult(
         True,
-        f"禁翻表已保存：新增 {added} 条，更新 {updated} 条（总计 {len(rows)} 条）。{suffix}",
+        localizer.agent_tool_preserve_saved.format(
+            added=added,
+            updated=updated,
+            total=len(rows),
+            suffix=suffix,
+        ),
         data={"added": added, "updated": updated, "total": len(rows), "table_enabled": enabled},
     )
 
@@ -893,7 +989,7 @@ def delete_preserve_entries(
         return _not_set()
     targets = {normalize_text(s) for s in (srcs or []) if normalize_text(s)}
     if not targets:
-        return ToolResult(False, "请提供至少一个待删除的禁翻原文（srcs）。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_preserve_delete_required, code="INVALID_ARGUMENT")
 
     with CacheManager.LOCK:
         repo = ProjectAssetsRepository.from_config(current)
@@ -905,7 +1001,7 @@ def delete_preserve_entries(
 
     return ToolResult(
         True,
-        f"已删除 {removed} 条禁翻项（剩余 {len(kept)} 条）。",
+        Localizer.get().agent_tool_preserve_deleted.format(removed=removed, remaining=len(kept)),
         data={"removed": removed, "remaining": len(kept)},
     )
 
@@ -935,7 +1031,11 @@ def scan_preserve_variables(
 
     return ToolResult(
         True,
-        f"禁翻变量扫描完成（merge={bool(merge)}）：共 {len(entries)} 条（本次新增 {res.get('added', 0)} 条）。",
+        Localizer.get().agent_tool_preserve_scan_done.format(
+            merge=bool(merge),
+            total=len(entries),
+            added=res.get("added", 0),
+        ),
         data={
             "merge": bool(merge),
             "total": len(entries),
@@ -996,11 +1096,9 @@ def get_app_workspace_state(
 
         plan_key = str(paths.project_root.resolve())
         with _PLAN_LOCK:
-            if _CURRENT_SESSION_ID:
-                session_key, session_steps = _SESSION_PLANS.get(
-                    _CURRENT_SESSION_ID,
-                    (_LATEST_PLAN_KEY, _LATEST_PLAN),
-                )
+            session_id = _active_session_id_unlocked()
+            if session_id:
+                session_key, session_steps = _SESSION_PLANS.get(session_id, ("", []))
                 current_plan = list(session_steps) if session_key in ("", plan_key) else []
             else:
                 current_plan = list(_PLANS.get(plan_key, []))
@@ -1028,7 +1126,7 @@ def get_app_workspace_state(
 
     return ToolResult(
         True,
-        "已汇总当前工作区与引擎观测状态。",
+        Localizer.get().agent_tool_workspace_state_ready,
         data=state_data,
     )
 
@@ -1044,7 +1142,7 @@ def read_recent_logs(
     del config, config_loader
     log_file = Path(LogManager.PATH) / "app.log"
     if not log_file.exists():
-        return ToolResult(True, "日志文件尚未生成。", data={"path": str(log_file), "lines": []})
+        return ToolResult(True, Localizer.get().agent_tool_log_missing, data={"path": str(log_file), "lines": []})
 
     cap = max(1, min(int(lines or 100), MAX_LOG_LINES))
     lvl = str(level or "ALL").strip().upper()
@@ -1066,12 +1164,12 @@ def read_recent_logs(
                 if matches(line):
                     ring.append(line)
     except OSError as exc:
-        return ToolResult(False, f"读取日志失败：{exc}", code="LOG_READ_FAILED")
+        return ToolResult(False, Localizer.get().agent_tool_log_read_failed.format(error=exc), code="LOG_READ_FAILED")
 
     result_lines = list(ring)
     return ToolResult(
         True,
-        f"已读取最近 {len(result_lines)} 行日志（筛选：{lvl}）。",
+        Localizer.get().agent_tool_log_read_done.format(count=len(result_lines), level=lvl),
         data={"level": lvl, "count": len(result_lines), "content": "\n".join(result_lines)},
     )
 
@@ -1095,7 +1193,7 @@ def list_llm_traces(
     ]
     return ToolResult(
         True,
-        f"共返回 {len(traces)} 条 LLM 追踪记录。",
+        Localizer.get().agent_tool_llm_traces_listed.format(count=len(traces)),
         data={"count": len(traces), "traces": traces},
     )
 
@@ -1110,13 +1208,22 @@ def get_llm_trace(
     del config, config_loader
     tid = str(trace_id or "").strip()
     if not tid:
-        return ToolResult(False, "trace_id 不能为空。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_llm_trace_id_required, code="INVALID_ARGUMENT")
     record = get_llm_trace_store().get(tid)
     if record is None:
-        return ToolResult(False, f"未找到 LLM 追踪记录：{tid}", code="TRACE_NOT_FOUND")
+        return ToolResult(
+            False,
+            Localizer.get().agent_tool_llm_trace_not_found.format(trace_id=tid),
+            code="TRACE_NOT_FOUND",
+        )
     return ToolResult(
         True,
-        f"已读取追踪 {tid}（caller={record.caller}, status={record.status}, think={len(record.think)}字）。",
+        Localizer.get().agent_tool_llm_trace_read.format(
+            trace_id=tid,
+            caller=record.caller,
+            status=record.status,
+            think_chars=len(record.think),
+        ),
         data=record.to_detail(),
     )
 
@@ -1132,7 +1239,7 @@ def update_agent_plan(
 ) -> ToolResult:
     """记录并更新当前多步任务的执行清单，便于复杂任务分步自检与向界面展示进度。"""
     if not isinstance(steps, list) or not steps:
-        return ToolResult(False, "steps 必须是非空步骤列表。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_plan_steps_required, code="INVALID_ARGUMENT")
 
     valid_statuses = {"pending", "in_progress", "completed", "blocked", "skipped"}
     normalized: list[dict[str, str]] = []
@@ -1154,7 +1261,7 @@ def update_agent_plan(
         normalized.append({"id": str(idx), "title": title, "status": status, "note": note})
 
     if not normalized:
-        return ToolResult(False, "steps 中没有有效的步骤标题。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_plan_titles_required, code="INVALID_ARGUMENT")
 
     current = _config(config, config_loader)
     paths = _resolve_paths(current)
@@ -1171,6 +1278,11 @@ def update_agent_plan(
     }
     return ToolResult(
         True,
-        f"任务计划已更新（共 {counts['total']} 步：已完成 {counts['completed']}，进行中 {counts['in_progress']}，待办 {counts['pending']}）。",
+        Localizer.get().agent_tool_plan_updated.format(
+            total=counts["total"],
+            completed=counts["completed"],
+            in_progress=counts["in_progress"],
+            pending=counts["pending"],
+        ),
         data={"steps": normalized, "counts": counts},
     )

@@ -159,6 +159,27 @@ class CharacterScanner(Base):
         r"(?:名叫|名为|叫做|角色|人物)[是为:：\s]*"
         r"([A-Za-z][A-Za-z'’\-]*(?:[ \t]+[A-Za-z][A-Za-z'’\-]*){0,2}|[\u4e00-\u9fff]{2,4})"
     )
+    RE_WORLDBOOK_SPEECH = re.compile(
+        r"([\u4e00-\u9fff]{2,4}|[A-Z][A-Za-z'’\-]{1,30})"
+        r"(?:说道|问道|笑道|作答|喊道|怒道|答道|喝道)"
+    )
+    RE_WORLDBOOK_LABELED = re.compile(
+        r"(?:角色|人物|姓名|名字)[:：]\s*"
+        r"([A-Za-z][A-Za-z'’\-]*(?:[ \t]+[A-Za-z][A-Za-z'’\-]*){0,2}|[\u4e00-\u9fff]{2,4})"
+    )
+    RE_WORLDBOOK_IS_A = re.compile(
+        r"([\u4e00-\u9fff]{2,4}|[A-Z][A-Za-z'’\-]{1,30})是一[名位]"
+    )
+    RE_WORLDBOOK_LIST_NAME = re.compile(
+        r"(?m)^\s*(?:[-*•]|\d+[\.、])\s*"
+        r"([A-Z][A-Za-z'’\-]{1,30}|[\u4e00-\u9fff]{2,4})"
+        r"(?=\s|$|[，,。；;：:])"
+    )
+    RE_WORLDBOOK_COLON_NAME = re.compile(
+        r"(?m)^\s*"
+        r"([A-Z][A-Za-z'’\-]{1,30}|[\u4e00-\u9fff]{2,4})"
+        r"[:：]"
+    )
     # 只从可能写人物的叙述字段取名；标题/类型/文风/格式规则不当成人名来源。
     WORLDBOOK_NAME_FIELDS: tuple[str, ...] = (
         "setting_summary",
@@ -178,6 +199,11 @@ class CharacterScanner(Base):
             "although", "though", "until", "since", "into", "over", "under",
             "about", "against", "between", "through", "english", "chinese",
             "japanese", "true", "false", "none", "null", "project", "name",
+            "世界观", "前言", "简介", "背景", "设定", "概要", "概述", "目录",
+            "附录", "说明", "注意", "提示", "规则", "角色", "人物", "姓名",
+            "名字", "介绍", "摘要", "正文", "标题",
+            "他们", "我们", "你们", "大家", "自己", "对方",
+            "今天", "昨天", "明天", "现在",
         }
     )
     # 未查到默认值的动态变量说话人，至少说过这么多句台词时保留为低置信度候选
@@ -838,6 +864,16 @@ class CharacterScanner(Base):
             for match in cls.RE_WORLDBOOK_QUOTED_NAME.finditer(text):
                 add(match.group(1))
             for match in cls.RE_WORLDBOOK_NAMED.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_LABELED.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_SPEECH.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_IS_A.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_LIST_NAME.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_COLON_NAME.finditer(text):
                 add(match.group(1))
             for match in cls.RE_WORLDBOOK_LATIN_NAME.finditer(text):
                 add(match.group(1))

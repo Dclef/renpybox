@@ -324,9 +324,9 @@ def test_suggest_column_mapping_prefers_translation_and_longest_alias():
     assert suggest_column_mapping(["name", "角色名"]) == {"name": "name"}
 
 
-def test_tabular_empty_mapping_falls_back_and_counts_skipped_no_name():
+def test_tabular_missing_mapping_falls_back_and_counts_skipped_no_name():
     csv_bytes = "name_cn,alias_2,角色名\n爱丽丝,Ali,Alice\n,Bob,\n卡萝尔,Carol,Carol\n".encode("utf-8")
-    preview = preview_tabular_import("chars.csv", csv_bytes, {})
+    preview = preview_tabular_import("chars.csv", csv_bytes)
     assert preview["mapping"]["角色名"] == "name"
     assert preview["mapping"]["name_cn"] == "name_translation"
     assert preview["skipped_no_name"] == 1
@@ -334,7 +334,7 @@ def test_tabular_empty_mapping_falls_back_and_counts_skipped_no_name():
 
     headers, rows = parse_tabular_file("chars.csv", csv_bytes)
     stats: dict[str, int] = {}
-    cards = build_cards_from_tabular(headers, rows, {}, stats=stats)
+    cards = build_cards_from_tabular(headers, rows, stats=stats)
     assert [card["name"] for card in cards] == ["Alice", "Carol"]
     assert stats["skipped_no_name"] == 1
     assert cards[0]["name_translation"] == "爱丽丝"
@@ -342,6 +342,46 @@ def test_tabular_empty_mapping_falls_back_and_counts_skipped_no_name():
     manual = preview_tabular_import("chars.csv", csv_bytes, {"name_cn": "name", "角色名": ""})
     assert manual["mapping"]["name_cn"] == "name"
     assert [card["name"] for card in manual["cards_preview"]] == ["爱丽丝", "卡萝尔"]
+
+
+def test_tabular_explicit_empty_mapping_skips_all_rows():
+    csv_bytes = "name_cn,alias_2,角色名\n爱丽丝,Ali,Alice\n卡萝尔,Carol,Carol\n".encode("utf-8")
+    preview = preview_tabular_import("chars.csv", csv_bytes, {})
+    assert preview["mapping"] == {}
+    assert preview["suggested_mapping"]["角色名"] == "name"
+    assert preview["cards_preview"] == []
+    assert preview["skipped_no_name"] == 2
+
+    headers, rows = parse_tabular_file("chars.csv", csv_bytes)
+    stats: dict[str, int] = {}
+    cards = build_cards_from_tabular(headers, rows, {"name_cn": "", "角色名": ""}, stats=stats)
+    assert cards == []
+    assert stats["skipped_no_name"] == 2
+
+
+def test_tabular_name_cn_only_uses_translation_as_name():
+    csv_bytes = "name_cn,alias_2\n爱丽丝,Ali\n卡萝尔,\n".encode("utf-8")
+    preview = preview_tabular_import("chars.csv", csv_bytes)
+    assert preview["suggested_mapping"]["name_cn"] == "name_translation"
+    assert preview["skipped_no_name"] == 0
+    assert [card["name"] for card in preview["cards_preview"]] == ["爱丽丝", "卡萝尔"]
+    assert preview["cards_preview"][0]["name_translation"] == "爱丽丝"
+
+    explicit = preview_tabular_import(
+        "chars.csv",
+        csv_bytes,
+        {"name_cn": "name_translation", "alias_2": "aliases"},
+    )
+    assert [card["name"] for card in explicit["cards_preview"]] == ["爱丽丝", "卡萝尔"]
+    assert explicit["cards_preview"][0]["aliases"] == ["Ali"]
+
+    mapped_elsewhere = preview_tabular_import(
+        "chars.csv",
+        csv_bytes,
+        {"name_cn": "identity", "alias_2": "aliases"},
+    )
+    assert mapped_elsewhere["cards_preview"] == []
+    assert mapped_elsewhere["skipped_no_name"] == 2
 
 
 def test_worldbook_names_become_low_confidence_candidates(tmp_path):
@@ -389,3 +429,22 @@ def test_worldbook_names_become_low_confidence_candidates(tmp_path):
     assert "Kael" in names
     assert "Alice" in names
     assert "林晓" in names
+
+
+def test_worldbook_extracts_unquoted_chinese_names_without_common_noise():
+    worldbook = {
+        "setting_summary": "林晓说道今晚出发。苏晚是一名医师。角色：沈青。",
+        "era_background": "- 顾衡\n姓名：白川\n世界观\n前言\n简介",
+        "narrative_rules": "沈青问道该走哪条路。他们说道先等等。",
+        "reference_notes": "世界观：先看前言和简介。",
+    }
+    names = CharacterScanner.collect_worldbook_character_names(worldbook)
+    assert "林晓" in names
+    assert "苏晚" in names
+    assert "沈青" in names
+    assert "顾衡" in names
+    assert "白川" in names
+    assert "世界观" not in names
+    assert "前言" not in names
+    assert "简介" not in names
+    assert "他们" not in names

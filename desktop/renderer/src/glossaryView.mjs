@@ -328,6 +328,49 @@ export function glossaryCaseConflictIndexes(rows) {
   return conflicts;
 }
 
+export const CHARACTER_SCAN_PATH = '/api/lexicon/glossary/scan-characters';
+export const CHARACTER_SCAN_KIND = 'lexicon_scan_characters';
+
+/** Agent 提取人名的确认框 body：预估需要 character_only，真正扫描前由 checkpointScanRequestBody 剥掉。 */
+export function characterScanDialogBody(rows) {
+  return {
+    confirm: true,
+    character_only: true,
+    rows: glossaryRowsForScan(rows),
+  };
+}
+
+/** 把术语表行收成 scan-characters 可合并的草稿；缺 rows 时不要传空数组，以免覆盖现有词库。 */
+export function glossaryRowsForScan(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const comment = String(row?.info ?? row?.comment ?? '');
+    return {
+      ...row,
+      src: String(row?.src ?? ''),
+      dst: String(row?.dst ?? ''),
+      type: String(row?.type ?? ''),
+      comment,
+      info: comment,
+      case_sensitive: row?.case_sensitive === true,
+      candidate: row?.candidate === true,
+      candidate_confirmed: row?.candidate_confirmed === true,
+      record_id: row?.record_id ?? '',
+    };
+  });
+}
+
+export function lexiconJobRunning(job) {
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  return Boolean(job && (job.status === 'pending' || job.status === 'running' || result?.worker_active));
+}
+
+/** 只接受当前项目、当前输出目录下的指定词库任务。 */
+export function acceptLexiconJob(job, kind, projectKey, outputFolder) {
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  if (!job || job.kind !== kind || !result) return null;
+  return result.project_key === projectKey && result.output_folder === outputFolder ? job : null;
+}
+
 /** 术语表转角色卡结果文案；非角色选中数 > 0 时追加提示。 */
 export function glossaryConvertDoneMessage(doneTemplate, extraTemplate, result = {}) {
   const r = result && typeof result === 'object' ? result : {};

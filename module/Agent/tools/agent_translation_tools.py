@@ -39,9 +39,10 @@ MAX_BATCH_CHARS = 200_000
 # 500 条术语全灌进去会把小窗口模型撑爆，也会稀释本批正文。
 MAX_ASSET_CHARS = 6_000
 
-# 读批的两种取数口径：待译 vs 已译待润色。
+# 读批的取数口径：待译、已译待润色、只读审阅。
 MODE_TRANSLATE = "translate"
 MODE_POLISH = "polish"
+MODE_REVIEW = "review"
 
 # 同一进程里读批与写批不能交错，否则两份 CacheManager 会互相覆盖缓存文件。
 _WRITE_LOCK = threading.Lock()
@@ -294,7 +295,7 @@ def read_translation_batch(
     mode: str = MODE_TRANSLATE,
     batch_ceiling: int | None = None,
 ) -> ToolResult:
-    """返回一批条目供 Agent 自行翻译或润色。
+    """返回一批条目供 Agent 自行翻译、润色或只读审阅。
 
     两个容量参数都省略时，按当前模型容量自动决定：条目数由单次**输出**预算反推
     （输出小的时候给太多条只会在半路截断），字符数由**输入**预算的四分之一。
@@ -303,13 +304,19 @@ def read_translation_batch(
     引擎译完，再让 Agent 按原文润色（2026-10-18 反馈「我汉化完了，你能不能直接
     按照原文和译文优化和润色我的翻译」）。以前这里只筛待译条目，Agent 于是没有
     任何入口碰得到已译内容。
+
+    ``mode="review"`` 与 polish 取同一批已译条目，但只读：不标记、不写回，
+    也不把本回合标成长任务推进。
     """
 
     localizer = Localizer.get()
     from module.Agent.ModelBudget import batch_capacity
     from module.Config import Config
 
-    polishing = str(mode or "").strip().lower() == MODE_POLISH
+    normalized_mode = str(mode or "").strip().lower()
+    reviewing = normalized_mode == MODE_REVIEW
+    polishing = normalized_mode == MODE_POLISH
+    using_translated = polishing or reviewing
     config = config_loader() if config_loader is not None else Config().load()
     platform = _platform_of(config)
     try:
@@ -334,19 +341,24 @@ def read_translation_batch(
             code = "CACHE_LOAD_FAILED",
         )
 
-    picker = _is_polish_candidate if polishing else _is_pending
+    picker = _is_polish_candidate if using_translated else _is_pending
     items = [item for item in manager.get_items() if picker(item) and str(item.get_src() or "").strip()]
+    result_mode = MODE_REVIEW if reviewing else (MODE_POLISH if polishing else MODE_TRANSLATE)
     if not items:
-        return ToolResult(
-            True,
-            localizer.agent_polish_batch_empty if polishing else localizer.agent_translate_batch_empty,
-            data = {
-                "remaining": 0,
-                "returned": 0,
-                "mode": MODE_POLISH if polishing else MODE_TRANSLATE,
-                "items": [],
-            },
+        empty_data = {
+            "remaining": 0,
+            "returned": 0,
+            "mode": result_mode,
+            "items": [],
+        }
+        if reviewing:
+            empty_data["read_only"] = True
+        empty_message = (
+            localizer.agent_review_batch_empty
+            if reviewing
+            else (localizer.agent_polish_batch_empty if polishing else localizer.agent_translate_batch_empty)
         )
+        return ToolResult(True, empty_message, data = empty_data)
 
     size = max(1, min(int(batch_size or capacity["max_entries"]), MAX_BATCH_SIZE))
     # 会话内硬上限：上一批被输出截断时会把条目数压小，模型不来就由程序压住。
@@ -367,10 +379,10 @@ def read_translation_batch(
         if batch and file_path != current_file:
             break
         entry = (
-            _render_polish_item(item, guard) if polishing else _render_item(item, guard)
+            _render_polish_item(item, guard) if using_translated else _render_item(item, guard)
         )
         cost = len(str(entry.get("src") or "")) + len(str(entry.get("name_src") or ""))
-        if polishing:
+        if using_translated:
             cost += len(str(entry.get("dst") or ""))
         if batch and used + cost > budget:
             break
@@ -378,17 +390,20 @@ def read_translation_batch(
         current_file = file_path
         used += cost
 
-    message = (
-        localizer.agent_polish_batch_ready.format(count = len(batch), remaining = len(items))
-        if polishing
-        else localizer.agent_translate_batch_ready.format(count = len(batch), remaining = len(items))
-    )
+    if reviewing:
+        message = localizer.agent_review_batch_ready.format(count = len(batch), remaining = len(items))
+    elif polishing:
+        message = localizer.agent_polish_batch_ready.format(count = len(batch), remaining = len(items))
+    else:
+        message = localizer.agent_translate_batch_ready.format(count = len(batch), remaining = len(items))
     data = {
         "remaining": len(items),
         "returned": len(batch),
-        "mode": MODE_POLISH if polishing else MODE_TRANSLATE,
+        "mode": result_mode,
         "items": batch,
     }
+    if reviewing:
+        data["read_only"] = True
     # 资产只注入本批命中的条目，作为独立键给模型当约束读，不塞进每条 item：
     # 否则同一份术语会在几十条条目里重复几十次，白烧上下文。
     data.update(_batch_assets(config, batch))
@@ -399,8 +414,9 @@ def read_translation_batch(
         True,
         message,
         data = data,
-        # 还有条目可处理，本回合视为长任务在推进。
-        continues = bool(batch),
+        # 审阅只是查看，不能标成长任务，否则会反复读同一批。
+        # 翻译/润色还有条目可处理时，本回合视为长任务在推进。
+        continues = False if reviewing else bool(batch),
     )
 
 
@@ -563,7 +579,15 @@ def write_translation_batch(
     localizer = Localizer.get()
     from module.Config import Config
 
-    polishing = str(mode or "").strip().lower() == MODE_POLISH
+    normalized_mode = str(mode or "").strip().lower()
+    if normalized_mode == MODE_REVIEW:
+        return ToolResult(
+            False,
+            localizer.agent_review_write_rejected,
+            code = "REVIEW_READ_ONLY",
+        )
+
+    polishing = normalized_mode == MODE_POLISH
     config = config_loader() if config_loader is not None else Config().load()
     payload = translations if isinstance(translations, list) else []
     if not payload:
@@ -745,6 +769,7 @@ __all__ = [
     "read_translation_batch",
     "write_translation_batch",
     "MODE_POLISH",
+    "MODE_REVIEW",
     "MODE_TRANSLATE",
     "DEFAULT_BATCH_SIZE",
     "MAX_BATCH_SIZE",

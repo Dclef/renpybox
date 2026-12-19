@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import types
 
+import pytest
+
 from base.Base import Base
 import module.Engine.Translator.Translator as translator_module
 import module.File.FileManager as file_manager_module
@@ -95,4 +97,47 @@ def test_reinject_snapshot_failure_aborts_write(monkeypatch):
     assert "write" not in calls
     assert [toast["type"] for toast in toasts] == [Base.ToastType.ERROR]
     assert "快照失败" in toasts[0]["message"]
+    assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_reinject_honors_route_reservation_and_releases(monkeypatch):
+    translator, calls, toasts, engine = _make_reinject_translator(monkeypatch)
+    assert engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING)
+    translator.translation_cache_reinject(
+        "event",
+        {"output_folder": "fictional_output", "engine_reserved": True},
+    )
+    assert calls == ["snapshot:fictional_output", "write"]
+    assert [toast["type"] for toast in toasts] == [Base.ToastType.SUCCESS]
+    assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_reinject_busy_without_reservation_does_not_write(monkeypatch):
+    translator, calls, toasts, engine = _make_reinject_translator(monkeypatch)
+    assert engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING)
+    translator.translation_cache_reinject("event", {"output_folder": "fictional_output"})
+    assert calls == []
+    assert [toast["type"] for toast in toasts] == [Base.ToastType.WARNING]
+    assert engine.get_status() == Engine.Status.TESTING
+    engine.release_status(Engine.Status.TESTING)
+
+
+def test_reinject_releases_reservation_when_thread_start_fails(monkeypatch):
+    translator, calls, _toasts, engine = _make_reinject_translator(monkeypatch)
+    assert engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING)
+
+    class BoomThread:
+        def __init__(self, target=None, args=(), **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("thread start failed")
+
+    monkeypatch.setattr(translator_module.threading, "Thread", BoomThread)
+    with pytest.raises(RuntimeError, match="thread start failed"):
+        translator.translation_cache_reinject(
+            "event",
+            {"output_folder": "fictional_output", "engine_reserved": True},
+        )
+    assert calls == []
     assert engine.get_status() == Engine.Status.IDLE

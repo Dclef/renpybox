@@ -306,6 +306,42 @@ def test_narration_before_tools_stays_in_order_and_final_reply_is_clean(agent_ap
     assert [tool.get("note") for tool in message["tools"]] == ["先看看项目。", None, "再检查脚本。"]
 
 
+def test_context_compacted_event_is_kept_on_assistant_message():
+    service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
+    session = AgentSession(service, lambda _payload: None)
+    message = {"id": "1-assistant", "role": "assistant", "content": "", "tools": []}
+    session._messages = [message]
+
+    session._event(message, "context_compacted", {
+        "code": "CONTEXT_LENGTH_EXCEEDED",
+        "message": "上下文超长，已压缩较早对话后重试。",
+        "retries": 1,
+        "strategy": "drop_oldest",
+        "summary": "dropped 2 turns",
+    })
+    snapshot = session.snapshot()
+    stored = snapshot["messages"][-1]
+    assert stored["context_compacted_count"] == 1
+    assert stored["context_compacted_last"] == {
+        "retries": 1,
+        "strategy": "drop_oldest",
+        "message": "上下文超长，已压缩较早对话后重试。",
+    }
+
+    session._event(message, "context_compacted", {
+        "retries": 2,
+        "strategy": "summarize",
+        "message": "再次压缩",
+    })
+    stored = session.snapshot()["messages"][-1]
+    assert stored["context_compacted_count"] == 2
+    assert stored["context_compacted_last"] == {
+        "retries": 2,
+        "strategy": "summarize",
+        "message": "再次压缩",
+    }
+
+
 def test_tool_images_event_copies_data_url_into_src():
     service = AgentService(config_loader=lambda: Config(), dispatcher=Dispatcher())
     session = AgentSession(service, lambda _payload: None)
@@ -430,7 +466,7 @@ def test_ask_user_timeout_continues_the_conversation(agent_app, monkeypatch):
         AgentRequestResult(True, text="先按已有信息继续"),
     ])
     monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
-    agent_app.service.confirmation_timeout = 0.15
+    agent_app.service.ask_user_timeout = 0.15
     client = agent_app.client
     client.post("/api/agent/message", json={"message": "开始翻译"})
     pending = wait_snapshot(client, lambda snapshot: snapshot["confirmation"] is not None)["confirmation"]
@@ -442,3 +478,20 @@ def test_ask_user_timeout_continues_the_conversation(agent_app, monkeypatch):
     assert tool["data"]["timed_out"] is True
     assert completed["messages"][-1]["content"] == "先按已有信息继续"
     assert completed["confirmation"] is None
+
+
+def test_ask_user_uses_independent_timeout(agent_app, monkeypatch):
+    replies = iter([
+        AgentRequestResult(True, tool_calls=[AgentToolCall("call-1", "ask_user", {"question": "还要继续吗？"})]),
+        AgentRequestResult(True, text="先按已有信息继续"),
+    ])
+    monkeypatch.setattr(TaskRequester, "request_tools", lambda *_args, **_kwargs: next(replies))
+    client = agent_app.client
+    assert agent_app.service.confirmation_timeout == 120.0
+    assert agent_app.service.ask_user_timeout == 300.0
+    client.post("/api/agent/message", json={"message": "开始翻译"})
+    pending = wait_snapshot(client, lambda snapshot: snapshot["confirmation"] is not None)["confirmation"]
+    remaining = pending["expires_at"] - time.time()
+    assert 250 < remaining <= 300
+    assert client.post("/api/agent/answer", json={"confirmation_id": pending["id"], "answer": "继续"}).status_code == 200
+    wait_snapshot(client, lambda snapshot: snapshot["status"] == "idle")

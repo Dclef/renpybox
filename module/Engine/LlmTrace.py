@@ -21,12 +21,12 @@ from base.AppPaths import get_app_paths
 from base.LogManager import LogManager
 
 
-CHUNK_PREVIEW_BYTES = 16 * 1024
-THINK_BYTES = 32 * 1024
-RESPONSE_BYTES = 16 * 1024
+CHUNK_PREVIEW_BYTES = 32 * 1024
+THINK_BYTES = 64 * 1024
+RESPONSE_BYTES = 32 * 1024
 DEFAULT_CAPACITY = 200
 DEFAULT_THINK_LOG_CHARS = 2000
-DEFAULT_TRANSLATE_PREVIEW_BYTES = 2 * 1024
+DEFAULT_TRANSLATE_PREVIEW_BYTES = 8 * 1024
 DEFAULT_SAVE_FULL_KEEP_DAYS = 7
 CONTEXT_LENGTH_REASON = "context_length_exceeded"
 _DATE_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -793,3 +793,93 @@ def reset_llm_trace_store() -> LlmTraceStore:
     with _store_lock:
         _store = LlmTraceStore()
         return _store
+
+
+_HTTP_OBSERVATION = threading.local()
+_HTTP_OBSERVER_MARK = "_renpybox_llm_http_observer"
+
+
+def reset_http_observation() -> None:
+    """清掉当前线程上一次请求记下的 HTTP 状态和响应头到达时刻。"""
+    _HTTP_OBSERVATION.status = None
+    _HTTP_OBSERVATION.headers_at = None
+
+
+def note_http_observation(status: Any, headers_at: float | None = None) -> None:
+    """记录当前线程最近一次 HTTP 响应。仅接受 100–599 的状态码。"""
+    try:
+        value = int(status)
+    except (TypeError, ValueError):
+        value = None
+    if value is not None and 100 <= value <= 599:
+        _HTTP_OBSERVATION.status = value
+    if headers_at is None:
+        headers_at = time.perf_counter()
+    try:
+        _HTTP_OBSERVATION.headers_at = float(headers_at)
+    except (TypeError, ValueError):
+        _HTTP_OBSERVATION.headers_at = time.perf_counter()
+
+
+def consume_http_observation() -> tuple[int | None, float | None]:
+    """取出并清空当前线程的 HTTP 观察结果。"""
+    status = getattr(_HTTP_OBSERVATION, "status", None)
+    headers_at = getattr(_HTTP_OBSERVATION, "headers_at", None)
+    reset_http_observation()
+    try:
+        status_n = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status_n = None
+    if status_n is not None and not (100 <= status_n <= 599):
+        status_n = None
+    try:
+        headers_n = float(headers_at) if headers_at is not None else None
+    except (TypeError, ValueError):
+        headers_n = None
+    return status_n, headers_n
+
+
+def _on_httpx_response(response: Any) -> None:
+    note_http_observation(getattr(response, "status_code", None), time.perf_counter())
+
+
+def _httpx_clients_from_sdk(client: Any) -> list[Any]:
+    found: list[Any] = []
+    seen: set[int] = set()
+
+    def add(value: Any) -> None:
+        if value is None:
+            return
+        marker = id(value)
+        if marker in seen:
+            return
+        seen.add(marker)
+        found.append(value)
+
+    add(client)
+    add(getattr(client, "_client", None))
+    add(getattr(client, "_httpx_client", None))
+    api_client = getattr(client, "_api_client", None)
+    add(api_client)
+    if api_client is not None:
+        add(getattr(api_client, "_httpx_client", None))
+        add(getattr(api_client, "_client", None))
+    return found
+
+
+def attach_sdk_http_observer(client: Any) -> None:
+    """给 SDK 底层 httpx 客户端挂响应钩子，成功路径也能记下状态码和首包时刻。"""
+    for http_client in _httpx_clients_from_sdk(client):
+        hooks = getattr(http_client, "event_hooks", None)
+        if not isinstance(hooks, dict):
+            continue
+        responses = hooks.setdefault("response", [])
+        if not isinstance(responses, list):
+            continue
+        if getattr(http_client, _HTTP_OBSERVER_MARK, False):
+            continue
+        responses.append(_on_httpx_response)
+        try:
+            setattr(http_client, _HTTP_OBSERVER_MARK, True)
+        except Exception:
+            pass

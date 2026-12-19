@@ -30,6 +30,15 @@
 - [x] 阶段栏固定显示当前计划步骤
 - [x] write_translation_batch 支持原文指纹 src_fp 校验，防止写错行
 - [x] 术语表标记大小写冲突条目
+- [x] read_translation_batch 支持只读审阅模式（mode=review），write_translation_batch 拒绝 review 写入
+- [x] translation_status 支持 wait_seconds 等待进度变化，减少轮询请求
+- [x] Agent 消息显示上下文自动压缩次数
+- [x] 工具文案与参数说明中英双语化（英文界面不再出现中文工具文案）
+- [x] 非删除类写操作（upsert / 改世界观 / edit_tl_file）执行前确认
+- [x] LLM 追踪默认上限放宽，成功路径记录 HTTP 状态码与非流式 TTFT
+- [x] ask_user 独立超时（默认 300 秒，可配置）
+- [x] 禁翻表 tl 回退只扫当前语言原文行；导入列映射边界修复；世界观人名抽取增强；/reinject 预占引擎；Agent 计划按会话上下文隔离
+- [x] 人名提取页接入「Agent 提取人名」入口
 
 ## 翻译任务
 

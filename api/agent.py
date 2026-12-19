@@ -306,6 +306,13 @@ class AgentSession:
                         "percent": payload.get("percent", -1),
                         "detail": payload.get("detail", ""),
                     }
+            elif event == "context_compacted":
+                message["context_compacted_count"] = int(message.get("context_compacted_count", 0) or 0) + 1
+                message["context_compacted_last"] = {
+                    "retries": payload.get("retries", 0),
+                    "strategy": str(payload.get("strategy") or ""),
+                    "message": str(payload.get("message") or ""),
+                }
             self._revision += 1
         self._publish()
 
@@ -316,15 +323,16 @@ class AgentSession:
                 return False
             self._confirmation_result = None
             self._confirmation_event.clear()
+            timeout = self.service.confirmation_timeout_for(name, payload)
             self._confirmation = {
                 **copy.deepcopy(payload),
                 "id": confirmation_id,
                 "name": name,
-                "expires_at": time.time() + self.service.confirmation_timeout,
+                "expires_at": time.time() + timeout,
             }
             self._revision += 1
         self._publish()
-        received = self._confirmation_event.wait(self.service.confirmation_timeout)
+        received = self._confirmation_event.wait(timeout)
         with self._lock:
             result = False if self._cancel_event.is_set() else (self._confirmation_result if received else None)
             self._confirmation = None
@@ -399,6 +407,25 @@ class AgentSession:
             LogManager.get().warning(f"Agent 会话保存失败：{exc}")
 
     def _run(
+        self,
+        text: str,
+        thinking_level: str,
+        message: dict[str, Any],
+        cancel_event: threading.Event,
+        images: list[AgentImage] | None = None,
+    ) -> None:
+        # 工具在本 worker 线程同步执行；先绑会话上下文，避免其它 AgentSession 改掉全局绑定。
+        session_id = self.session_id
+        try:
+            from module.Agent.tools.harness_tools import agent_session_context
+        except Exception as exc:  # noqa: BLE001 - 计划上下文失败不该挡住对话
+            LogManager.get().warning(f"Agent 计划会话上下文不可用：{exc}")
+            self._run_with_plan_session(text, thinking_level, message, cancel_event, images)
+            return
+        with agent_session_context(session_id):
+            self._run_with_plan_session(text, thinking_level, message, cancel_event, images)
+
+    def _run_with_plan_session(
         self,
         text: str,
         thinking_level: str,
