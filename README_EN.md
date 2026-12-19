@@ -110,6 +110,11 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-20 v0.9.21:
+  - Agent gains the `ask_user` tool: the model can ask the user a question with optional choices, and the turn continues after a skip or timeout (default 120s). Also new: a Continue button after hitting the iteration limit, input queueing while running, tool card durations and key arguments, live expanded thinking, the current plan step in the stage strip, per-round seconds, and generation-time tok/s.
+  - Context estimation is calibrated from actual usage, and context-length errors trigger automatic compression and retry. Summary compaction now really works on the live path, and truncated tool results carry a structured OUTPUT_TRUNCATED marker.
+  - `write_translation_batch` accepts a source fingerprint (`src_fp`) to prevent writing to the wrong row; the glossary flags case-conflict entries; LLM traces show TTFT, HTTP status and attempt number.
+
 - 2026-12-20 v0.9.20:
   - Fixed Agent task plans leaking across sessions when creating, switching or deleting a session: a new session no longer shows the previous session's plan, each session keeps its own plan, and reopening a history session restores that session's plan.
   - The external MCP server now reads its reported version from the version file at runtime instead of a hard-coded string.
@@ -119,12 +124,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
   - Agent page: task plans render as checklists, Esc stops a running turn, and code blocks can be copied in one click. Deleting glossary/preserve entries or character cards and restoring snapshots now ask for confirmation, and plans are saved with the session. Translation and Agent pages gain a Recent AI Calls entry.
   - Faster glossary chunking with identical output (about 3.0s to 0.4s), CJK-calibrated token estimates, snapshot restore as a background job with progress, snapshot and Agent name-extraction entries on the one-click and glossary pages, plus per-column import mapping and selectable worldbook backfill.
   - Character import, snapshot and trace fixes: apostrophe speakers, UTF-16 CSV, overwrite no longer resets switches, worldbook names feed candidates, atomic snapshot restore, snapshots before `/reinject`, non-blocking imports, and about 38% faster snapshot compression.
-
-- 2026-12-17 v0.9.18:
-  - Full LLM observability: glossary extraction, worldbook/character analysis, translation, and Agent calls now log requests, responses, and thinking traces; Runtime Logs adds level, LLM-only, and THINK filters, and extraction / workbench pages can inspect chunk inputs, full thinking, and raw responses.
-  - Glossary extraction now builds sequential file-order chunks with a read-only pre-run estimate dialog; incremental extraction merges directly into `tl/<language>` by default with automatic zip snapshots and reversible one-click restore.
-  - Character scanning now catches prioritized `define`, `default`, `DynamicCharacter`, and `[variable]` speakers, and Workbench adds previewed Backfill from Worldbook, Import from Glossary, and Excel/CSV import; do-not-translate Rescan now merges non-destructively and falls back to existing tl files when source scripts are packaged.
-  - Agent Assistant adds image input and scene restoration, plus localization harness tools for read-only source search, character/worldbook/lexicon editing, snapshot-protected tl edits and rollback, and log/LLM trace inspection; also fixes Claude thinking 400 errors and one-click apply errors under in-place incremental mode.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 

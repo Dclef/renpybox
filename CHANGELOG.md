@@ -2,6 +2,21 @@
 
 <!-- 发版时，请同步更新 base/Version.py、version.txt、desktop/package.json 与锁文件，并在本文件顶部添加对应版本。 -->
 
+## v0.9.21 - 2026-12-20（桌面版）
+
+### 新增
+
+- Agent 新增 `ask_user` 工具：模型可向用户提问（可附带最多 5 个选项），用户可点选或自由输入，也可跳过；超时（默认 120 秒）后对话继续而不是失败
+- Agent 页新增：迭代上限（MAX_ITERATIONS）失败后的「继续」按钮；运行中可输入排队并在空闲后自动逐条发送（停止后队列保留，可点「继续发送排队」）；工具卡显示耗时与关键参数；运行中自动展开并实时显示思考过程；阶段栏显示当前计划步骤；用量区显示最近一轮耗时与按生成时间计算的 tok/s
+- 术语表标记大小写冲突条目；LlmTrace 记录并在界面展示首 token 时间（TTFT）、HTTP 状态码与尝试次数
+- `write_translation_batch` 支持原文指纹 `src_fp` 校验防止写错行（`read_translation_batch` 返回每条的 `src_fp`，不带时兼容旧用法）
+- 按实际 usage 校准上下文长度估算；上下文超长（CONTEXT_LENGTH_EXCEEDED）时自动压缩并重试最多 2 次
+- 工具结果被截断时返回结构化 OUTPUT_TRUNCATED 标记，并在工具事件中暴露 truncated
+
+### 修复
+
+- 修复 Agent 上下文摘要压缩在真实链路上总失败、始终走删除式裁剪的问题（TaskRequester 补充 request_text 委托）
+
 ## v0.9.20 - 2026-12-20（桌面版）
 
 ### 修复
