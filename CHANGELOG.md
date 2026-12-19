@@ -2,6 +2,18 @@
 
 <!-- 发版时，请同步更新 base/Version.py、version.txt、desktop/package.json 与锁文件，并在本文件顶部添加对应版本。 -->
 
+## v0.10.1 - 2026-12-20（桌面版）
+
+### 新增
+
+- `read_translation_batch` 新增只读审阅模式（`mode="review"`）：返回已译条目及现有译文供模型审阅，不写回也不消耗进度；`write_translation_batch` 在 review 模式下会以 `REVIEW_READ_ONLY` 拒绝写入
+- `translation_status` 新增 `wait_seconds`（0–30 秒）：等待期间按 0.25 秒轮询进度变化，变化或超时即返回（`waited_seconds`、`changed`），引擎空闲立即返回；等待可取消，减少轮询进度时的模型请求次数
+- Agent 消息显示上下文自动压缩次数，压缩记录随会话保存，历史会话重新打开仍可见
+
+### 调整
+
+- `translation_status` 默认 `wait_seconds=0`，保持原有立即返回行为不变
+
 ## v0.9.21 - 2026-12-20（桌面版）
 
 ### 新增
