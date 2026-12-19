@@ -12,6 +12,9 @@ from module.Extract.GlossaryCandidateService import (
     ExtractionProgress,
     GlossaryCandidateService,
     REASONING_MAX_CHARS,
+    count_cjk_chars,
+    estimate_input_tokens_from_counts,
+    estimate_input_tokens_from_text,
     extract_character_candidates,
     extract_glossary_candidates,
 )
@@ -327,6 +330,60 @@ def test_cancel_raises_and_closes_requester(monkeypatch):
         make_service().run()
 
     assert all(requester.closed == 1 for requester in SlowRequester.instances)
+
+
+def test_cancel_trace_warning_says_user_cancel(monkeypatch):
+    from module.Engine.LlmTrace import get_llm_trace_store
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+
+    class CancelRequester(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None, **_kwargs):
+            if callable(on_reasoning_delta):
+                on_reasoning_delta("取消前的思考")
+            raise InterruptedError("stopped")
+
+    monkeypatch.setattr(service_module, "AgentRequester", CancelRequester)
+    with pytest.raises(InterruptedError):
+        make_service().run()
+
+    traces = get_llm_trace_store().list_recent(caller="glossary")
+    assert traces
+    assert traces[0].status == "warning"
+    assert "用户取消" in traces[0].warning_reason
+    assert "空响应" not in traces[0].warning_reason
+    assert "上游" not in traces[0].warning_reason
+    assert "取消前的思考" in traces[0].think
+    get_llm_trace_store().clear()
+
+
+def test_empty_response_trace_is_not_reported_as_cancel(monkeypatch):
+    from module.Engine.LlmTrace import get_llm_trace_store
+
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(
+        service_module.GlossaryCandidateService,
+        "_collect_corpus",
+        lambda self: ([make_item(0, "LUMA waved.")], []),
+    )
+
+    class EmptyRequester(FakeRequester):
+        def request_text(self, messages, on_text_delta=None, on_reasoning_delta=None, **_kwargs):
+            return SimpleNamespace(success=True, text="", error_code="", error_message="")
+
+    monkeypatch.setattr(service_module, "AgentRequester", EmptyRequester)
+    result = make_service().run()
+    assert result["status"] in {"failed", "partial"}
+    traces = get_llm_trace_store().list_recent(caller="glossary")
+    assert traces
+    assert "用户取消" not in traces[0].warning_reason
+    assert traces[0].status == "error"
+    get_llm_trace_store().clear()
 
 
 def test_corpus_keeps_character_definitions_and_later_lines(tmp_path):
@@ -1195,6 +1252,7 @@ def test_chunk_cap_samples_story_files_instead_of_the_prefix(monkeypatch):
     assert snapshot["completed_chunks"] == snapshot["total_chunks"]
     assert result["llm_chunks_total"] == 4
     assert result["llm_chunks_planned"] == snapshot["planned_chunks"]
+    assert result["llm_chunks_pending"] == 0
     assert result["coverage_complete"] is False
     assert any("未分析部分不算完成" in warning for warning in result["warnings"])
     assert any("MAX_LLM_CHUNKS" in message and "未发送" in message for message in logged)
@@ -1221,9 +1279,33 @@ def test_estimate_does_not_call_the_model(tmp_path, monkeypatch):
     assert result["to_request_chunks"] == result["planned_chunks"]
     assert result["truncated_chunks"] == 0
     assert result["estimated_input_chars"] > 0
-    assert result["estimated_input_tokens"] == result["estimated_input_chars"] // 3
+    items, _ = make_service(target_path=str(game))._collect_corpus()
+    planned, selected, _truncated = make_service(target_path=str(game))._prepare_request(items, dry_run=True)
+    prompt_service = make_service(target_path=str(game))
+    texts = [prompt_service._build_prompt(planned[index])[0]["content"] for index in selected]
+    assert result["estimated_input_chars"] == sum(len(text) for text in texts)
+    assert result["estimated_input_tokens"] == estimate_input_tokens_from_counts(
+        result["estimated_input_chars"],
+        sum(count_cjk_chars(text) for text in texts),
+    )
+    assert 0 < result["estimated_input_tokens"] <= int(result["estimated_input_chars"] * 1.35)
     assert result["sample_files"] == ["story.rpy"]
     assert isinstance(result["warnings"], list)
+
+
+def test_cjk_aware_token_estimate_formula():
+    english = "Eileen met Karn at the east gate."
+    chinese = "艾琳在东门遇见了商人卡恩。"
+    mixed = english + chinese
+    assert count_cjk_chars(english) == 0
+    assert count_cjk_chars(chinese) == len(chinese)
+    assert estimate_input_tokens_from_text(english) == int(len(english) / 3.4)
+    assert estimate_input_tokens_from_text(chinese) == int(len(chinese) * 1.35)
+    assert estimate_input_tokens_from_text(mixed) == estimate_input_tokens_from_counts(
+        len(mixed), count_cjk_chars(mixed)
+    )
+    assert estimate_input_tokens_from_text(chinese) > len(chinese) // 3
+    assert estimate_input_tokens_from_counts(0, 0) == 0
 
 
 def test_recent_chunks_keep_reasoning_and_trace_id(monkeypatch):
@@ -1304,6 +1386,8 @@ def test_request_chunk_uses_llm_trace_when_the_module_exists(monkeypatch):
     assert calls[-1][0] == "finish"
     assert calls[-1][1]["trace_id"] == "trace-abc"
     assert calls[-1][1]["status"] == "warning"
+    assert calls[-1][1]["think"] == "because Luma"
+    assert "finish_reason" in calls[-1][1]
     note = service._chunk_outcomes[0]
     service.progress.chunk_finished(0, True, outcome=note)
     recent = service.progress.snapshot()["recent_chunks"][0]

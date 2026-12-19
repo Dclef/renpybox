@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -370,10 +369,13 @@ def test_timeout_and_late_result_cannot_modify_resumed_checkpoint(tmp_path, monk
         second = make_service(tmp_path, monkeypatch, count=2, calls=calls)
         final = second.run()
         assert calls == [0] and final['reused_chunks'] == 1
-        snapshot = second._checkpoint.path.read_bytes()
+        snapshot = second._checkpoint.path.read_bytes() if second._checkpoint.path.exists() else None
         release.set()
         time.sleep(0.12)
-        assert second._checkpoint.path.read_bytes() == snapshot
+        if snapshot is None:
+            assert not second._checkpoint.path.exists()
+        else:
+            assert second._checkpoint.path.read_bytes() == snapshot
     finally:
         release.set()
 
@@ -388,9 +390,16 @@ def test_only_coordinator_saves_and_no_prompt_or_credential_is_written(tmp_path,
     monkeypatch.setattr(checkpoint.ExtractionCheckpoint, 'save', save)
     service = make_service(tmp_path, monkeypatch)
     service.CHUNK_CONCURRENCY = 3
+    captured = []
+    original_write = checkpoint.ExtractionCheckpoint._write
+    def write(self, data):
+        captured.append(json.dumps(data, ensure_ascii=False))
+        return original_write(self, data)
+    monkeypatch.setattr(checkpoint.ExtractionCheckpoint, '_write', write)
     service.run()
     assert observed and set(observed) == {owner}
-    text = service._checkpoint.path.read_text(encoding='utf-8')
+    assert captured
+    text = captured[-1]
     assert PLATFORM['api_key'] not in text and PLATFORM['api_url'] not in text
     assert '你是' not in text and '输入：' not in text and 'reasoning' not in text
     assert str(tmp_path) not in text
@@ -526,4 +535,41 @@ def test_unknown_checkpoint_fields_are_not_carried_into_new_writes(tmp_path):
     second = store(tmp_path)
     assert second.begin() == {} and second.status == 'corrupt'
     assert 'Unexpected source or secret content' not in second.path.read_text(encoding='utf-8')
+
+
+def test_finished_and_expired_checkpoints_are_removed(tmp_path):
+    done = store(tmp_path, count=1)
+    done.begin()
+    done.save(0, [row()])
+    done.finish()
+    assert done.complete is True
+    assert not done.path.exists()
+
+    stale = store(tmp_path, count=1, model_hash='stale')
+    stale.begin()
+    stale.save(0, [row()])
+    data = json.loads(stale.path.read_text(encoding='utf-8'))
+    data['updated_at'] = time.time() - (31 * 86400)
+    stale.path.write_text(json.dumps(data), encoding='utf-8')
+    fresh = store(tmp_path, count=1, model_hash='fresh')
+    fresh.begin()
+    assert not stale.path.exists()
+    assert fresh.path.exists()
+
+
+def test_scope_keeps_at_most_ten_checkpoints_preferring_incomplete(tmp_path):
+    kept = []
+    for index in range(12):
+        item = store(tmp_path, count=1, model_hash=f'model-{index}')
+        item.begin()
+        item.save(0, [row(f'Name{index}')])
+        kept.append(item)
+        time.sleep(0.01)
+    newest = store(tmp_path, count=1, model_hash='model-new')
+    newest.begin()
+    remaining = sorted(path.name for path in newest.path.parent.glob('*.json'))
+    assert len(remaining) <= 10
+    assert newest.path.exists()
+    assert kept[0].path.exists() is False
+    assert kept[-1].path.exists() is True
 

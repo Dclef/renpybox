@@ -116,3 +116,26 @@ test('壳页接线：按钮 id、bridge 方法与 IPC 通道三方一致', async
   assert.match(main, /ipcMain\.handle\('app:export-logs'/, 'main.js 要处理 app:export-logs');
   assert.match(main, /ipcMain\.handle\('app:reveal-logs'/, 'main.js 要处理 app:reveal-logs');
 });
+
+test('welcome.js 记录头正则同时识别 app.log 与 desktop.log（含 ISO 时间戳与 [WARN]）', async () => {
+  const shell = await readFile(path.join(DESKTOP_ROOT, 'shell', 'welcome.js'), 'utf8');
+  const match = shell.match(/const RECORD_START_RE = (\/.+\/[a-z]*);/);
+  assert.ok(match, 'welcome.js 应定义 RECORD_START_RE');
+  const re = new Function(`return ${match[1]};`)();
+
+  const cases = [
+    ['[2026-12-17 01:00:00] [WARNING] [LLM][WARN] id=1', 'WARNING'],
+    ['[INFO] bare line', 'INFO'],
+    ['2026-12-17T15:30:00.123Z [WARN] desktop warning', 'WARN'],
+    ['2026-12-17T15:30:00.123Z [ERROR] desktop crash', 'ERROR'],
+    ['2026-12-17T15:30:00.123Z [DEBUG] desktop detail', 'DEBUG'],
+    ['2026-12-17T15:30:00.123Z [INFO] desktop booted', 'INFO'],
+  ];
+  for (const [line, expected] of cases) {
+    const m = line.match(re);
+    assert.ok(m, `应匹配日志起始行：${line}`);
+    assert.equal(m[1].toUpperCase(), expected);
+  }
+  assert.equal('  stack frame continuation'.match(re), null);
+  assert.match(shell, /level === 'WARN' \? 'WARNING' : level/, 'WARN 应归一为 WARNING 以命中警告复选框');
+});

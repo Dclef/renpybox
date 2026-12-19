@@ -48,7 +48,10 @@ def test_extraction_prepares_paths_and_uses_official_exe(tmp_path, monkeypatch) 
         return {"output_dir": live.output_folder}
 
     def extract(*_args, **kwargs):
-        order.append(f"extract:{kwargs.get('exe_path')}:{kwargs.get('incremental')}")
+        order.append(
+            f"extract:{kwargs.get('exe_path')}:{kwargs.get('incremental')}:"
+            f"{kwargs.get('in_place')}:{kwargs.get('output_to_separate_folder')}"
+        )
         return True, "ok", SimpleNamespace(
             success=True,
             tl_dir=root / "game" / "tl" / "chinese",
@@ -77,8 +80,9 @@ def test_extraction_prepares_paths_and_uses_official_exe(tmp_path, monkeypatch) 
     assert result.success is True
     assert order == [
         "prepare:False",
-        f"extract:{exe}:False",
+        f"extract:{exe}:False:False:True",
     ]
+    assert result.data["in_place"] is False
     assert saves[0][2] is False
     assert Path(saves[-1][1]) == root / "RenpyBox_Translation" / "chinese"
     assert config.output_folder == saves[-1][1]
@@ -153,3 +157,62 @@ def test_extraction_rejects_exe_outside_project(tmp_path, monkeypatch) -> None:
 
     assert result.code == "EXTRACTION_FAILED"
     assert called["extract"] is False
+
+
+def test_incremental_extraction_follows_in_place_config(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "Game"
+    config = _config(root)
+    tl = root / "game" / "tl" / "chinese"
+    (tl / "script.rpy").write_text("translate chinese start:\n    return\n", encoding="utf-8")
+    config.save = lambda: config
+    seen: dict[str, object] = {}
+
+    def extract(*_args, **kwargs):
+        seen.update(kwargs)
+        return True, "ok", SimpleNamespace(
+            success=True,
+            cancelled=False,
+            new_strings=4,
+            tl_dir=tl,
+            incremental_dir=tl.parent / "chinese_new",
+            snapshot={"snapshot_id": "snap-inplace"},
+        )
+
+    monkeypatch.setattr(
+        "module.Agent.tools.pipeline_tools.detect_game_status",
+        lambda *_args, **_kwargs: ("ready", "ready"),
+    )
+    monkeypatch.setattr(
+        "module.Agent.tools.pipeline_tools.flow.prepare_extraction_paths",
+        lambda live, *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr("module.Agent.tools.pipeline_tools.extract_project_text", extract)
+    monkeypatch.setattr(
+        "module.Tool.RenpyDecompiler.RenpyDecompiler._find_game_exe",
+        lambda self, directory: None,
+    )
+
+    config.renpy_incremental_in_place = True
+    inplace = run_project_extraction(
+        config_loader=lambda: config,
+        confirmed_project_root=str(root.resolve()),
+        incremental=True,
+    )
+    assert inplace.success is True
+    assert seen["in_place"] is True
+    assert seen["output_to_separate_folder"] is False
+    assert inplace.data["in_place"] is True
+    assert Path(inplace.data["output_dir"]) == tl
+    assert inplace.data["snapshot_id"] == "snap-inplace"
+
+    config.renpy_incremental_in_place = False
+    separate = run_project_extraction(
+        config_loader=lambda: config,
+        confirmed_project_root=str(root.resolve()),
+        incremental=True,
+    )
+    assert separate.success is True
+    assert seen["in_place"] is False
+    assert seen["output_to_separate_folder"] is True
+    assert separate.data["in_place"] is False
+    assert Path(separate.data["output_dir"]) == tl.parent / "chinese_new"

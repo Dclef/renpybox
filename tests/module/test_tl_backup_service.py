@@ -166,6 +166,53 @@ def test_keep_zero_still_returns_new_snapshot(tmp_path):
     assert Path(created["path"]).is_file()
 
 
+def test_restore_rename_failure_rolls_back_and_reports_pre_snapshot(tmp_path, monkeypatch):
+    root, tl = _project(tmp_path)
+    original = tl / "keep.rpy"
+    original.write_text("safe\n", encoding="utf-8")
+    created = TlBackupService.create_snapshot(root, "chinese", "manual")
+    assert created is not None
+    original.write_text("changed\n", encoding="utf-8")
+
+    real_rename = Path.rename
+
+    def boom(self, target):
+        target_path = Path(target)
+        if self.name.endswith("restore-staging") and target_path == tl:
+            raise OSError("simulated rename failure")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", boom)
+    with pytest.raises(TlBackupError, match="pre_restore 快照") as excinfo:
+        TlBackupService.restore_snapshot(root, "chinese", created["snapshot_id"])
+
+    listed = TlBackupService.list_snapshots(root, "chinese")
+    pre_ids = [item["snapshot_id"] for item in listed if item.get("reason") == "pre_restore"]
+    assert pre_ids
+    assert pre_ids[0] in str(excinfo.value)
+    assert original.read_text(encoding="utf-8") == "changed\n"
+    assert tl.is_dir()
+    assert not (tl.parent / ".chinese.restore-staging").exists()
+
+
+def test_scan_preserve_reads_only_text_preserve_data(tmp_path):
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "script.rpy").write_text('"Hi [player_name]"\n', encoding="utf-8")
+    config = SimpleNamespace(
+        input_folder=str(game),
+        output_folder="",
+        renpy_game_folder=str(game),
+        text_preserve_data=[{"src": "[keep]", "comment": "禁翻表"}],
+        do_not_translate_data=[{"src": "[asset_only]", "comment": "项目资产"}],
+    )
+    merged = LexiconOps.scan_preserve_variables(config, merge=True)
+    srcs = {item["src"] for item in merged["entries"]}
+    assert "[keep]" in srcs
+    assert "[player_name]" in srcs
+    assert "[asset_only]" not in srcs
+
+
 def test_restore_rejects_path_traversal_and_keeps_files(tmp_path):
     root, tl = _project(tmp_path)
     original = tl / "keep.rpy"
@@ -395,3 +442,30 @@ def test_scan_preserve_merges_manual_rows_and_reads_tl_when_source_is_packaged(t
     assert "[manual]" not in overwritten_srcs
     assert "[hero_name]" in overwritten_srcs
     assert "[side_quest]" in overwritten_srcs
+
+
+def test_restore_progress_callback_reports_pre_snapshot_and_files(tmp_path):
+    root, tl = _project(tmp_path)
+    (tl / "a.rpy").write_text("one\n", encoding="utf-8")
+    (tl / "b.rpy").write_text("two\n", encoding="utf-8")
+    created = TlBackupService.create_snapshot(root, "chinese", "manual")
+    assert created is not None
+    (tl / "a.rpy").write_text("changed\n", encoding="utf-8")
+    events: list[tuple[str, int, int]] = []
+
+    restored = TlBackupService.restore_snapshot(
+        root,
+        "chinese",
+        created["snapshot_id"],
+        progress=lambda message, done, total: events.append((message, done, total)),
+    )
+    assert restored["file_count"] == 2
+    assert events
+    assert events[0][0] == "正在创建回档前快照"
+    assert any(message.startswith("正在恢复 ") and total == 2 for message, _done, total in events)
+    assert events[-1] == ("正在恢复 2/2 个文件", 2, 2)
+    with zipfile.ZipFile(created["path"]) as archive:
+        assert archive.getinfo("a.rpy").compress_type == zipfile.ZIP_DEFLATED
+        assert ".renpybox_snapshot.json" in archive.namelist()
+    listed = TlBackupService.list_snapshots(root, "chinese")
+    assert any(item["snapshot_id"] == created["snapshot_id"] for item in listed)

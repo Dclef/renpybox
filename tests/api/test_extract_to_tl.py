@@ -794,3 +794,54 @@ def test_snapshot_routes_list_and_restore(extract_app):
     )
     assert missing.status_code == 400
     assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_snapshot_restore_job_succeeds_and_reports_progress(extract_app):
+    client, _, engine, project, game, paths, _ = extract_app
+    tl = game / "tl" / "chinese"
+    (tl / "script.rpy").write_text("original\n", encoding="utf-8")
+    (tl / "extra.rpy").write_text("keep\n", encoding="utf-8")
+    from module.Tool.TlBackupService import create_snapshot
+
+    created = create_snapshot(project, "chinese", "manual")
+    assert created is not None
+    (tl / "script.rpy").write_text("edited\n", encoding="utf-8")
+
+    started = client.post(
+        "/api/extract/snapshots/restore-job",
+        json={"snapshot_id": created["snapshot_id"], "language": "chinese"},
+    )
+    assert started.status_code == 200, started.text
+    payload = started.json()
+    assert payload["job"]["kind"] == "tl_snapshot_restore"
+    job = _finish(client, payload["job"]["id"], timeout=8.0)
+    assert job["status"] == "done"
+    result = job["result"] or {}
+    assert result.get("worker_active") is False
+    assert result["restored_id"] == created["snapshot_id"]
+    assert result["snapshot_id"] == created["snapshot_id"]
+    assert result["pre_restore_snapshot"]["reason"] == "pre_restore"
+    assert result["file_count"] == 2
+    assert "已回档快照" in str(result.get("message") or "")
+    assert job["total"] == 2
+    assert job["done"] == 2
+    assert job["progress"] == 1.0
+    assert (tl / "script.rpy").read_text(encoding="utf-8") == "original\n"
+    assert engine.get_status() == Engine.Status.IDLE
+
+
+def test_snapshot_restore_job_unknown_id_fails_with_readable_error(extract_app):
+    client, _, engine, project, game, paths, _ = extract_app
+    started = client.post(
+        "/api/extract/snapshots/restore-job",
+        json={"snapshot_id": "missing-snapshot", "language": "chinese"},
+    )
+    assert started.status_code == 200, started.text
+    job = _finish(client, started.json()["job"]["id"], timeout=8.0)
+    assert job["status"] == "failed"
+    error = str(job.get("error") or "")
+    assert "找不到快照" in error
+    assert "missing-snapshot" in error
+    result = job.get("result") or {}
+    assert "找不到快照" in str(result.get("message") or error)
+    assert engine.get_status() == Engine.Status.IDLE

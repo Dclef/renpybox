@@ -74,6 +74,7 @@ def test_oversized_complete_prompt_does_not_enter_network_retry(monkeypatch):
     assert sum(CacheItem(src=m["content"]).get_token_count() for m in messages) > 512
     assert task.request(messages)[0] is True
     assert "BATCH_EXCEEDS_CONTEXT_WINDOW" in task.last_error_message
+    assert task.last_finish_reason == "context_length_exceeded"
     assert calls == []
 
 

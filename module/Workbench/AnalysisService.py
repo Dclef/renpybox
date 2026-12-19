@@ -128,9 +128,12 @@ class WorkbenchAnalysisService(Base):
         self._started_at = 0.0
         self._last_think: str = ""
         self._last_trace_id: str = ""
+        self._thread_trace_id = threading.local()
         self._trace_ids: list[str] = []
         # 本次分析语料全文，用于核对模型给出的别名是否真的在源码里出现。
         self._evidence_text = ""
+        self._cancel_warning_lock = threading.Lock()
+        self._cancel_warning_emitted = False
 
     def _report_progress(self, message: str, percent: int | None = None) -> None:
         """记录分析阶段，并把同一信息交给界面显示。
@@ -319,6 +322,7 @@ class WorkbenchAnalysisService(Base):
             8,
         )
         started_at = time.perf_counter()
+        worldbook = CharacterScanner.worldbook_from_config(config)
         if force_rescan:
             candidates = self.scanner.build_candidates(
                 config,
@@ -326,6 +330,7 @@ class WorkbenchAnalysisService(Base):
                 self.resolve_project_root(config),
                 self._report_progress,
                 force_rescan = True,
+                worldbook = worldbook,
             )
         else:
             candidates = self.scanner.build_candidates(
@@ -333,6 +338,7 @@ class WorkbenchAnalysisService(Base):
                 items,
                 self.resolve_project_root(config),
                 self._report_progress,
+                worldbook = worldbook,
             )
         self.info(
             f"[Workbench] 角色候选完成：{len(candidates)} 个，"
@@ -774,6 +780,22 @@ class WorkbenchAnalysisService(Base):
         )
         return text
 
+    def _note_parse_warning(self, reason: str, raw: str) -> str:
+        """解析模型返回 JSON 失败时记录 WARNING 并更新对应 trace 状态，返回 trace_id。"""
+        from module.Engine.LlmTrace import get_llm_trace_store
+
+        trace_id = str(getattr(self._thread_trace_id, "value", "") or self._last_trace_id or "")
+        if trace_id:
+            get_llm_trace_store().note_warning(
+                trace_id,
+                reason,
+                response_text = str(raw or ""),
+                think = str(getattr(self, "_last_think", "") or ""),
+            )
+        else:
+            self.warning(f"[Workbench] {reason}；返回片段：{str(raw or '')[:300]}")
+        return trace_id
+
     @staticmethod
     def _infer_trace_caller(label: str, caller: str) -> str:
         if caller:
@@ -816,6 +838,7 @@ class WorkbenchAnalysisService(Base):
         with self._trace_lock:
             self._last_trace_id = trace_id
             self._trace_ids.append(trace_id)
+        self._thread_trace_id.value = trace_id
 
         first_line = prompt.splitlines()[0][:60] if prompt else ""
         self.info(f"[Workbench] {label} 请求：prompt {len(prompt)} 字，首行 {first_line}")
@@ -849,6 +872,7 @@ class WorkbenchAnalysisService(Base):
         elapsed = time.perf_counter() - started_at
         think_text = str(response_think or "")
         body_text = response_text if isinstance(response_text, str) else ""
+        finish_reason = self._requester_finish_reason(requester)
         self._last_think = think_text
         self._log_model_exchange(
             label,
@@ -857,6 +881,37 @@ class WorkbenchAnalysisService(Base):
             output_tokens,
             elapsed,
         )
+        cancelled = False
+        if skip:
+            try:
+                cancelled = bool(TaskRequester.is_cancel_requested())
+            except Exception:
+                cancelled = False
+        if cancelled:
+            log_cancel = False
+            with self._cancel_warning_lock:
+                if not self._cancel_warning_emitted:
+                    self._cancel_warning_emitted = True
+                    log_cancel = True
+            trace_store.finish(
+                trace_id,
+                status = "warning",
+                think = think_text,
+                response_text = body_text,
+                input_tokens = input_tokens,
+                output_tokens = output_tokens,
+                finish_reason = finish_reason,
+                warning_reason = "用户取消",
+                error_message = "用户取消",
+                elapsed_s = elapsed,
+                config = config,
+                empty_response = False,
+                upstream_error = False,
+                log = log_cancel,
+            )
+            if log_cancel:
+                self.warning("[Workbench] 用户取消")
+            raise AnalysisServiceError("用户取消", trace_id = trace_id)
         if skip or not isinstance(response_text, str) or body_text.strip() == "":
             trace_store.finish(
                 trace_id,
@@ -865,6 +920,7 @@ class WorkbenchAnalysisService(Base):
                 response_text = body_text,
                 input_tokens = input_tokens,
                 output_tokens = output_tokens,
+                finish_reason = finish_reason,
                 warning_reason = "AI 分析接口返回为空",
                 error_message = "AI 分析接口返回为空，请稍后重试。" if skip else "",
                 elapsed_s = elapsed,
@@ -879,12 +935,27 @@ class WorkbenchAnalysisService(Base):
             think = think_text,
             response_text = body_text.strip(),
             output_count = 1,
+            finish_reason = finish_reason,
             input_tokens = input_tokens,
             output_tokens = output_tokens,
             elapsed_s = elapsed,
             config = config,
         )
         return body_text.strip(), input_tokens, output_tokens
+
+    @staticmethod
+    def _requester_finish_reason(requester: Any) -> str:
+        """从请求器读取 finish_reason；TaskRequester 尚未暴露时返回空串。"""
+        metrics = getattr(requester, "last_request_metrics", None)
+        if isinstance(metrics, dict):
+            value = metrics.get("finish_reason")
+            if value:
+                return str(value)
+        for attr in ("last_finish_reason", "finish_reason"):
+            value = getattr(requester, attr, "")
+            if value:
+                return str(value)
+        return ""
 
     def extract_characters_from_worldbook(
         self,
@@ -1125,10 +1196,12 @@ class WorkbenchAnalysisService(Base):
         try:
             parsed = repair.loads(raw)
         except Exception as exc:
-            raise AnalysisServiceError(f"世界观草稿解析失败：{exc}", raw_response = raw) from exc
+            tid = self._note_parse_warning(f"世界观草稿解析失败：{exc}", raw)
+            raise AnalysisServiceError(f"世界观草稿解析失败：{exc}", raw_response = raw, trace_id = tid) from exc
 
         if not isinstance(parsed, dict):
-            raise AnalysisServiceError("世界观草稿解析失败：模型返回的不是 JSON 对象。", raw_response = raw)
+            tid = self._note_parse_warning("世界观草稿解析失败：模型返回的不是 JSON 对象。", raw)
+            raise AnalysisServiceError("世界观草稿解析失败：模型返回的不是 JSON 对象。", raw_response = raw, trace_id = tid)
 
         self._report_with_elapsed(Localizer.get().workbench_progress_worldbook_done, 48)
         worldbook = normalize_worldbook(parsed)
@@ -1158,6 +1231,9 @@ class WorkbenchAnalysisService(Base):
             self._report_progress(Localizer.get().workbench_progress_no_characters, 100)
             return drafts, raws
 
+        with self._cancel_warning_lock:
+            self._cancel_warning_emitted = False
+
         chunk_size = self.CHARACTER_BATCH_SIZE
         chunks = [
             candidates[offset: offset + chunk_size]
@@ -1182,9 +1258,11 @@ class WorkbenchAnalysisService(Base):
             try:
                 parsed = repair.loads(raw)
             except Exception as exc:
-                raise AnalysisServiceError(f"角色卡草稿解析失败：{exc}", raw_response = raw) from exc
+                tid = self._note_parse_warning(f"角色卡草稿解析失败：{exc}", raw)
+                raise AnalysisServiceError(f"角色卡草稿解析失败：{exc}", raw_response = raw, trace_id = tid) from exc
             if not isinstance(parsed, list):
-                raise AnalysisServiceError("角色卡草稿解析失败：模型返回的不是 JSON 数组。", raw_response = raw)
+                tid = self._note_parse_warning("角色卡草稿解析失败：模型返回的不是 JSON 数组。", raw)
+                raise AnalysisServiceError("角色卡草稿解析失败：模型返回的不是 JSON 数组。", raw_response = raw, trace_id = tid)
             return self.normalize_character_drafts_from_response(parsed, list(chunk), identities = identities), raw
 
         # 线程池工作线程不会继承 Worker 线程的取消上下文，必须显式绑定同一事件，
@@ -1742,9 +1820,11 @@ class WorkbenchAnalysisService(Base):
             try:
                 parsed = repair.loads(raw)
             except Exception as exc:
-                raise AnalysisServiceError(f"角色清洗解析失败：{exc}", raw_response = raw) from exc
+                tid = self._note_parse_warning(f"角色清洗解析失败：{exc}", raw)
+                raise AnalysisServiceError(f"角色清洗解析失败：{exc}", raw_response = raw, trace_id = tid) from exc
             if not isinstance(parsed, list):
-                raise AnalysisServiceError("角色清洗解析失败：模型返回的不是 JSON 数组。", raw_response = raw)
+                tid = self._note_parse_warning("角色清洗解析失败：模型返回的不是 JSON 数组。", raw)
+                raise AnalysisServiceError("角色清洗解析失败：模型返回的不是 JSON 数组。", raw_response = raw, trace_id = tid)
             for item in parsed:
                 if not isinstance(item, dict):
                     continue
@@ -1798,9 +1878,11 @@ class WorkbenchAnalysisService(Base):
         try:
             parsed = repair.loads(raw)
         except Exception as exc:
-            raise AnalysisServiceError(f"关系复核解析失败：{exc}", raw_response = raw) from exc
+            tid = self._note_parse_warning(f"关系复核解析失败：{exc}", raw)
+            raise AnalysisServiceError(f"关系复核解析失败：{exc}", raw_response = raw, trace_id = tid) from exc
         if not isinstance(parsed, list):
-            raise AnalysisServiceError("关系复核解析失败：模型返回的不是 JSON 数组。", raw_response = raw)
+            tid = self._note_parse_warning("关系复核解析失败：模型返回的不是 JSON 数组。", raw)
+            raise AnalysisServiceError("关系复核解析失败：模型返回的不是 JSON 数组。", raw_response = raw, trace_id = tid)
 
         # 只认「输入清单里出现过的 from/to 对」；模型幻觉出来的人物对直接丢弃。
         index_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1874,9 +1956,11 @@ class WorkbenchAnalysisService(Base):
         try:
             parsed = repair.loads(raw)
         except Exception as exc:
-            raise AnalysisServiceError(f"关系推断解析失败：{exc}", raw_response = raw) from exc
+            tid = self._note_parse_warning(f"关系推断解析失败：{exc}", raw)
+            raise AnalysisServiceError(f"关系推断解析失败：{exc}", raw_response = raw, trace_id = tid) from exc
         if not isinstance(parsed, list):
-            raise AnalysisServiceError("关系推断解析失败：模型返回的不是 JSON 数组。", raw_response = raw)
+            tid = self._note_parse_warning("关系推断解析失败：模型返回的不是 JSON 数组。", raw)
+            raise AnalysisServiceError("关系推断解析失败：模型返回的不是 JSON 数组。", raw_response = raw, trace_id = tid)
 
         # 只认输入清单里的人物对；模型幻觉出来的名字直接丢弃。
         index_by_pair: dict[tuple[str, str], dict[str, Any]] = {}

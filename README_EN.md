@@ -110,6 +110,12 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-20 v0.9.19:
+  - External harness support: a zero-dependency stdio MCP server (`scripts/renpybox_mcp/`) exposes 16 tools for project info, snapshots, extraction, do-not-translate lists, glossary, character cards and worldbook, job status and LLM traces to DSH, Claude Code and Cursor.
+  - Agent page: task plans render as checklists, Esc stops a running turn, and code blocks can be copied in one click. Deleting glossary/preserve entries or character cards and restoring snapshots now ask for confirmation, and plans are saved with the session. Translation and Agent pages gain a Recent AI Calls entry.
+  - Faster glossary chunking with identical output (about 3.0s to 0.4s), CJK-calibrated token estimates, snapshot restore as a background job with progress, snapshot and Agent name-extraction entries on the one-click and glossary pages, plus per-column import mapping and selectable worldbook backfill.
+  - Character import, snapshot and trace fixes: apostrophe speakers, UTF-16 CSV, overwrite no longer resets switches, worldbook names feed candidates, atomic snapshot restore, snapshots before `/reinject`, non-blocking imports, and about 38% faster snapshot compression.
+
 - 2026-12-17 v0.9.18:
   - Full LLM observability: glossary extraction, worldbook/character analysis, translation, and Agent calls now log requests, responses, and thinking traces; Runtime Logs adds level, LLM-only, and THINK filters, and extraction / workbench pages can inspect chunk inputs, full thinking, and raw responses.
   - Glossary extraction now builds sequential file-order chunks with a read-only pre-run estimate dialog; incremental extraction merges directly into `tl/<language>` by default with automatic zip snapshots and reversible one-click restore.
@@ -119,12 +125,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 - 2026-12-16 v0.9.17:
   - Fixed missing glyphs on custom buttons and combat text. Run **One-click replace** under **Font Injection** > **Advanced** to update hard-coded `style` and `text` fonts.
   - Font scans report the number of compiled scripts without sources. Decompile those `.rpyc` or `.rpymc` files before replacing their fonts.
-
-- 2026-11-29 v0.9.16:
-  - Glossary import now merges: the dialog first shows how many entries are new or duplicated, then lets you keep existing translations, fill blanks only, or overwrite; JSON accepts both entry arrays and source-to-translation maps.
-  - The glossary can translate only the rows you check, and clear the translations of checked rows in one click. LLM translation can include the recorded source sentences so names and places are judged in context.
-  - Agent extraction shows the model's reasoning live per chunk; failures now show only the first reason plus a warning count, with details grouped by timeout, rate limit, connection and request type in an expandable list.
-  - Fixed LLM glossary translation reporting no valid results while the request succeeded, checked-row translation writing to the wrong rows, and extraction sending assignment lines that contain no translatable text.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 

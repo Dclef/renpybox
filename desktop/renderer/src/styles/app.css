@@ -2869,6 +2869,66 @@
     background: transparent;
   }
 
+  .agent-code-block {
+    margin: 10px 0;
+    border: 1px solid var(--rb-divider);
+    border-radius: 10px;
+    background: var(--rb-surface-subtle);
+    overflow: hidden;
+  }
+
+  .agent-code-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--rb-divider);
+    background: color-mix(in srgb, var(--rb-surface) 60%, var(--rb-surface-subtle));
+    font-size: 11px;
+    color: var(--rb-text-secondary);
+  }
+
+  .agent-code-lang {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--rb-text-secondary);
+  }
+
+  .agent-code-copy {
+    padding: 2px 8px;
+    border: 1px solid var(--rb-divider);
+    border-radius: 6px;
+    background: var(--rb-surface);
+    color: var(--rb-text-secondary);
+    font-size: 11px;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+  }
+
+  .agent-code-copy:hover {
+    border-color: var(--rb-accent);
+    color: var(--rb-text-primary);
+  }
+
+  .agent-code-copy[data-state='copied'] {
+    border-color: var(--rb-success);
+    color: var(--rb-success);
+    background: color-mix(in srgb, var(--rb-success) 10%, var(--rb-surface));
+  }
+
+  .agent-code-copy[data-state='failed'] {
+    border-color: var(--rb-error);
+    color: var(--rb-error);
+  }
+
+  .agent-code-block pre {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
   .agent-detail {
     margin: 8px 0;
     padding: 0 10px;
@@ -2961,6 +3021,112 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .agent-tool-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .agent-plan-progress {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--rb-text-secondary);
+  }
+
+  .agent-plan {
+    list-style: none;
+    margin: 0 0 10px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .agent-plan li {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--rb-surface);
+    border: 1px solid var(--rb-divider);
+  }
+
+  .agent-plan-badge {
+    flex-shrink: 0;
+    min-height: 18px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 550;
+    line-height: 18px;
+    color: var(--rb-text-secondary);
+    background: var(--rb-surface-subtle);
+  }
+
+  .agent-plan-body {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .agent-plan-title {
+    color: var(--rb-text-primary);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .agent-plan-note {
+    font-size: 11px;
+    color: var(--rb-text-secondary);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .agent-plan li[data-status='completed'] {
+    border-color: color-mix(in srgb, var(--rb-success) 28%, var(--rb-divider));
+  }
+
+  .agent-plan li[data-status='completed'] .agent-plan-badge {
+    color: var(--rb-success);
+    background: color-mix(in srgb, var(--rb-success) 14%, var(--rb-surface));
+  }
+
+  .agent-plan li[data-status='completed'] .agent-plan-title {
+    color: var(--rb-text-secondary);
+  }
+
+  .agent-plan li[data-status='in_progress'] {
+    border-color: color-mix(in srgb, var(--rb-accent) 42%, var(--rb-divider));
+    background: color-mix(in srgb, var(--rb-accent-surface) 45%, var(--rb-surface));
+  }
+
+  .agent-plan li[data-status='in_progress'] .agent-plan-badge {
+    color: var(--rb-accent);
+    background: var(--rb-accent-surface);
+  }
+
+  .agent-plan li[data-status='blocked'] {
+    border-color: color-mix(in srgb, var(--rb-warning) 42%, var(--rb-divider));
+  }
+
+  .agent-plan li[data-status='blocked'] .agent-plan-badge {
+    color: var(--rb-warning);
+    background: color-mix(in srgb, var(--rb-warning) 14%, var(--rb-surface));
+  }
+
+  .agent-plan li[data-status='skipped'] .agent-plan-badge {
+    color: var(--rb-text-disabled);
+    background: var(--rb-surface-subtle);
+  }
+
+  .agent-plan li[data-status='skipped'] .agent-plan-title {
+    color: var(--rb-text-disabled);
+    text-decoration: line-through;
   }
 
   .agent-tool-message {

@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from api.jobs import Job
 from module.Cache.CacheManager import CacheManager
@@ -817,6 +818,7 @@ async def start_analysis(request: Request, body: AnalysisRequest) -> dict:
             items, summary = service.load_scope_items(config, body.scope)
             check_cancel()
             progress(f"已读取 {len(items)} 条文本，正在扫描角色台词…", 45)
+            worldbook = service.scanner.worldbook_from_config(config)
             if body.force_rescan:
                 candidates = service.scanner.build_candidates(
                     config,
@@ -824,6 +826,7 @@ async def start_analysis(request: Request, body: AnalysisRequest) -> dict:
                     service.resolve_project_root(config),
                     lambda text: progress(text, 75),
                     force_rescan = True,
+                    worldbook = worldbook,
                 )
             else:
                 candidates = service.scanner.build_candidates(
@@ -831,6 +834,7 @@ async def start_analysis(request: Request, body: AnalysisRequest) -> dict:
                     items,
                     service.resolve_project_root(config),
                     lambda text: progress(text, 75),
+                    worldbook = worldbook,
                 )
             progress(f"角色扫描完成，共 {len(candidates)} 个候选", 98)
             return AnalysisResult(body.scope, {}, [candidate.as_card_seed() for candidate in candidates], source_summary = summary)
@@ -1170,6 +1174,10 @@ def characters_from_worldbook(request: Request, body: FromWorldbookRequest) -> d
                 **_snapshot(repository, live_config, state),
             }
 
+    engine = Engine.get()
+    with CacheManager.LOCK:
+        if not engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING):
+            raise HTTPException(status_code = 409, detail = "已有任务正在运行或收尾，请稍后再试")
     service = WorkbenchAnalysisService()
     try:
         platform = service.ensure_analysis_ready(working_config, engine_reserved = True)
@@ -1181,7 +1189,13 @@ def characters_from_worldbook(request: Request, body: FromWorldbookRequest) -> d
             refine = body.refine,
         )
     except AnalysisServiceError as exc:
-        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        detail = str(exc)
+        trace_id = str(getattr(exc, "trace_id", "") or "")
+        if trace_id:
+            detail = f"{detail}（trace_id={trace_id}）"
+        raise HTTPException(status_code = 400, detail = detail) from exc
+    finally:
+        engine.release_status(Engine.Status.TESTING)
 
     if body.preview:
         return {
@@ -1284,26 +1298,45 @@ async def import_characters_file(
         except Exception as exc:
             raise HTTPException(status_code = 400, detail = f"列映射参数格式错误：{exc}") from exc
 
-    try:
-        if preview:
-            info = preview_tabular_import(filename, content, mapping)
-            return {"preview": True, **info}
-
-        headers, rows = parse_tabular_file(filename, content)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code = 400, detail = f"解析导入文件失败：{exc}") from exc
-
     version = (
         AssetVersion(storage_key = storage_key, revision = revision)
         if storage_key is not None and revision is not None
         else None
     )
+
+    try:
+        if preview:
+            info = await run_in_threadpool(preview_tabular_import, filename, content, mapping)
+            return {"preview": True, **info}
+
+        headers, rows = await run_in_threadpool(parse_tabular_file, filename, content)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code = 400, detail = f"解析导入文件失败：{exc}") from exc
+
+    with CacheManager.LOCK:
+        _, config, _ = _load(request, version)
+        project_root = WorkbenchAnalysisService().resolve_project_root(config)
+
+    build_stats: dict[str, int] = {}
+
+    def build_cards() -> list[dict[str, Any]]:
+        return build_cards_from_tabular(
+            headers,
+            rows,
+            mapping,
+            project_root = project_root,
+            stats = build_stats,
+        )
+
+    try:
+        cards = await run_in_threadpool(build_cards)
+    except Exception as exc:
+        raise HTTPException(status_code = 400, detail = f"解析导入文件失败：{exc}") from exc
+
     with CacheManager.LOCK:
         repository, config, _ = _load(request, version)
-        project_root = WorkbenchAnalysisService().resolve_project_root(config)
-        cards = build_cards_from_tabular(headers, rows, mapping, project_root = project_root)
         updated_cards, stats = apply_character_import(
             config.renpy_workbench_character_cards,
             cards,
@@ -1317,6 +1350,7 @@ async def import_characters_file(
             "headers": headers,
             "total_rows": len(rows),
             "imported_count": len(cards),
+            "skipped_no_name": int(build_stats.get("skipped_no_name", 0)),
             **stats,
             **_snapshot(repository, config, state),
         }

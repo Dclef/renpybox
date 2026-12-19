@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Form, Input, Progress, Radio, Select } from 'antd';
 
-import { cancelJob, request } from '../api';
+import { cancelJob, listTlSnapshots, request, type TlSnapshotEntry } from '../api';
 import { useT } from '../i18n';
 import {
   canRetryPrepare,
@@ -18,6 +18,8 @@ import { LANGUAGE_OPTIONS } from '../settingsSchema';
 import type { JobSnapshot } from '../types';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SelectInput, SettingsGroup, Switch } from '../ui';
+import { TlSnapshotModal } from './TlSnapshotModal';
+import { useTlSnapshotRestore } from './useTlSnapshotRestore';
 
 type ExtractMode = 'auto' | 'full' | 'incremental';
 type SupplementMode = 'off' | 'precise' | 'aggressive';
@@ -162,6 +164,10 @@ export function OneKeyTranslatePage(props: {
   const [confirm, setConfirm] = useState<'prepare' | 'apply' | 'declined' | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [snapOpen, setSnapOpen] = useState(false);
+  const [snapLoading, setSnapLoading] = useState(false);
+  const [snapshots, setSnapshots] = useState<TlSnapshotEntry[]>([]);
+  const [confirmSnapId, setConfirmSnapId] = useState('');
   const projectKey = JSON.stringify([projectRoot, tlFolder, values.output_folder]);
   const projectRef = useRef(projectKey);
   const sequence = useRef(0);
@@ -173,6 +179,26 @@ export function OneKeyTranslatePage(props: {
   const active = jobRunning(job);
   const busy = active || submitting;
   const engineBusy = state.translation.engine_status !== 'IDLE' || state.translation.stop_barrier || state.translation.single_tasks;
+  async function openSnapshots() {
+    setSnapOpen(true);
+    setSnapLoading(true);
+    try {
+      const res = await listTlSnapshots(language.trim() || 'chinese');
+      setSnapshots(Array.isArray(res.snapshots) ? res.snapshots : []);
+    } catch (failure) {
+      state.pushToast('error', failure instanceof Error ? failure.message : String(failure));
+      setSnapshots([]);
+    } finally {
+      setSnapLoading(false);
+    }
+  }
+  const { restoringId, progress: restoreProgress, restore: handleRestoreSnapshot } = useTlSnapshotRestore({
+    language,
+    engineBusy,
+    t,
+    pushToast: (tone, text) => state.pushToast(tone, text),
+    refreshSnapshots: openSnapshots,
+  });
 
   const savedSupplement: SupplementMode = values.extract_use_custom === false || values.extract_supplement_mode === 'off'
     ? 'off'
@@ -735,6 +761,9 @@ export function OneKeyTranslatePage(props: {
           <Button type="primary" onClick={() => void openConfirm('apply')} disabled={busy || engineBusy || !projectRoot || state.link !== 'open'}>
             {t('onekey_apply')}
           </Button>
+          <Button onClick={() => void openSnapshots()} disabled={!projectRoot || state.link !== 'open'}>
+            {t('extract_tl_snapshots_btn')}
+          </Button>
           {mode === 'apply' && !applied ? (
             <Button onClick={onOpenTranslation}>{t('onekey_open_translation')}</Button>
           ) : null}
@@ -787,6 +816,23 @@ export function OneKeyTranslatePage(props: {
           <p className="card-description">{fill(t('onekey_clear_declined_count'), { count: detect?.declined_count ?? 0 })}</p>
         </Dialog>
       ) : null}
+      <TlSnapshotModal
+        open={snapOpen}
+        loading={snapLoading}
+        snapshots={snapshots}
+        restoringId={restoringId}
+        engineBusy={engineBusy}
+        confirmSnapId={confirmSnapId}
+        progress={restoreProgress}
+        t={t}
+        onClose={() => { setConfirmSnapId(''); setSnapOpen(false); }}
+        onAskRestore={setConfirmSnapId}
+        onCancelConfirm={() => setConfirmSnapId('')}
+        onConfirmRestore={(snapshotId) => {
+          setConfirmSnapId('');
+          void handleRestoreSnapshot(snapshotId);
+        }}
+      />
     </div>
   );
 }

@@ -8,7 +8,9 @@ from module.Agent.tools.project_tools import ConfigLoader, _config, _not_set, _r
 from module.Agent.types import ToolResult
 from module.Cache.CacheManager import CacheManager
 from module.Config import Config
+from module.Engine.Engine import Engine
 from module.Engine.Translator.ProjectAssetsRepository import ProjectAssetsRepository
+from module.Localizer.Localizer import Localizer
 from module.Workbench.AnalysisService import AnalysisServiceError, WorkbenchAnalysisService
 from module.Workbench.CharacterImportService import (
     apply_character_import,
@@ -282,48 +284,57 @@ def extract_characters_from_worldbook(
         if not any(worldbook.values()):
             worldbook = normalize_worldbook(getattr(current, "renpy_workbench_generated_worldbook_draft", {}))
 
+    # 本工具直接调 AnalysisService，不经过工作台路由；必须自己占住引擎，
+    # 否则 engine_reserved=True 在 IDLE 下不会生效，分析期间翻译任务仍可抢入。
+    engine = Engine.get()
+    if not engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING):
+        return ToolResult(False, Localizer.get().agent_tool_engine_busy, code="ENGINE_BUSY")
+
     service = WorkbenchAnalysisService()
     try:
-        platform = service.ensure_analysis_ready(current, engine_reserved=True)
-        extracted = service.extract_characters_from_worldbook(
-            current,
-            platform,
-            worldbook,
-            existing,
-            refine=refine,
-        )
-    except AnalysisServiceError as exc:
-        return ToolResult(
-            False,
-            str(exc),
-            code="WORLDBOOK_EXTRACT_FAILED",
-            data={"trace_id": getattr(exc, "trace_id", "")},
-        )
+        try:
+            platform = service.ensure_analysis_ready(current, engine_reserved=True)
+            extracted = service.extract_characters_from_worldbook(
+                current,
+                platform,
+                worldbook,
+                existing,
+                refine=refine,
+            )
+        except AnalysisServiceError as exc:
+            return ToolResult(
+                False,
+                str(exc),
+                code="WORLDBOOK_EXTRACT_FAILED",
+                data={"trace_id": getattr(exc, "trace_id", "")},
+            )
 
-    drafts = extracted.get("drafts", [])
-    if preview or not drafts:
+        drafts = extracted.get("drafts", [])
+        if preview or not drafts:
+            return ToolResult(
+                True,
+                f"从世界观识别到 {len(drafts)} 位缺失角色（已跳过已有 {len(extracted.get('skipped_existing', []))} 位）。",
+                data={"preview": True, **extracted},
+            )
+
+        mode = strategy if strategy in ("merge", "skip", "overwrite") else "merge"
+        with CacheManager.LOCK:
+            repository, _ = _load_repo(current)
+            updated, stats = apply_character_import(
+                getattr(current, "renpy_workbench_character_cards", []),
+                drafts,
+                strategy=mode,
+            )
+            current.renpy_workbench_character_cards = updated
+            repository.save_workbench_view(current)
+
         return ToolResult(
             True,
-            f"从世界观识别到 {len(drafts)} 位缺失角色（已跳过已有 {len(extracted.get('skipped_existing', []))} 位）。",
-            data={"preview": True, **extracted},
+            f"已从世界观补建角色卡：新增 {stats['added']} 张，更新 {stats['updated']} 张，跳过已有 {len(extracted.get('skipped_existing', []))} 位。",
+            data={"preview": False, **extracted, **stats, "total": len(updated)},
         )
-
-    mode = strategy if strategy in ("merge", "skip", "overwrite") else "merge"
-    with CacheManager.LOCK:
-        repository, _ = _load_repo(current)
-        updated, stats = apply_character_import(
-            getattr(current, "renpy_workbench_character_cards", []),
-            drafts,
-            strategy=mode,
-        )
-        current.renpy_workbench_character_cards = updated
-        repository.save_workbench_view(current)
-
-    return ToolResult(
-        True,
-        f"已从世界观补建角色卡：新增 {stats['added']} 张，更新 {stats['updated']} 张，跳过已有 {len(extracted.get('skipped_existing', []))} 位。",
-        data={"preview": False, **extracted, **stats, "total": len(updated)},
-    )
+    finally:
+        engine.release_status(Engine.Status.TESTING)
 
 
 def import_characters_from_glossary(

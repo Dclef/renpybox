@@ -16,6 +16,61 @@ export function toolStatusInfo(tool) {
   return { key: 'agent_page_tool_status_failed', tone: 'failed' };
 }
 
+/** 计划步骤的合法状态，与后端 update_agent_plan 保持一致。 */
+export const PLAN_STATUSES = Object.freeze(['pending', 'in_progress', 'completed', 'blocked', 'skipped']);
+const VALID_PLAN_STATUSES = new Set(PLAN_STATUSES);
+
+/**
+ * 提取 update_agent_plan 的结构化步骤列表。
+ * 优先取 tool.data.steps；仅在执行中（status === 'running'）退回 tool.arguments.steps。
+ * 非计划工具或没有有效步骤时返回 null，由调用方按普通工具卡显示。
+ */
+export function planSteps(tool) {
+  if (!tool || tool.name !== 'update_agent_plan') return null;
+  let rawSteps = Array.isArray(tool.data?.steps) ? tool.data.steps : null;
+  if ((!rawSteps || !rawSteps.length) && tool.status === 'running' && Array.isArray(tool.arguments?.steps)) {
+    rawSteps = tool.arguments.steps;
+  }
+  if (!rawSteps || !rawSteps.length) return null;
+
+  const normalized = [];
+  for (const step of rawSteps) {
+    let title = '';
+    let status = 'pending';
+    let note = '';
+    let id = '';
+    if (typeof step === 'string') {
+      title = step.trim();
+    } else if (step && typeof step === 'object') {
+      title = String(step.title ?? step.content ?? '').trim();
+      const candidateStatus = String(step.status ?? 'pending').trim().toLowerCase();
+      status = VALID_PLAN_STATUSES.has(candidateStatus) ? candidateStatus : 'pending';
+      note = String(step.note ?? '').trim();
+      id = String(step.id ?? '').trim();
+    } else {
+      continue;
+    }
+    if (!title) continue;
+    normalized.push({
+      id: id || String(normalized.length + 1),
+      title,
+      status,
+      note,
+    });
+  }
+  return normalized.length ? normalized : null;
+}
+
+/** 计算计划完成进度：completed 和 skipped 均计入 done。 */
+export function planProgress(steps) {
+  if (!Array.isArray(steps) || !steps.length) return { done: 0, total: 0 };
+  let done = 0;
+  for (const step of steps) {
+    if (step?.status === 'completed' || step?.status === 'skipped') done += 1;
+  }
+  return { done, total: steps.length };
+}
+
 /** 对齐 ProjectPaths._language_from_tl_path：取最近的 tl/<语言> 目录名，路径不含 tl 时返回空串。 */
 export function languageFromTlPath(path) {
   const parts = String(path ?? '').split(/[\\/]/).filter(Boolean);

@@ -547,7 +547,12 @@ def estimate_glossary_candidates(request: Request, body: GlossaryEstimateBody) -
     source, _tl_root = LexiconOps.resolve_renpy_scan_paths(config)
     if source is None:
         raise HTTPException(status_code=400, detail="无法解析游戏目录，请先设置项目路径")
-    platform, _agent_reason = _agent_platform(config)
+    platform, agent_reason = _agent_platform(config)
+    if platform is None:
+        raise HTTPException(
+            status_code=400,
+            detail=Localizer.get().lexicon_agent_unset_glossary or agent_reason,
+        )
     service = GlossaryCandidateService(
         config=config,
         target_path=str(source),

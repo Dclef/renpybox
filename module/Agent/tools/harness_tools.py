@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import fnmatch
 import os
-import re
 import threading
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any
+
+import regex as regex_lib
 
 from base.LogManager import LogManager
 from module.Agent.tools.project_tools import ConfigLoader, _config, _not_set, _resolve_paths
@@ -28,9 +30,15 @@ from module.Tool.TlBackupService import (
 from module.Workbench.WorkbenchData import normalize_character_cards, normalize_text, normalize_worldbook
 
 MAX_READ_LINES = 300
+MAX_READ_BYTES = 5 * 1024 * 1024
 MAX_LIST_FILES = 200
 MAX_GREP_MATCHES = 100
+MAX_GREP_PATTERN_CHARS = 256
+MAX_GREP_LINE_CHARS = 4096
 MAX_LOG_LINES = 500
+# 单行与整次 grep 的正则匹配时限，防止组合爆炸把工具卡死。
+GREP_LINE_TIMEOUT_SECONDS = 0.5
+GREP_CALL_TIMEOUT_SECONDS = 1.0
 # Agent 每次改 tl 都会打快照，单独计数保留，不挤占抽取/合并/回档前的快照名额。
 AGENT_EDIT_SNAPSHOT_KEEP = 5
 _EXCLUDED_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "cache", "saves"})
@@ -42,27 +50,142 @@ _BINARY_SUFFIXES = frozenset({
 
 _PLAN_LOCK = threading.Lock()
 _PLANS: dict[str, list[dict[str, str]]] = {}
+# 会话级计划：工具上下文拿不到 session_id（api 层不能改），由 AgentSessionStore
+# 在 save/load 时回写当前会话，计划随会话 JSON 落盘并在打开历史会话时恢复。
+_CURRENT_SESSION_ID = ""
+_LATEST_PLAN: list[dict[str, str]] = []
+_LATEST_PLAN_KEY = ""
+_SESSION_PLANS: dict[str, tuple[str, list[dict[str, str]]]] = {}
 
 
 def _is_within(target: Path, root: Path) -> bool:
     try:
-        target.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
+        root_norm = os.path.normcase(os.path.realpath(root))
+        target_norm = os.path.normcase(os.path.realpath(target))
+        return os.path.commonpath([root_norm, target_norm]) == root_norm
+    except (OSError, ValueError):
         return False
 
 
+def _has_unc_or_device_prefix(raw: str) -> bool:
+    return raw.startswith(("\\\\", "//"))
+
+
 def _resolve_project_subpath(project_root: Path, rel_path: str) -> Path | None:
-    """将相对路径安全解析到 project_root 内部；拦截绝对越界、.. 穿越与软链逃逸。"""
-    root_resolved = project_root.resolve()
+    """将相对路径安全解析到 project_root 内部；词法预检在前、realpath 校验在后，拦截 UNC、越界与软链/junction 逃逸。"""
+    try:
+        root_resolved = Path(os.path.realpath(project_root))
+    except OSError:
+        return None
     raw = str(rel_path or "").strip()
+    if "\x00" in raw or _has_unc_or_device_prefix(raw):
+        return None
     if not raw or raw in (".", "./"):
         return root_resolved
     candidate = Path(raw)
-    resolved = candidate.resolve() if candidate.is_absolute() else (root_resolved / candidate).resolve()
+    if candidate.drive and not candidate.is_absolute():
+        return None
+    # 先做纯词法归一化检查，确认落在项目根内后再触碰磁盘 realpath，避免触发 UNC/外部路径访问。
+    lexical = Path(os.path.abspath(candidate if candidate.is_absolute() else (root_resolved / candidate)))
+    try:
+        root_lex = os.path.normcase(os.path.abspath(root_resolved))
+        target_lex = os.path.normcase(str(lexical))
+        if os.path.commonpath([root_lex, target_lex]) != root_lex:
+            return None
+    except ValueError:
+        return None
+    try:
+        resolved = Path(os.path.realpath(lexical))
+    except OSError:
+        return None
     if not _is_within(resolved, root_resolved):
         return None
     return resolved
+
+
+def _compile_grep_regex(query: str, flags: int) -> tuple[Any, bool]:
+    """编译 grep 正则；过长或语法非法时回退为字面匹配。灾难性回溯交给 regex timeout。"""
+    if len(query) > MAX_GREP_PATTERN_CHARS:
+        return regex_lib.compile(regex_lib.escape(query), flags), True
+    try:
+        return regex_lib.compile(query, flags), False
+    except regex_lib.error:
+        return regex_lib.compile(regex_lib.escape(query), flags), True
+
+
+def _copy_plan(steps: list[dict[str, str]] | None) -> list[dict[str, str]]:
+    copied: list[dict[str, str]] = []
+    for item in steps or ():
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title", "") or "").strip()
+        if not title:
+            continue
+        copied.append({
+            "id": str(item.get("id", "") or ""),
+            "title": title,
+            "status": str(item.get("status", "pending") or "pending"),
+            "note": str(item.get("note", "") or ""),
+        })
+    return copied
+
+
+def _remember_plan_unlocked(plan_key: str, steps: list[dict[str, str]]) -> None:
+    global _LATEST_PLAN, _LATEST_PLAN_KEY
+    stored = _copy_plan(steps)
+    _PLANS[plan_key] = stored
+    _LATEST_PLAN = stored
+    _LATEST_PLAN_KEY = plan_key
+    if _CURRENT_SESSION_ID:
+        _SESSION_PLANS[_CURRENT_SESSION_ID] = (plan_key, stored)
+
+
+def export_plan_for_session_save(session_id: str) -> dict[str, Any]:
+    """供会话落盘读取当前应写入该 session 的计划；打开其它会话后仍保存被切走的那份。"""
+    sid = str(session_id or "")
+    with _PLAN_LOCK:
+        global _CURRENT_SESSION_ID
+        if not _CURRENT_SESSION_ID or _CURRENT_SESSION_ID == sid:
+            _CURRENT_SESSION_ID = sid
+            plan_key = _LATEST_PLAN_KEY
+            steps = _copy_plan(_LATEST_PLAN)
+            if sid:
+                _SESSION_PLANS[sid] = (plan_key, steps)
+            return {"plan": steps, "plan_project": plan_key}
+        plan_key, steps = _SESSION_PLANS.get(sid, ("", []))
+        return {"plan": _copy_plan(steps), "plan_project": plan_key}
+
+
+def import_plan_from_session_load(session_id: str, payload: dict[str, Any] | None) -> None:
+    """打开历史会话时恢复该会话保存的计划；旧文件没有 plan 字段时视为空计划。"""
+    sid = str(session_id or "")
+    data = payload if isinstance(payload, dict) else {}
+    plan_key = str(data.get("plan_project") or "")
+    steps = _copy_plan(data.get("plan") if isinstance(data.get("plan"), list) else [])
+    with _PLAN_LOCK:
+        global _CURRENT_SESSION_ID, _LATEST_PLAN, _LATEST_PLAN_KEY
+        if _CURRENT_SESSION_ID and _CURRENT_SESSION_ID != sid:
+            _SESSION_PLANS[_CURRENT_SESSION_ID] = (_LATEST_PLAN_KEY, _copy_plan(_LATEST_PLAN))
+        _CURRENT_SESSION_ID = sid
+        _SESSION_PLANS[sid] = (plan_key, steps)
+        _LATEST_PLAN = steps
+        _LATEST_PLAN_KEY = plan_key
+        if plan_key:
+            _PLANS[plan_key] = steps
+        elif not steps:
+            # 旧会话没有计划时不要误清其它项目仍在内存里的清单。
+            pass
+
+
+def reset_agent_plan_state_for_tests() -> None:
+    """测试隔离：清空内存中的计划与会话绑定。"""
+    with _PLAN_LOCK:
+        global _CURRENT_SESSION_ID, _LATEST_PLAN, _LATEST_PLAN_KEY
+        _PLANS.clear()
+        _SESSION_PLANS.clear()
+        _CURRENT_SESSION_ID = ""
+        _LATEST_PLAN = []
+        _LATEST_PLAN_KEY = ""
 
 
 def _tl_write_language(target: Path, tl_root: Path) -> str | None:
@@ -105,15 +228,18 @@ def list_project_files(
 
     cap = max(1, min(int(limit or 100), MAX_LIST_FILES))
     pat = str(pattern or "*").strip() or "*"
-    root_resolved = paths.project_root.resolve()
+    root_resolved = Path(os.path.realpath(paths.project_root))
 
     matched: list[dict[str, Any]] = []
     truncated = False
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and not d.startswith("."))
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _EXCLUDED_DIRS and not d.startswith(".") and _is_within(Path(dirpath) / d, root_resolved)
+        )
         for fname in sorted(filenames):
             full = Path(dirpath) / fname
-            if full.is_symlink() and not _is_within(full, root_resolved):
+            if not _is_within(full, root_resolved):
                 continue
             rel = full.relative_to(root_resolved).as_posix()
             if fnmatch.fnmatch(fname, pat) or fnmatch.fnmatch(rel, pat):
@@ -164,6 +290,16 @@ def read_project_file(
         return ToolResult(False, f"文件不存在：{path}", code="FILE_NOT_FOUND")
     if target.suffix.lower() in _BINARY_SUFFIXES:
         return ToolResult(False, f"不支持直接读取二进制文件：{path}", code="BINARY_FILE")
+    try:
+        file_size = target.stat().st_size
+    except OSError as exc:
+        return ToolResult(False, f"读取文件失败：{exc}", code="READ_FAILED")
+    if file_size > MAX_READ_BYTES:
+        return ToolResult(
+            False,
+            f"文件过大（{file_size} 字节，超过 {MAX_READ_BYTES // (1024 * 1024)} MB 上限），请改用 grep_project_files 检索。",
+            code="FILE_TOO_LARGE",
+        )
 
     start = max(1, int(start_line or 1))
     count = max(1, min(int(line_count or 120), MAX_READ_LINES))
@@ -215,28 +351,29 @@ def grep_project_files(
     if not base.exists():
         return ToolResult(False, f"目录不存在：{subdir or '.'}", code="DIR_NOT_FOUND")
 
-    flags = 0 if case_sensitive else re.IGNORECASE
-    try:
-        regex = re.compile(query, flags)
-    except re.error:
-        regex = re.compile(re.escape(query), flags)
+    flags = 0 if case_sensitive else regex_lib.IGNORECASE
+    compiled, literal_fallback = _compile_grep_regex(query, flags)
 
     cap = max(1, min(int(max_matches or 50), MAX_GREP_MATCHES))
-    root_resolved = paths.project_root.resolve()
+    root_resolved = Path(os.path.realpath(paths.project_root))
     matches: list[dict[str, Any]] = []
     truncated = False
+    deadline = time.monotonic() + GREP_CALL_TIMEOUT_SECONDS
 
     iter_files: list[Path] = []
     if base.is_file():
         iter_files.append(base)
     else:
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and not d.startswith("."))
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _EXCLUDED_DIRS and not d.startswith(".") and _is_within(Path(dirpath) / d, root_resolved)
+            )
             for fname in sorted(filenames):
                 full = Path(dirpath) / fname
                 if full.suffix.lower() in _BINARY_SUFFIXES:
                     continue
-                if full.is_symlink() and not _is_within(full, root_resolved):
+                if not _is_within(full, root_resolved):
                     continue
                 iter_files.append(full)
 
@@ -249,7 +386,55 @@ def grep_project_files(
             continue
         rel = full.relative_to(root_resolved).as_posix()
         for lineno, line in enumerate(text.splitlines(), start=1):
-            if regex.search(line):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ToolResult(
+                    False,
+                    "正则匹配超时，已停止搜索。请简化正则或改用更具体的关键词。",
+                    code="GREP_TIMEOUT",
+                    data={
+                        "pattern": query,
+                        "subdir": subdir or ".",
+                        "count": len(matches),
+                        "truncated": True,
+                        "literal_fallback": literal_fallback,
+                        "matches": matches,
+                    },
+                )
+            try:
+                matched = compiled.search(
+                    line[:MAX_GREP_LINE_CHARS],
+                    timeout=min(GREP_LINE_TIMEOUT_SECONDS, remaining),
+                )
+            except TimeoutError:
+                return ToolResult(
+                    False,
+                    "正则匹配超时，已停止搜索。请简化正则或改用更具体的关键词。",
+                    code="GREP_TIMEOUT",
+                    data={
+                        "pattern": query,
+                        "subdir": subdir or ".",
+                        "count": len(matches),
+                        "truncated": True,
+                        "literal_fallback": literal_fallback,
+                        "matches": matches,
+                    },
+                )
+            except regex_lib.error as exc:
+                return ToolResult(
+                    False,
+                    f"正则匹配失败：{exc}",
+                    code="GREP_REGEX_ERROR",
+                    data={
+                        "pattern": query,
+                        "subdir": subdir or ".",
+                        "count": len(matches),
+                        "truncated": truncated,
+                        "literal_fallback": literal_fallback,
+                        "matches": matches,
+                    },
+                )
+            if matched:
                 matches.append({"path": rel, "line": lineno, "text": line[:240]})
                 if len(matches) >= cap:
                     truncated = True
@@ -265,6 +450,7 @@ def grep_project_files(
             "subdir": subdir or ".",
             "count": len(matches),
             "truncated": truncated,
+            "literal_fallback": literal_fallback,
             "matches": matches,
         },
     )
@@ -713,6 +899,8 @@ def scan_preserve_variables(
     with CacheManager.LOCK:
         repo = ProjectAssetsRepository.from_config(current)
         repo.load_into_config(current)
+        # 项目资产把禁翻表写在 do_not_translate_data；扫描合并入口读 text_preserve_data。
+        current.text_preserve_data = list(getattr(current, "do_not_translate_data", None) or [])
         try:
             res = LexiconOps.scan_preserve_variables(current, merge=bool(merge))
         except LexiconOps.LexiconOpsError as exc:
@@ -785,6 +973,8 @@ def get_app_workspace_state(
         plan_key = str(paths.project_root.resolve())
         with _PLAN_LOCK:
             current_plan = list(_PLANS.get(plan_key, []))
+            if not current_plan and _LATEST_PLAN_KEY in ("", plan_key):
+                current_plan = list(_LATEST_PLAN)
 
         state_data.update({
             "project_root": str(paths.project_root),
@@ -939,7 +1129,7 @@ def update_agent_plan(
     paths = _resolve_paths(current)
     plan_key = str(paths.project_root.resolve()) if paths is not None else "__global__"
     with _PLAN_LOCK:
-        _PLANS[plan_key] = normalized
+        _remember_plan_unlocked(plan_key, normalized)
 
     counts = {
         "total": len(normalized),

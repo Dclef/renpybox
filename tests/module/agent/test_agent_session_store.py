@@ -152,3 +152,5 @@ def test_legacy_session_without_stage_loads_fine(tmp_path: Path) -> None:
     # 旧文件没有这两个键，读取侧必须用 .get() 兜底而不是抛异常
     assert payload.get("stage", "") == ""
     assert payload.get("budget", {}) == {}
+    assert payload.get("plan", []) == []
+    assert payload.get("plan_project", "") == ""

@@ -30,6 +30,7 @@ import { Banner, Dialog, Empty, NumberInput, PageHeader } from '../ui';
 import type { AppState } from '../useAppState';
 import { Waveform } from '../Waveform';
 import { useT } from '../i18n';
+import { LlmTraceModal } from './LlmTraceModal';
 import { describeTokenEstimate, elapsedSeconds, translationCommands } from '../translationView.mjs';
 
 const STATUS_TEXT: Record<string, string> = {
@@ -102,6 +103,7 @@ export function TranslationPage(props: {
   const [confirmTimerReset, setConfirmTimerReset] = useState(false);
   const [timerInput, setTimerInput] = useState({ h: 0, m: 0, s: 0 });
   const [timerLeft, setTimerLeft] = useState(0);
+  const [traceBrowse, setTraceBrowse] = useState(false);
   const lastSampleAt = useRef(0);
 
   const status = state.translation.engine_status;
@@ -341,9 +343,12 @@ export function TranslationPage(props: {
           titleExtra={<span className="task-state" data-active={isTranslating} data-warning={isStopping || failed > 0} role="status">{statusLabel}</span>}
           description={headerDescription}
           actions={(
-            <Button type="default" onClick={onOpenProofreading} icon={<SpellCheck size={16} strokeWidth={1.75} />}>
-              打开平行校对台
-            </Button>
+            <>
+              <Button type="default" onClick={() => setTraceBrowse(true)}>{t('llm_trace_recent')}</Button>
+              <Button type="default" onClick={onOpenProofreading} icon={<SpellCheck size={16} strokeWidth={1.75} />}>
+                打开平行校对台
+              </Button>
+            </>
           )}
         />
 
@@ -549,6 +554,7 @@ export function TranslationPage(props: {
           <p>{t('translation_timer_reset')}</p>
         </Dialog>
       ) : null}
+      <LlmTraceModal traceId={null} browse={traceBrowse} caller="translate" onClose={() => setTraceBrowse(false)} t={t} />
     </div>
   );
 }

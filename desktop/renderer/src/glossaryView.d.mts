@@ -79,4 +79,13 @@ export function isCheckpointScanPath(path?: unknown): boolean;
 export function hasCheckpointResumeCapability(response?: unknown): boolean;
 export function checkpointScanRequestBody(path: string, body: Record<string, unknown>, capabilities?: unknown, mode?: 'resume' | 'restart'): Record<string, unknown>;
 export function checkpointFeedback(result?: unknown): CheckpointFeedback;
+export function readApiError(error?: unknown): { status: number; message: string };
+export function estimateDialogActions(input?: { checking?: boolean; estimating?: boolean; errorStatus?: number }): {
+  confirmDisabled: boolean;
+  skipDisabled: boolean;
+  showSkip: boolean;
+  showRetry: boolean;
+  clientError: boolean;
+};
+export function glossaryConvertDoneMessage(doneTemplate?: unknown, extraTemplate?: unknown, result?: Record<string, unknown> | null): string;
 

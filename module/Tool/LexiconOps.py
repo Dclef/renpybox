@@ -1323,10 +1323,8 @@ def count_rpy_files_without_tl(root: Path) -> int:
 
 
 def _preserve_existing_entries(config: Any) -> list[dict[str, Any]]:
-    """复制配置里已有的禁翻行（兼容 text_preserve_data 与项目资产 do_not_translate_data），保留禁用、备注和手工字段。"""
-    raw = list(getattr(config, "do_not_translate_data", None) or []) + list(
-        getattr(config, "text_preserve_data", None) or []
-    )
+    """复制配置里已有的禁翻行，只以 text_preserve_data 为准，保留禁用、备注和手工字段。"""
+    raw = list(getattr(config, "text_preserve_data", None) or [])
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in raw:

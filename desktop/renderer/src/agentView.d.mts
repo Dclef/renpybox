@@ -10,6 +10,26 @@ export type AgentToolStatusKey =
 
 export function toolStatusInfo(tool: { status?: string; code?: string } | null | undefined): { key: AgentToolStatusKey; tone: AgentToolTone };
 
+export type AgentPlanStatus = 'pending' | 'in_progress' | 'completed' | 'blocked' | 'skipped';
+
+export interface AgentPlanStep {
+  id: string;
+  title: string;
+  status: AgentPlanStatus;
+  note: string;
+}
+
+export const PLAN_STATUSES: readonly AgentPlanStatus[];
+
+export function planSteps(tool: {
+  name?: string;
+  status?: string;
+  arguments?: Record<string, unknown>;
+  data?: Record<string, unknown>;
+} | null | undefined): AgentPlanStep[] | null;
+
+export function planProgress(steps: readonly { status?: string }[] | null | undefined): { done: number; total: number };
+
 export function languageFromTlPath(path: string | null | undefined): string;
 
 export const AGENT_API_FORMATS: readonly string[];

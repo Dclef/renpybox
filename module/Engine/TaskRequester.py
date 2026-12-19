@@ -338,6 +338,7 @@ class TaskRequester(Base):
         self.thinking_level = self.resolve_thinking_level(self.platform.get("thinking"))
         self.last_error_message = ""
         self.last_request_metrics: dict[str, object] = {}
+        self.last_finish_reason = ""
         self._agent_requester = None
 
     def request_tools(
@@ -690,14 +691,46 @@ class TaskRequester(Base):
             return text[:300]
         return text
 
+    def _note_finish_reason(self, value: Any) -> None:
+        text = str(value or "").strip()
+        if not text:
+            return
+        token = text.split(".")[-1]
+        folded = token.casefold().replace("-", "_")
+        if folded in {"length", "max_tokens", "max_output_tokens", "max_tokens_reached"}:
+            self.last_finish_reason = "length"
+            return
+        if folded in {"stop", "end_turn", "eos", "stop_sequence"}:
+            self.last_finish_reason = "stop"
+            return
+        if "context" in folded and "length" in folded:
+            self.last_finish_reason = "context_length_exceeded"
+            return
+        self.last_finish_reason = token
+
+    def _is_context_length_error(self, summary: str) -> bool:
+        blob = " ".join(
+            (
+                str(summary or ""),
+                str(getattr(self, "last_error_message", "") or ""),
+                str(getattr(self, "last_finish_reason", "") or ""),
+            )
+        ).casefold()
+        return (
+            "batch_exceeds_context_window" in blob
+            or "context_length_exceeded" in blob
+            or "maximum context length" in blob
+            or "context window" in blob
+        )
+
     def _begin_translate_trace(self, messages: list[dict]) -> str:
         if getattr(self, "_disable_translate_trace", False):
             return ""
         try:
-            from module.Engine.LlmTrace import clip_utf8, get_llm_trace_store
+            from module.Engine.LlmTrace import clip_utf8, get_llm_trace_store, translate_preview_bytes
 
             full = self._translate_input_text(messages)
-            preview = clip_utf8(full, 2 * 1024)
+            preview = clip_utf8(full, translate_preview_bytes(getattr(self, "config", None)))
             platform = self.platform if isinstance(self.platform, dict) else {}
             try:
                 round_index = int(getattr(self, "current_round", 0)) + 1
@@ -746,9 +779,16 @@ class TaskRequester(Base):
             error_message = ""
             empty_response = False
             upstream_error = False
+            finish_reason = str(getattr(self, "last_finish_reason", "") or "")
             if cancelled:
                 status = "warning"
                 warning_reason = "用户取消"
+            elif self._is_context_length_error(summary):
+                status = "error"
+                finish_reason = "context_length_exceeded"
+                error_message = summary or "context_length_exceeded"
+                warning_reason = "context_length_exceeded"
+                upstream_error = False
             elif failed or skip is True:
                 status = "error"
                 error_message = summary or "请求失败"
@@ -764,6 +804,7 @@ class TaskRequester(Base):
                 think = think_text,
                 response_text = response_text,
                 output_count = 1 if response_text.strip() else 0,
+                finish_reason = finish_reason,
                 input_tokens = input_tokens if isinstance(input_tokens, int) and not isinstance(input_tokens, bool) else None,
                 output_tokens = output_tokens if isinstance(output_tokens, int) and not isinstance(output_tokens, bool) else None,
                 warning_reason = warning_reason,
@@ -772,6 +813,8 @@ class TaskRequester(Base):
                 empty_response = empty_response,
                 upstream_error = upstream_error,
                 config = getattr(self, "config", None),
+                # 用户主动停止会同时中止所有并发请求，只在内存闭环 trace，不在日志刷一排 WARNING。
+                log = not cancelled,
             )
         except Exception:
             return
@@ -823,6 +866,7 @@ class TaskRequester(Base):
             "first_content_ms_samples": [],
         }
         self.last_error_message = ""
+        self.last_finish_reason = ""
         trace_id = self._begin_translate_trace(messages)
         trace_closed = False
 
@@ -847,6 +891,9 @@ class TaskRequester(Base):
             self.last_request_metrics["logical_request_ms_samples"] = [
                 round((time.perf_counter() - request_started_at) * 1000, 3)
             ]
+            if self._is_context_length_error(self._translate_error_summary()):
+                self.last_finish_reason = "context_length_exceeded"
+            self.last_request_metrics["finish_reason"] = str(self.last_finish_reason or "")
             if trace_closed is False:
                 trace_closed = True
                 self._finish_translate_trace(
@@ -1146,7 +1193,9 @@ class TaskRequester(Base):
                 if not chunk.choices:
                     continue
 
-                delta = chunk.choices[0].delta
+                choice = chunk.choices[0]
+                self._note_finish_reason(getattr(choice, "finish_reason", None))
+                delta = choice.delta
                 if delta is None:
                     continue
 
@@ -1331,7 +1380,9 @@ class TaskRequester(Base):
                 if not chunk.choices:
                     continue
 
-                delta = chunk.choices[0].delta
+                choice = chunk.choices[0]
+                self._note_finish_reason(getattr(choice, "finish_reason", None))
+                delta = choice.delta
                 if delta is None:
                     continue
 
@@ -1568,6 +1619,7 @@ class TaskRequester(Base):
                     fr = getattr(candidate, 'finish_reason', None)
                     if fr is not None:
                         finish_reason = fr
+                        self._note_finish_reason(fr)
 
                 pf = getattr(chunk, 'prompt_feedback', None)
                 if pf is not None:
@@ -1738,6 +1790,7 @@ class TaskRequester(Base):
             input_tokens = 0
             output_tokens = 0
             if final_message is not None:
+                self._note_finish_reason(getattr(final_message, "stop_reason", None))
                 usage = getattr(final_message, 'usage', None)
                 if usage is not None:
                     input_tokens = getattr(usage, 'input_tokens', 0) or 0

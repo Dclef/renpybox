@@ -25,6 +25,30 @@ def test_partial_character_import_preserves_fields_not_present_in_file() -> None
     assert merged[0]["prompt_notes"] == "固定译作爱丽丝"
 
 
+def test_character_import_never_overwrites_runtime_fields() -> None:
+    alice = create_default_character_card("Alice")
+    alice["enabled"] = False
+    alice["is_primary"] = True
+    alice["co_occurrence"] = {"Bob": 2}
+
+    merged = merge_imported_character_cards(
+        [alice],
+        [{
+            "name": "Alice",
+            "identity": "船长",
+            "enabled": True,
+            "is_primary": False,
+            "co_occurrence": {"Carol": 9},
+        }],
+    )
+
+    assert merged[0]["name"] == "Alice"
+    assert merged[0]["identity"] == "船长"
+    assert merged[0]["enabled"] is False
+    assert merged[0]["is_primary"] is True
+    assert merged[0]["co_occurrence"] == {"Bob": 2}
+
+
 def test_exchange_parser_accepts_export_object_and_character_array() -> None:
     worldbook, cards = parse_workbench_exchange({
         "worldbook": {"data": {"setting_summary": "浮空城"}},

@@ -37,11 +37,14 @@ SUPPORTED_IMPORT_FIELDS: tuple[str, ...] = (
 _HEADER_SUGGESTIONS: dict[str, tuple[str, ...]] = {
     "name": (
         "name", "src", "source", "original", "character", "character_name",
+        "role_name", "char_name", "char",
         "角色名", "角色", "原文", "原名", "姓名", "名字", "名称",
     ),
     "name_translation": (
         "name_translation", "dst", "target", "translation", "translated", "zh", "cn", "chinese",
-        "译名", "译文", "中文名", "翻译", "名称翻译",
+        "name_cn", "name_zh", "cn_name", "zh_name", "character_name_translation",
+        "translated_name", "name_translated",
+        "译名", "译文", "中文名", "翻译", "名称翻译", "角色译名", "中文译名",
     ),
     "aliases": (
         "aliases", "alias", "nickname", "nicknames", "aka",
@@ -74,7 +77,13 @@ _HEADER_SUGGESTIONS: dict[str, tuple[str, ...]] = {
 }
 
 _SPLIT_ALIAS_RE = re.compile(r"[,，、;|/]+")
-_CHARACTER_TYPE_TOKENS = ("角色", "人名", "人物", "character", "person", "npc", "hero")
+# 项目术语类型枚举为 角色|地名|组织|物品|术语；角色类别名按抽取侧 TYPE_HINTS 做精确匹配。
+_CHARACTER_TYPE_WHITELIST = frozenset({
+    "角色", "人名", "人物", "姓名",
+    "character", "person", "npc", "hero",
+    "male", "female",
+})
+_IMPORT_PROTECTED_FIELDS = frozenset({"id", "name", "enabled", "is_primary", "co_occurrence"})
 _SCALAR_CARD_FIELDS = (
     "name_translation",
     "identity",
@@ -91,34 +100,133 @@ def _normalize_header_token(value: str) -> str:
     return re.sub(r"[\s\-]+", "_", normalize_text(value).casefold()).strip("_")
 
 
+_TRANSLATION_HEADER_MARKERS: tuple[str, ...] = (
+    "translation", "translated", "translate",
+    "译名", "译文", "翻译", "中文名", "中文译", "角色译",
+)
+_TRANSLATION_HEADER_PARTS = frozenset({"cn", "zh", "chs", "cht", "chinese"})
+_EXCLUSIVE_IMPORT_FIELDS = frozenset(SUPPORTED_IMPORT_FIELDS)
+
+
+def _header_looks_like_translation(token: str) -> bool:
+    if any(marker in token for marker in _TRANSLATION_HEADER_MARKERS):
+        return True
+    parts = [part for part in token.split("_") if part]
+    return any(part in _TRANSLATION_HEADER_PARTS for part in parts)
+
+
+def _candidate_in_token(token: str, candidate: str) -> bool:
+    cand = _normalize_header_token(candidate)
+    if not cand or not token:
+        return False
+    if token == cand:
+        return True
+    if cand.isascii():
+        if len(cand) <= 2:
+            return cand in token.split("_")
+        return (
+            token.startswith(cand + "_")
+            or token.endswith("_" + cand)
+            or f"_{cand}_" in token
+        )
+    return len(cand) >= 2 and cand in token
+
+
+def _score_header_field(token: str) -> tuple[str, int, bool]:
+    """返回 (field, score, exact)。无把握时 field 为空。"""
+    exact_hits: list[tuple[int, str]] = []
+    for field, candidates in _HEADER_SUGGESTIONS.items():
+        norms = {_normalize_header_token(c) for c in candidates}
+        norms.add(field)
+        if token in norms:
+            exact_hits.append((len(token), field))
+    if exact_hits:
+        fields = {field for _, field in exact_hits}
+        if len(fields) == 1:
+            field = next(iter(fields))
+            if field == "name" and _header_looks_like_translation(token):
+                return "name_translation", 1000 + len(token), True
+            return field, 1000 + len(token), True
+        if "name_translation" in fields and _header_looks_like_translation(token):
+            return "name_translation", 1000 + len(token), True
+        if "name" in fields and not _header_looks_like_translation(token):
+            return "name", 1000 + len(token), True
+        return "", 0, False
+
+    hits: list[tuple[int, str]] = []
+    for field, candidates in _HEADER_SUGGESTIONS.items():
+        best = 0
+        for candidate in candidates:
+            if _candidate_in_token(token, candidate):
+                best = max(best, len(_normalize_header_token(candidate)))
+        if best:
+            hits.append((best, field))
+    if not hits:
+        return "", 0, False
+
+    best_len = max(length for length, _ in hits)
+    tied = [field for length, field in hits if length == best_len]
+    unique_fields = list(dict.fromkeys(tied))
+    if len(unique_fields) == 1:
+        field = unique_fields[0]
+        if field == "name" and _header_looks_like_translation(token):
+            return "name_translation", best_len, False
+        return field, best_len, False
+    if "name_translation" in unique_fields and _header_looks_like_translation(token):
+        return "name_translation", best_len, False
+    if set(unique_fields) <= {"name", "name_translation"}:
+        if _header_looks_like_translation(token):
+            return "name_translation", best_len, False
+        return "name", best_len, False
+    return "", 0, False
+
+
+def mapping_is_blank(mapping: Mapping[str, str] | None) -> bool:
+    """缺省、空对象或全部空值都视为未提供映射。"""
+    if mapping is None:
+        return True
+    return not any(normalize_text(value) for value in mapping.values())
+
+
+def resolve_column_mapping(
+    headers: Sequence[str],
+    mapping: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """前端未给有效映射时回退到自动建议。"""
+    if mapping_is_blank(mapping):
+        return suggest_column_mapping(headers)
+    return {str(key): str(value) for key, value in mapping.items()}
+
+
 def suggest_column_mapping(headers: Sequence[str]) -> dict[str, str]:
-    """根据表头名称自动建议列映射（header -> character field）。"""
-    mapping: dict[str, str] = {}
-    used_fields: set[str] = set()
-    for raw_header in headers:
+    """根据表头名称自动建议列映射（header -> character field）。
+
+    精确匹配优先；其余按最长候选做子串/别名匹配。名称与译名互斥，
+    同一字段只分配给一列。无把握的列不自动映射，留给前端手动选择。
+    """
+    scored: list[tuple[int, int, str, str]] = []
+    for index, raw_header in enumerate(headers):
         header = normalize_text(raw_header)
         if not header:
             continue
         token = _normalize_header_token(header)
-        matched_field = ""
-        # 优先精确匹配
-        for field, candidates in _HEADER_SUGGESTIONS.items():
-            if field in used_fields:
-                continue
-            if token in {_normalize_header_token(c) for c in candidates}:
-                matched_field = field
-                break
-        # 次选包含匹配
-        if not matched_field:
-            for field, candidates in _HEADER_SUGGESTIONS.items():
-                if field in used_fields:
-                    continue
-                if any(_normalize_header_token(c) in token for c in candidates if len(c) >= 2):
-                    matched_field = field
-                    break
-        if matched_field:
-            mapping[header] = matched_field
-            used_fields.add(matched_field)
+        field, score, exact = _score_header_field(token)
+        if not field:
+            continue
+        scored.append((1 if exact else 0, score, header, field))
+
+    scored.sort(key = lambda item: (-item[0], -item[1], item[2].casefold()))
+    mapping: dict[str, str] = {}
+    used_fields: set[str] = set()
+    assigned_headers: set[str] = set()
+    for _, _, header, field in scored:
+        if header in assigned_headers or field in used_fields:
+            continue
+        if field not in _EXCLUSIVE_IMPORT_FIELDS:
+            continue
+        mapping[header] = field
+        used_fields.add(field)
+        assigned_headers.add(header)
     return mapping
 
 
@@ -136,14 +244,39 @@ def parse_tabular_file(filename: str, content: bytes) -> tuple[list[str], list[l
     return _parse_csv_bytes(content, delimiter=",")
 
 
-def _parse_csv_bytes(content: bytes, *, delimiter: str = ",") -> tuple[list[str], list[list[str]]]:
-    text = ""
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
+def _decode_csv_bytes(content: bytes) -> str:
+    """按 BOM 识别 UTF-16，再回退到 utf-8 / gb18030 / latin-1。无法识别时抛错。"""
+    if not content:
+        return ""
+
+    encodings: list[str] = []
+    if content.startswith(b"\xff\xfe\x00\x00") or content.startswith(b"\x00\x00\xfe\xff"):
+        encodings.extend(("utf-8-sig", "utf-8", "gb18030", "latin-1"))
+    elif content.startswith(b"\xff\xfe"):
+        encodings.extend(("utf-16", "utf-16-le", "utf-16-be"))
+    elif content.startswith(b"\xfe\xff"):
+        encodings.extend(("utf-16", "utf-16-be", "utf-16-le"))
+    encodings.extend(("utf-8-sig", "utf-8", "gb18030", "latin-1"))
+
+    seen: set[str] = set()
+    for encoding in encodings:
+        if encoding in seen:
+            continue
+        seen.add(encoding)
         try:
             text = content.decode(encoding)
-            break
         except UnicodeDecodeError:
             continue
+        if "\x00" in text:
+            continue
+        if text.startswith("\ufeff"):
+            text = text.lstrip("\ufeff")
+        return text
+    raise ValueError("无法识别表格文件编码，请另存为 UTF-8 或带 BOM 的 UTF-16")
+
+
+def _parse_csv_bytes(content: bytes, *, delimiter: str = ",") -> tuple[list[str], list[list[str]]]:
+    text = _decode_csv_bytes(content)
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     raw_rows = [
         [normalize_text(cell) for cell in row]
@@ -316,6 +449,71 @@ def collect_sample_lines_for_names(
     return {k: v for k, v in samples.items() if v}
 
 
+def _header_to_field_map(
+    headers: Sequence[str],
+    mapping: Mapping[str, str],
+) -> dict[int, str]:
+    valid_fields = set(SUPPORTED_IMPORT_FIELDS)
+    header_to_field: dict[int, str] = {}
+    used_fields: set[str] = set()
+    for idx, header in enumerate(headers):
+        target = normalize_text(mapping.get(header, ""))
+        if target not in valid_fields or target in used_fields:
+            continue
+        header_to_field[idx] = target
+        used_fields.add(target)
+    return header_to_field
+
+
+def _card_from_tabular_row(
+    headers: Sequence[str],
+    row: Sequence[str],
+    header_to_field: Mapping[int, str],
+) -> dict[str, Any] | None:
+    card: dict[str, Any] = {}
+    extra_notes: list[str] = []
+    for idx, header in enumerate(headers):
+        val = normalize_text(row[idx]) if idx < len(row) else ""
+        if not val:
+            continue
+        field = header_to_field.get(idx, "")
+        if not field:
+            extra_notes.append(f"{header}: {val}")
+        elif field == "aliases":
+            card["aliases"] = _split_aliases(val)
+        elif field == "prompt_notes":
+            existing_note = normalize_text(card.get("prompt_notes", ""))
+            card["prompt_notes"] = f"{existing_note}\n{val}".strip() if existing_note else val
+        else:
+            card[field] = val
+
+    name = normalize_text(card.get("name", ""))
+    if not name:
+        return None
+    if extra_notes:
+        note_tail = " | ".join(extra_notes)
+        existing_note = normalize_text(card.get("prompt_notes", ""))
+        card["prompt_notes"] = f"{existing_note}\n{note_tail}".strip() if existing_note else note_tail
+    aliases = _split_aliases(card.get("aliases", []))
+    card["aliases"] = aliases
+    card["match_keywords"] = normalize_text_list([name] + aliases)
+    return normalize_character_card(card)
+
+
+def count_skipped_no_name_rows(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    mapping: Mapping[str, str] | None = None,
+) -> int:
+    """统计按当前映射无法得到角色名、因而不会生成角色卡的行数。"""
+    header_to_field = _header_to_field_map(headers, resolve_column_mapping(headers, mapping))
+    skipped = 0
+    for row in rows:
+        if _card_from_tabular_row(headers, row, header_to_field) is None:
+            skipped += 1
+    return skipped
+
+
 def build_cards_from_tabular(
     headers: Sequence[str],
     rows: Sequence[Sequence[str]],
@@ -323,47 +521,23 @@ def build_cards_from_tabular(
     *,
     items: Sequence[CacheItem] | None = None,
     project_root: str | Path | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """根据列映射将表格行转换为标准化角色卡列表；未映射非空列自动拼进 prompt_notes。"""
-    effective_mapping = dict(mapping) if mapping is not None else suggest_column_mapping(headers)
-    # 过滤掉无效目标字段
-    valid_fields = set(SUPPORTED_IMPORT_FIELDS)
-    header_to_field: dict[int, str] = {}
-    for idx, header in enumerate(headers):
-        target = normalize_text(effective_mapping.get(header, ""))
-        if target in valid_fields:
-            header_to_field[idx] = target
+    effective_mapping = resolve_column_mapping(headers, mapping)
+    header_to_field = _header_to_field_map(headers, effective_mapping)
 
     raw_cards: list[dict[str, Any]] = []
+    skipped_no_name = 0
     for row in rows:
-        card: dict[str, Any] = {}
-        extra_notes: list[str] = []
-        for idx, header in enumerate(headers):
-            val = normalize_text(row[idx]) if idx < len(row) else ""
-            if not val:
-                continue
-            field = header_to_field.get(idx, "")
-            if not field:
-                extra_notes.append(f"{header}: {val}")
-            elif field == "aliases":
-                card["aliases"] = _split_aliases(val)
-            elif field == "prompt_notes":
-                existing_note = normalize_text(card.get("prompt_notes", ""))
-                card["prompt_notes"] = f"{existing_note}\n{val}".strip() if existing_note else val
-            else:
-                card[field] = val
-
-        name = normalize_text(card.get("name", ""))
-        if not name:
+        card = _card_from_tabular_row(headers, row, header_to_field)
+        if card is None:
+            skipped_no_name += 1
             continue
-        if extra_notes:
-            note_tail = " | ".join(extra_notes)
-            existing_note = normalize_text(card.get("prompt_notes", ""))
-            card["prompt_notes"] = f"{existing_note}\n{note_tail}".strip() if existing_note else note_tail
-        aliases = _split_aliases(card.get("aliases", []))
-        card["aliases"] = aliases
-        card["match_keywords"] = normalize_text_list([name] + aliases)
-        raw_cards.append(normalize_character_card(card))
+        raw_cards.append(card)
+
+    if stats is not None:
+        stats["skipped_no_name"] = skipped_no_name
 
     # 尝试补充 sample_lines
     if raw_cards and (items or project_root):
@@ -387,7 +561,7 @@ def preview_tabular_import(
     """解析表格文件并返回表头、自动映射建议、前 10 行原始预览和角色卡预览。"""
     headers, rows = parse_tabular_file(filename, content)
     suggested = suggest_column_mapping(headers)
-    effective = dict(mapping) if mapping is not None else suggested
+    effective = resolve_column_mapping(headers, mapping)
     preview_slice = rows[:10]
     preview_rows = [
         {header: (row[idx] if idx < len(row) else "") for idx, header in enumerate(headers)}
@@ -403,15 +577,13 @@ def preview_tabular_import(
         "total_rows": len(rows),
         "preview_rows": preview_rows,
         "cards_preview": cards_preview,
+        "skipped_no_name": count_skipped_no_name_rows(headers, rows, effective),
     }
 
 
 def _is_character_glossary_entry(entry: Mapping[str, Any]) -> bool:
     item_type = normalize_text(entry.get("type", "")).casefold()
-    item_info = normalize_text(entry.get("info", "")).casefold()
-    item_comment = normalize_text(entry.get("comment", "")).casefold()
-    combined = f"{item_type} {item_info} {item_comment}"
-    return any(token in combined for token in _CHARACTER_TYPE_TOKENS)
+    return item_type in _CHARACTER_TYPE_WHITELIST
 
 
 def _card_identity_keys(card: Mapping[str, Any]) -> set[str]:
@@ -450,7 +622,9 @@ def build_cards_from_glossary(
 
     deduped: list[dict[str, Any]] = []
     seen_names: set[str] = set()
-    already_existing: list[str] = []
+    skipped_existing: list[str] = []
+    non_character_selected = 0
+    counted_selected: set[str] = set()
 
     for entry in glossary_entries or ():
         if not isinstance(entry, Mapping):
@@ -459,8 +633,13 @@ def build_cards_from_glossary(
         if not src:
             continue
         if selected_set is not None:
-            if src.casefold() not in selected_set:
+            folded_src = src.casefold()
+            if folded_src not in selected_set:
                 continue
+            if folded_src not in counted_selected:
+                counted_selected.add(folded_src)
+                if not _is_character_glossary_entry(entry):
+                    non_character_selected += 1
         else:
             if not _is_character_glossary_entry(entry):
                 continue
@@ -488,7 +667,7 @@ def build_cards_from_glossary(
             "enabled": True,
         })
         if f"name:{folded}" in existing_keys or any(f"name:{a.casefold()}" in existing_keys for a in aliases):
-            already_existing.append(src)
+            skipped_existing.append(src)
         deduped.append(card)
 
     if deduped and (items or project_root):
@@ -504,7 +683,8 @@ def build_cards_from_glossary(
 
     return {
         "drafts": deduped,
-        "already_existing": already_existing,
+        "skipped_existing": skipped_existing,
+        "non_character_selected": non_character_selected,
         "total": len(deduped),
     }
 
@@ -519,7 +699,7 @@ def apply_character_import(
 
     - merge：同名/同别名存在时，仅补全已有卡的空字段并并集列表字段，不覆盖已有非空字段；不存在则新增。
     - skip：同名/同别名存在时跳过，仅新增不存在的角色卡。
-    - overwrite：同名/同别名存在时以导入的非空字段覆盖并并集列表字段；不存在则新增。
+    - overwrite：同名/同别名存在时只覆盖导入卡原始出现过的内容字段；保留旧卡的 name、enabled、is_primary、co_occurrence。
     """
     base = normalize_character_cards(existing_cards)
     if not incoming_cards:
@@ -578,10 +758,10 @@ def apply_character_import(
             else:
                 skipped += 1
         else:
-            # overwrite：使用 merge_imported_character_cards 语义（只传非空字段以免清空未提供字段，同时覆盖已有冲突字段）
-            overlay = {"id": current["id"], "name": incoming["name"]}
+            # overwrite：只覆盖导入卡原始出现过的内容字段，运行态字段与既有名字保持不变。
+            overlay = {"id": current["id"], "name": current["name"]}
             for field in CHARACTER_FIELDS:
-                if field in ("id", "name"):
+                if field in _IMPORT_PROTECTED_FIELDS:
                     continue
                 if field in raw:
                     val = incoming.get(field)
@@ -594,7 +774,13 @@ def apply_character_import(
                     overlay[field] = val
             merged_single = merge_imported_character_cards([current], [overlay])
             if merged_single:
-                result[match_idx] = merged_single[0]
+                restored = dict(merged_single[0])
+                restored["id"] = current["id"]
+                restored["name"] = current["name"]
+                restored["enabled"] = current.get("enabled", True)
+                restored["is_primary"] = current.get("is_primary", False)
+                restored["co_occurrence"] = dict(current.get("co_occurrence") or {})
+                result[match_idx] = normalize_character_card(restored)
             updated += 1
 
     return normalize_character_cards(result), {"added": added, "updated": updated, "skipped": skipped}

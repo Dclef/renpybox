@@ -1116,3 +1116,79 @@ def restore_tl_snapshot(request: Request, body: SnapshotRestoreBody) -> dict:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         engine.release_status(Engine.Status.TESTING)
+
+
+@snapshot_router.post("/snapshots/restore-job")
+async def restore_tl_snapshot_job(request: Request, body: SnapshotRestoreBody) -> dict:
+    """异步回档指定快照，进度通过 job 查询。同步路由保持不变。"""
+    paths = _bound_paths(request.app.state.config)
+    selected = str(body.language or "").strip()
+    language = _safe_language(selected) if selected else ""
+    from module.Tool.TlBackupService import TlBackupError, restore_snapshot
+
+    engine = _acquire_engine()
+    manager = request.app.state.jobs
+    try:
+        job = manager.create("tl_snapshot_restore", cooperative_cancel=True)
+    except Exception:
+        engine.release_status(Engine.Status.TESTING)
+        raise
+    job.result = {
+        "snapshot_id": body.snapshot_id,
+        "language": language,
+        "message": "准备回档快照",
+        "worker_active": True,
+    }
+    loop = asyncio.get_running_loop()
+    project_root = paths.project_root
+
+    def publish(message_text: str, done: int, total: int) -> None:
+        if not isinstance(job.result, dict) or not job.result.get("worker_active"):
+            return
+        job.result["message"] = message_text
+        manager.progress(job.id, done=done, total=total)
+
+    def progress(message_text: str, done: int, total: int) -> None:
+        loop.call_soon_threadsafe(lambda: publish(message_text, done, total))
+
+    def run_restore() -> dict:
+        return restore_snapshot(project_root, language, body.snapshot_id, progress=progress)
+
+    async def worker(_: Job) -> dict:
+        try:
+            future = loop.run_in_executor(None, run_restore)
+            try:
+                result = await asyncio.shield(future)
+            except asyncio.CancelledError:
+                job.cancel_event.set()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(future)
+                raise
+            if isinstance(job.result, dict):
+                job.result.update(result)
+                restored_id = str(result.get("restored_id") or body.snapshot_id)
+                file_count = int(result.get("file_count") or 0)
+                job.result["message"] = f"已回档快照 {restored_id}（{file_count} 个文件）"
+            manager.progress(job.id, done=int(result.get("file_count") or 0), total=int(result.get("file_count") or 0) or 1)
+            return job.result
+        except TlBackupError as exc:
+            if isinstance(job.result, dict):
+                job.result["message"] = str(exc)
+            raise RuntimeError(str(exc)) from exc
+        except Exception as exc:
+            if isinstance(job.result, dict):
+                job.result["message"] = str(exc)
+            raise
+        finally:
+            if isinstance(job.result, dict):
+                job.result["worker_active"] = False
+            engine.release_status(Engine.Status.TESTING)
+
+    try:
+        await manager.run(job.id, worker)
+    except BaseException:
+        if isinstance(job.result, dict):
+            job.result["worker_active"] = False
+        engine.release_status(Engine.Status.TESTING)
+        raise
+    return {"job": job.snapshot()}

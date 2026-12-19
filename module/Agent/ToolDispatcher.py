@@ -592,6 +592,7 @@ class ToolDispatcher:
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("character_tools", "delete_character_card", self.config_loader),
+                requires_confirmation=True,
             ),
             "extract_characters_from_worldbook": ToolDef(
                 name="extract_characters_from_worldbook",
@@ -782,6 +783,7 @@ class ToolDispatcher:
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("harness_tools", "delete_glossary_entries", self.config_loader),
+                requires_confirmation=True,
             ),
             "list_preserve": ToolDef(
                 name="list_preserve",
@@ -823,6 +825,7 @@ class ToolDispatcher:
                     "additionalProperties": False,
                 },
                 handler=_lazy_tool_handler("harness_tools", "delete_preserve_entries", self.config_loader),
+                requires_confirmation=True,
             ),
             "scan_preserve_variables": ToolDef(
                 name="scan_preserve_variables",

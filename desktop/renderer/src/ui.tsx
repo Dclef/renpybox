@@ -294,6 +294,8 @@ export function Dialog(props: {
   extraText?: string;
   onConfirm?: () => void;
   onCancel: () => void;
+  confirmDisabled?: boolean;
+  extraDisabled?: boolean;
   /** 第三个按钮的独立回调；缺省时等同于取消（如「打开工作台」而不是「取消」）。 */
   onExtra?: () => void;
 }) {
@@ -307,6 +309,8 @@ export function Dialog(props: {
     onConfirm,
     onCancel,
     onExtra,
+    confirmDisabled = false,
+    extraDisabled = false,
   } = props;
   return (
     <Modal
@@ -322,8 +326,8 @@ export function Dialog(props: {
       footer={
         <div className="rb-dialog-actions">
           <Button onClick={onCancel}>{cancelText}</Button>
-          {extraText ? <Button onClick={onExtra ?? onCancel}>{extraText}</Button> : null}
-          {onConfirm ? <Button type="primary" autoFocus onClick={onConfirm}>{confirmText}</Button> : null}
+          {extraText ? <Button disabled={extraDisabled} onClick={onExtra ?? onCancel}>{extraText}</Button> : null}
+          {onConfirm ? <Button type="primary" autoFocus disabled={confirmDisabled} onClick={onConfirm}>{confirmText}</Button> : null}
         </div>
       }
     >

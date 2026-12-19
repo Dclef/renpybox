@@ -11,6 +11,7 @@ from module.Agent.AgentService import AgentService
 from module.Agent.ToolDispatcher import ToolDispatcher
 from module.Agent.types import AgentToolCall
 from module.Config import Config
+from module.Engine.LlmTrace import get_llm_trace_store
 from module.Engine.TaskRequester import TaskRequester
 
 
@@ -341,6 +342,7 @@ def test_rate_limit_backs_off_between_retries(monkeypatch) -> None:
     result = requester.request_tools(
         [{"role": "user", "content": "hi"}],
         list(ToolDispatcher().tools.values()),
+        record_trace=False,
     )
 
     assert len(attempts) == 2
@@ -376,6 +378,7 @@ def test_rate_limit_backoff_stops_immediately_on_cancel(monkeypatch) -> None:
     result = requester.request_tools(
         [{"role": "user", "content": "hi"}],
         list(ToolDispatcher().tools.values()),
+        record_trace=False,
     )
 
     assert result.success is False
@@ -408,12 +411,34 @@ def test_non_rate_limit_error_retries_without_sleep(monkeypatch) -> None:
     result = requester.request_tools(
         [{"role": "user", "content": "hi"}],
         list(ToolDispatcher().tools.values()),
+        record_trace=False,
     )
 
     assert len(attempts) == 2
     assert sleeps == []
     assert result.success is False
     assert result.error_code == "REQUEST_FAILED"
+
+
+def test_cancelled_request_warns_as_user_cancel() -> None:
+    """取消要留下一条 WARNING，原因固定为「用户取消」，不能和空响应混在一起。"""
+
+    requester = _requester()
+    requester.cancel_event.set()
+    get_llm_trace_store().clear()
+
+    result = requester.request_tools(
+        [{"role": "user", "content": "hi"}],
+        list(ToolDispatcher().tools.values()),
+    )
+
+    assert result.success is False
+    assert result.error_code == "CANCELLED"
+    traces = get_llm_trace_store().list_recent(caller="agent")
+    assert traces
+    assert traces[0].status == "warning"
+    assert traces[0].warning_reason == "用户取消"
+    get_llm_trace_store().clear()
 
 
 def test_is_rate_limited_recognizes_common_signals() -> None:

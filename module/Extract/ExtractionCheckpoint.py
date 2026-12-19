@@ -24,6 +24,8 @@ SCHEMA_VERSION = 1
 SEMANTICS_VERSION = 1  # Bump when decoder/grounding semantics change.
 MAX_BYTES = 32 * 1024 * 1024
 LOCK_TIMEOUT_SECONDS = 1.0
+CHECKPOINT_KEEP_DAYS = 30
+CHECKPOINT_KEEP_PER_SCOPE = 10
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 _CANDIDATE_FIELDS = ("src", "type", "evidence", "source", "line")
@@ -226,10 +228,84 @@ class ExtractionCheckpoint:
             except FileNotFoundError:
                 pass
 
+    def _checkpoint_stamp(self, path: Path) -> tuple[bool, float]:
+        try:
+            raw = path.read_bytes()
+            data = json.loads(raw)
+            complete = bool(isinstance(data, dict) and data.get("complete") is True)
+            updated = data.get("updated_at") if isinstance(data, dict) else None
+            stamp = float(updated) if isinstance(updated, (int, float)) and not isinstance(updated, bool) else path.stat().st_mtime
+            return complete, stamp
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            try:
+                return False, path.stat().st_mtime
+            except OSError:
+                return False, 0.0
+
+    def _cleanup_locked(self, *, keep_current: bool) -> None:
+        """删除已完成或超过 30 天的断点，同 scope 最多留 10 份。
+
+        调用方必须已经持有 checkpoint.lock。``keep_current=True`` 时不删
+        正在读写的当前文件，避免 begin 把尚未判定的损坏/完成记录提前抹掉。
+        """
+        directory = self.path.parent
+        if not directory.is_dir():
+            return
+        now = time.time()
+        max_age = CHECKPOINT_KEEP_DAYS * 86400
+        try:
+            current = self.path.resolve()
+        except OSError:
+            current = self.path
+        survivors: list[tuple[Path, bool, float, bool]] = []
+        try:
+            candidates = list(directory.glob("*.json"))
+        except OSError:
+            return
+        for path in candidates:
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            is_current = resolved == current
+            complete, stamp = self._checkpoint_stamp(path)
+            expired = stamp > 0 and (now - stamp) > max_age
+            protect_current = keep_current and is_current
+            if expired:
+                try:
+                    path.unlink()
+                except OSError:
+                    survivors.append((path, complete, stamp, is_current))
+                continue
+            if complete and not protect_current:
+                try:
+                    path.unlink()
+                except OSError:
+                    survivors.append((path, complete, stamp, is_current))
+                continue
+            survivors.append((path, complete, stamp, is_current))
+        if len(survivors) <= CHECKPOINT_KEEP_PER_SCOPE:
+            return
+        # 优先保留当前文件、未完成记录和更新时间更新的文件。
+        survivors.sort(key=lambda item: (0 if item[3] else 1, 0 if not item[1] else 1, -item[2]))
+        kept = 0
+        for path, _complete, _stamp, is_current in survivors:
+            if keep_current and is_current:
+                kept += 1
+                continue
+            if kept < CHECKPOINT_KEEP_PER_SCOPE:
+                kept += 1
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                continue
+
     def begin(self, *, resume: bool = True, force: bool = False) -> dict[int, list[dict[str, Any]]]:
         try:
             self._safe_root()
             with _file_lock(self.lock_path):
+                self._cleanup_locked(keep_current=True)
                 try:
                     data = self._read()
                 except CheckpointError as exc:
@@ -240,12 +316,14 @@ class ExtractionCheckpoint:
                     self.generation = data["generation"]
                     self.saved_count = len(data["successes"])
                     self.status = "resumed" if self.saved_count else "new"
+                    self._cleanup_locked(keep_current=True)
                     return {int(key): record["entries"] for key, record in data["successes"].items()}
                 self.generation = uuid.uuid4().hex
                 fresh = {"schema_version": SCHEMA_VERSION, "identity": self.identity,
                          "generation": self.generation, "chunk_keys": self.chunk_keys,
                          "complete": False, "successes": {}, "updated_at": time.time()}
                 self._write(fresh)
+                self._cleanup_locked(keep_current=True)
                 return {}
         except (OSError, ValueError, CheckpointError) as exc:
             self._diagnose(str(exc) if isinstance(exc, CheckpointError) else "io_error", disable=True)
@@ -328,12 +406,14 @@ class ExtractionCheckpoint:
             with _file_lock(self.lock_path):
                 data = self._current()
                 if len(data["successes"]) != len(self.chunk_keys):
+                    self._cleanup_locked(keep_current=True)
                     return
                 data["complete"] = True
                 data["updated_at"] = time.time()
                 self._write(data)
                 self.complete = True
                 self.status = "complete"
+                self._cleanup_locked(keep_current=False)
         except (OSError, ValueError, CheckpointError) as exc:
             self._diagnose(str(exc) if isinstance(exc, CheckpointError) else "io_error", disable=True)
 

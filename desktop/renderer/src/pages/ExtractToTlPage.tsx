@@ -1,8 +1,8 @@
 /** 抽取到 TL：对齐 Qt RenpyTranslationPage，走 /api/extract-to-tl。 */
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, Collapse, Form, Input, Modal, Progress, Select, Space, Tag } from 'antd';
+import { Button, Checkbox, Collapse, Form, Input, Progress, Select, Space } from 'antd';
 
-import { listTlSnapshots, request, restoreTlSnapshot, type TlSnapshotEntry } from '../api';
+import { listTlSnapshots, request, type TlSnapshotEntry } from '../api';
 import {
   extractToTlStatusPath,
   extractToTlStatusTone,
@@ -11,7 +11,9 @@ import {
 } from '../extractToTlView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
-import { Banner, Dialog, SettingsGroup } from '../ui';
+import { Banner, SettingsGroup } from '../ui';
+import { TlSnapshotModal } from './TlSnapshotModal';
+import { useTlSnapshotRestore } from './useTlSnapshotRestore';
 import {
   toolStatusText,
   useProjectToolJob,
@@ -70,7 +72,6 @@ export function ExtractToTlPage(props: { state: AppState }) {
   const [snapOpen, setSnapOpen] = useState(false);
   const [snapLoading, setSnapLoading] = useState(false);
   const [snapshots, setSnapshots] = useState<TlSnapshotEntry[]>([]);
-  const [restoringId, setRestoringId] = useState('');
   const [confirmSnapId, setConfirmSnapId] = useState('');
   const inPlace = state.settings?.values.renpy_incremental_in_place !== false;
   async function openSnapshots() {
@@ -86,18 +87,6 @@ export function ExtractToTlPage(props: { state: AppState }) {
       setSnapLoading(false);
     }
   }
-  async function handleRestoreSnapshot(snapshotId: string) {
-    setRestoringId(snapshotId);
-    try {
-      await restoreTlSnapshot(snapshotId, language.trim() || 'chinese');
-      state.pushToast('success', t('extract_tl_snapshot_restored').replace('{id}', snapshotId));
-      await openSnapshots();
-    } catch (failure) {
-      state.pushToast('error', failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setRestoringId('');
-    }
-  }
   const statusPath = useMemo(
     () => extractToTlStatusPath({ gameDir, language }),
     [gameDir, language],
@@ -106,6 +95,13 @@ export function ExtractToTlPage(props: { state: AppState }) {
   const { status, keyReady, job, result, active, error, cancelling, busy } = suite;
 
   const engineBusy = state.translation.engine_status !== 'IDLE' || state.translation.stop_barrier || state.translation.single_tasks;
+  const { restoringId, progress: restoreProgress, restore: handleRestoreSnapshot } = useTlSnapshotRestore({
+    language,
+    engineBusy,
+    t,
+    pushToast: (tone, text) => state.pushToast(tone, text),
+    refreshSnapshots: openSnapshots,
+  });
   const writeBlocked = busy || engineBusy || !keyReady || state.link !== 'open';
   // 编辑态不含 keyReady：轮询回包未到时 keyReady 短暂为 false，不能拿它禁用浏览/选择按钮
   const editBlocked = busy || engineBusy || state.link !== 'open';
@@ -317,45 +313,23 @@ export function ExtractToTlPage(props: { state: AppState }) {
                   {t('extract_tl_restore')}
                 </Button>
               </div>
-              <Modal open={snapOpen} onCancel={() => { if (!restoringId) { setConfirmSnapId(''); setSnapOpen(false); } }} footer={null} title={t('extract_tl_snapshots_title')} width={680}>
-                {snapLoading ? <p>…</p> : !snapshots.length ? <p>{t('extract_tl_snapshots_empty')}</p> : (
-                  <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 8 }}>
-                    {snapshots.map((snap) => {
-                      const rawBytes = Number(snap.total_bytes ?? snap.size_bytes ?? 0);
-                      const sizeKb = Number.isFinite(rawBytes) && rawBytes > 0 ? Math.max(1, Math.round(rawBytes / 1024)) : 0;
-                      const meta = t('extract_tl_snapshot_meta')
-                        .replace('{time}', snap.created_at)
-                        .replace('{files}', String(snap.file_count))
-                        .replace('{kb}', String(sizeKb));
-                      return (
-                        <li key={snap.snapshot_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 6, background: 'var(--rb-surface-subtle)' }}>
-                          <div>
-                            <div><strong>{snap.snapshot_id}</strong> <Tag>{snap.reason}</Tag></div>
-                            <small>{meta}</small>
-                          </div>
-                          <Button size="small" loading={restoringId === snap.snapshot_id} disabled={Boolean(restoringId) || engineBusy} onClick={() => setConfirmSnapId(snap.snapshot_id)}>
-                            {t('extract_tl_snapshot_restore')}
-                          </Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </Modal>
-              {confirmSnapId ? (
-                <Dialog
-                  title={t('extract_tl_snapshot_restore_confirm_title')}
-                  confirmText={t('extract_tl_snapshot_restore')}
-                  onCancel={() => setConfirmSnapId('')}
-                  onConfirm={() => {
-                    const target = confirmSnapId;
-                    setConfirmSnapId('');
-                    void handleRestoreSnapshot(target);
-                  }}
-                >
-                  {t('extract_tl_snapshot_restore_confirm_body').replace('{id}', confirmSnapId)}
-                </Dialog>
-              ) : null}
+              <TlSnapshotModal
+                open={snapOpen}
+                loading={snapLoading}
+                snapshots={snapshots}
+                restoringId={restoringId}
+                engineBusy={engineBusy}
+                confirmSnapId={confirmSnapId}
+                progress={restoreProgress}
+                t={t}
+                onClose={() => { setConfirmSnapId(''); setSnapOpen(false); }}
+                onAskRestore={setConfirmSnapId}
+                onCancelConfirm={() => setConfirmSnapId('')}
+                onConfirmRestore={(snapshotId) => {
+                  setConfirmSnapId('');
+                  void handleRestoreSnapshot(snapshotId);
+                }}
+              />
             </>
           ),
         }]}

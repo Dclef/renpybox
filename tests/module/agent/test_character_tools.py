@@ -6,6 +6,7 @@ from pathlib import Path
 
 from module.Agent.ToolDispatcher import ToolDispatcher
 from module.Config import Config
+from module.Engine.Engine import Engine
 from module.Engine.TaskRequester import TaskRequester
 from module.Engine.Translator.ProjectAssetsRepository import ProjectAssetsRepository
 
@@ -67,7 +68,9 @@ def test_character_card_crud_and_worldbook_tools(tmp_path, monkeypatch):
     assert wb_get.success and wb_get.data["worldbook_enabled"] is True
     assert "Soren" in wb_get.data["worldbook"]["setting_summary"]
 
-    deleted = dispatcher.execute("delete_character_card", {"identifier": "Bob"})
+    blocked = dispatcher.execute("delete_character_card", {"identifier": "Bob"})
+    assert not blocked.success and blocked.code == "CONFIRMATION_REQUIRED"
+    deleted = dispatcher.execute("delete_character_card", {"identifier": "Bob"}, confirmed=True)
     assert deleted.success and deleted.data["deleted_name"] == "Bob"
     assert len(repo.load().assets.character_cards) == 1
 
@@ -95,6 +98,7 @@ def test_worldbook_backfill_and_glossary_import_agent_tools(tmp_path, monkeypatc
     wb_ext = dispatcher.execute("extract_characters_from_worldbook", {"preview": False})
     assert wb_ext.success, wb_ext.message
     assert wb_ext.data["added"] == 2
+    assert Engine.get().get_status() == Engine.Status.IDLE
 
     dispatcher.execute(
         "upsert_glossary_entries",

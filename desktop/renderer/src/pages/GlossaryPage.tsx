@@ -5,7 +5,7 @@ import { Check, Copy, FileJson, FileSpreadsheet, FileText, Plus, Search } from '
 
 import { cancelJob, charactersFromGlossary, request } from '../api';
 import { DataSheet, type DataSheetEditTarget } from '../components/DataSheet';
-import { checkpointScanRequestBody, glossaryScanOutcome } from '../glossaryView.mjs';
+import { checkpointScanRequestBody, glossaryConvertDoneMessage, glossaryScanOutcome } from '../glossaryView.mjs';
 import { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } from '../glossarySelection.mjs';
 import { applyTranslate, translateSnapshotsMatch, translateTargetRows } from '../glossaryTranslate.mjs';
 import type { RowSelectionState } from '../glossarySelection.mjs';
@@ -201,6 +201,8 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
   const [pendingImport, setPendingImport] = useState<PendingImport>(null);
   const [importStrategy, setImportStrategy] = useState<ImportStrategy>('keep');
   const [pendingJob, setPendingJob] = useState<{ path: string; body: Record<string, unknown>; title: string; message: string } | null>(null);
+  const [convertPreview, setConvertPreview] = useState<{ payload: Record<string, unknown>; drafts: Array<Record<string, unknown>>; skipped: string[]; nonCharacter: number } | null>(null);
+  const [convertBusy, setConvertBusy] = useState(false);
   const [pendingTranslate, setPendingTranslate] = useState<{ mode: 'llm' | 'fast'; engine?: 'bing'; rows: TermRow[]; indices: number[]; title: string } | null>(null);
   const [editRequest, setEditRequest] = useState<DataSheetEditTarget | null>(null);
   const [job, setJob] = useState<LexiconJob | null>(null);
@@ -843,6 +845,11 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
             confirm: true,
             rows: rowsRef.current.map(toApiRow),
           }, previewText.title, previewText.confirm)}>{previewText.extract}</Button>
+          <Button data-testid="glossary-extract-names" disabled={editLocked || !snapshot} onClick={() => askJob('/api/lexicon/glossary/scan-characters', {
+            confirm: true,
+            character_only: true,
+            rows: rowsRef.current.map(toApiRow),
+          }, t('lexicon_scan_characters_title'), t('lexicon_scan_characters_body'))}>{t('lexicon_scan_characters')}</Button>
           <Button disabled={editLocked || !rows.length || translateTargets().rows.length === 0} onClick={() => {
             const targets = translateTargets();
             setPendingTranslate({ mode: 'llm', rows: targets.rows.map(toApiRow), indices: targets.indices, title: t('lexicon_translate_llm_title') });
@@ -851,20 +858,22 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
             const targets = translateTargets();
             setPendingTranslate({ mode: 'fast', engine: 'bing', rows: targets.rows.map(toApiRow), indices: targets.indices, title: t('lexicon_translate_fast_title') });
           }}>{t('lexicon_translate_fast')}</Button>
-          <Button data-testid="glossary-to-characters" disabled={editLocked || !rows.length} onClick={() => {
+          <Button data-testid="glossary-to-characters" disabled={editLocked || !rows.length || convertBusy} onClick={() => {
             const checkedRows = selection.checked.map((idx) => rowsRef.current[idx]).filter(Boolean);
             const payload = checkedRows.length
-              ? { preview: false, strategy: 'merge', entries: checkedRows.map(toApiRow), selected_srcs: checkedRows.map((r) => r.src) }
-              : { preview: false, strategy: 'merge', entries: rowsRef.current.map(toApiRow) };
+              ? { preview: true, strategy: 'merge', entries: checkedRows.map(toApiRow), selected_srcs: checkedRows.map((r) => r.src) }
+              : { preview: true, strategy: 'merge', entries: rowsRef.current.map(toApiRow) };
+            setConvertBusy(true);
             void charactersFromGlossary(payload).then((res) => {
-              const msg = t('lexicon_to_characters_done')
-                .replace('{added}', String(res.added ?? 0))
-                .replace('{updated}', String(res.updated ?? 0))
-                .replace('{skipped}', String(res.skipped ?? 0));
-              state.pushToast('success', msg);
+              setConvertPreview({
+                payload,
+                drafts: Array.isArray(res.drafts) ? res.drafts : [],
+                skipped: Array.isArray(res.skipped_existing) ? res.skipped_existing : [],
+                nonCharacter: Number(res.non_character_selected ?? 0) || 0,
+              });
             }).catch((err) => {
               state.pushToast('error', err instanceof Error ? err.message : String(err));
-            });
+            }).finally(() => setConvertBusy(false));
           }}>{t('lexicon_to_characters')}</Button>
           <Dropdown
             menu={{
@@ -1001,6 +1010,36 @@ export function GlossaryPage({ state, onDirtyChange, onNextStep, embedded = fals
               use_context: useContext,
             }, next.title, t('lexicon_translate_dialog_summary').replace('{count}', String(next.rows.length)));
           }} />
+      ) : null}
+      {convertPreview ? (
+        <Dialog
+          title={t('lexicon_to_characters_preview_title')}
+          confirmText={t('lexicon_to_characters')}
+          confirmDisabled={!convertPreview.drafts.length || convertBusy}
+          onCancel={() => { if (!convertBusy) setConvertPreview(null); }}
+          onConfirm={() => {
+            const next = convertPreview;
+            if (!next || convertBusy) return;
+            setConvertBusy(true);
+            void charactersFromGlossary({ ...next.payload, preview: false }).then((res) => {
+              state.pushToast('success', glossaryConvertDoneMessage(t('lexicon_to_characters_done'), t('lexicon_to_characters_non_character'), res));
+              setConvertPreview(null);
+            }).catch((err) => {
+              state.pushToast('error', err instanceof Error ? err.message : String(err));
+            }).finally(() => setConvertBusy(false));
+          }}
+        >
+          <p>{convertPreview.drafts.length ? t('lexicon_to_characters_preview_count').replace('{count}', String(convertPreview.drafts.length)) : t('lexicon_to_characters_preview_empty')}</p>
+          {convertPreview.skipped.length ? <p>{t('lexicon_to_characters_skipped_existing').replace('{names}', convertPreview.skipped.join(', '))}</p> : null}
+          {convertPreview.nonCharacter > 0 ? <p>{t('lexicon_to_characters_non_character').replace('{count}', String(convertPreview.nonCharacter))}</p> : null}
+          {convertPreview.drafts.length ? (
+            <ul style={{ maxHeight: 240, overflowY: 'auto', paddingLeft: 18, margin: '8px 0 0' }}>
+              {convertPreview.drafts.map((card, idx) => (
+                <li key={String(card.id ?? card.name ?? idx)}>{String(card.name ?? '')}{card.name_translation ? ` / ${String(card.name_translation)}` : ''}</li>
+              ))}
+            </ul>
+          ) : null}
+        </Dialog>
       ) : null}
       {pendingJob ? (
         <ExtractionScanDialog path={pendingJob.path} body={pendingJob.body} title={pendingJob.title} message={pendingJob.message}

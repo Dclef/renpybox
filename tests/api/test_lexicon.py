@@ -269,3 +269,32 @@ def test_scan_characters_uses_agent_channel(lexicon_app, monkeypatch):
     body = _finish(client, response.json()["job"]["id"])["result"]
     assert any(item.get("src") == "Eileen" for item in body.get("new_entries", []))
     assert captured["platform"]["model"] == "m"
+
+
+def test_estimate_candidates_requires_agent_platform(lexicon_app):
+    client, config, *_ = lexicon_app
+    config.agent_platform = -1
+    response = client.post("/api/lexicon/glossary/estimate-candidates", json={})
+    assert response.status_code == 400, response.text
+    detail = str(response.json().get("detail") or "")
+    assert "Agent" in detail or "接口" in detail
+
+    config.agent_platform = 0
+    config.platforms = [
+        {
+            "id": 0,
+            "name": "mock",
+            "api_format": "OpenAI",
+            "api_url": "http://127.0.0.1",
+            "api_key": "x",
+            "model": "m",
+        }
+    ]
+    ok = client.post("/api/lexicon/glossary/estimate-candidates", json={})
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["planned_chunks"] >= 1
+    assert "job" not in body
+    assert body["estimated_input_chars"] > 0
+    assert 0 < body["estimated_input_tokens"] <= int(body["estimated_input_chars"] * 1.35)
+    assert body["estimated_input_tokens"] >= body["estimated_input_chars"] // 4

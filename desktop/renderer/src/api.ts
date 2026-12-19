@@ -609,7 +609,10 @@ export function listLlmTraces(params?: { limit?: number; caller?: string; status
   if (params?.caller) query.set('caller', params.caller);
   if (params?.status) query.set('status', params.status);
   const qs = query.toString();
-  return request<{ traces: LlmTraceSummary[]; total: number }>(`/api/system/llm-traces${qs ? `?${qs}` : ''}`);
+  return request<{ items?: LlmTraceSummary[]; traces?: LlmTraceSummary[]; total: number }>(`/api/system/llm-traces${qs ? `?${qs}` : ''}`).then((data) => ({
+    traces: Array.isArray(data.items) ? data.items : (Array.isArray(data.traces) ? data.traces : []),
+    total: Number(data.total ?? 0) || 0,
+  }));
 }
 
 export function getLlmTrace(traceId: string): Promise<LlmTraceDetail> {
@@ -658,6 +661,13 @@ export function restoreTlSnapshot(snapshotId: string, language = ''): Promise<Re
   });
 }
 
+export function startRestoreTlSnapshot(snapshotId: string, language = ''): Promise<{ job: JobSnapshot }> {
+  return request<{ job: JobSnapshot }>('/api/extract/snapshots/restore-job', {
+    method: 'POST',
+    body: JSON.stringify({ snapshot_id: snapshotId, language }),
+  });
+}
+
 export function charactersFromWorldbook(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   return request<Record<string, unknown>>('/api/workbench/characters/from-worldbook', {
     method: 'POST',
@@ -665,14 +675,57 @@ export function charactersFromWorldbook(body: Record<string, unknown>): Promise<
   });
 }
 
-export function charactersFromGlossary(body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  return request<Record<string, unknown>>('/api/workbench/characters/from-glossary', {
+export interface CharactersFromGlossaryResult {
+  preview?: boolean;
+  drafts?: Array<Record<string, unknown>>;
+  skipped_existing?: string[];
+  non_character_selected?: number;
+  added?: number;
+  updated?: number;
+  skipped?: number;
+  [key: string]: unknown;
+}
+
+export function charactersFromGlossary(body: Record<string, unknown>): Promise<CharactersFromGlossaryResult> {
+  return request<CharactersFromGlossaryResult>('/api/workbench/characters/from-glossary', {
     method: 'POST',
     body: JSON.stringify(body),
   });
 }
 
-export async function importCharactersFile(formData: FormData): Promise<Record<string, unknown>> {
+export const CHARACTER_IMPORT_FIELDS = [
+  'name',
+  'name_translation',
+  'aliases',
+  'identity',
+  'personality',
+  'speech_style',
+  'faction',
+  'relationship_notes',
+  'prompt_notes',
+] as const;
+
+export type CharacterImportField = (typeof CHARACTER_IMPORT_FIELDS)[number];
+
+export interface CharacterImportFileResult {
+  preview?: boolean;
+  filename?: string;
+  headers?: string[];
+  supported_fields?: string[];
+  suggested_mapping?: Record<string, string>;
+  mapping?: Record<string, string>;
+  total_rows?: number;
+  preview_rows?: Array<Record<string, unknown>>;
+  cards_preview?: Array<Record<string, unknown>>;
+  skipped_no_name?: number;
+  imported_count?: number;
+  added?: number;
+  updated?: number;
+  skipped?: number;
+  [key: string]: unknown;
+}
+
+export async function importCharactersFile(formData: FormData): Promise<CharacterImportFileResult> {
   const res = await fetch(`${apiBase()}/api/workbench/characters/import-file`, {
     method: 'POST',
     body: formData,
@@ -687,5 +740,5 @@ export async function importCharactersFile(formData: FormData): Promise<Record<s
     }
     throw new ApiError(res.status, detail);
   }
-  return res.json();
+  return res.json() as Promise<CharacterImportFileResult>;
 }
