@@ -110,6 +110,10 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-20 v0.10.2:
+  - Agent settings gain a "Full access" toggle (`agent_full_access`, off by default): when enabled, write/delete/rollback/unpack and other confirmation-gated tools run without confirmation cards; `ask_user` questions still wait for an answer.
+  - Do-not-translate tl fallback again scans the full text of the current language (`tl/<lang>` and `<lang>_new`, including `old`, `new` and `translate python`); `ask_user` timeout is read live from config; the HTTP status / TTFT httpx hook is now fault-tolerant; the name extraction page notes that Agent extraction uses the saved glossary.
+
 - 2026-12-20 v0.10.1:
   - `read_translation_batch` adds a read-only review mode (`mode="review"`), and `translation_status` accepts `wait_seconds` to wait for progress changes instead of polling with extra model requests.
   - Agent messages now show how many times the context was auto-compressed; the record survives reopening a history session.
@@ -121,10 +125,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
   - Agent gains the `ask_user` tool: the model can ask the user a question with optional choices, and the turn continues after a skip or timeout (default 120s). Also new: a Continue button after hitting the iteration limit, input queueing while running, tool card durations and key arguments, live expanded thinking, the current plan step in the stage strip, per-round seconds, and generation-time tok/s.
   - Context estimation is calibrated from actual usage, and context-length errors trigger automatic compression and retry. Summary compaction now really works on the live path, and truncated tool results carry a structured OUTPUT_TRUNCATED marker.
   - `write_translation_batch` accepts a source fingerprint (`src_fp`) to prevent writing to the wrong row; the glossary flags case-conflict entries; LLM traces show TTFT, HTTP status and attempt number.
-
-- 2026-12-20 v0.9.20:
-  - Fixed Agent task plans leaking across sessions when creating, switching or deleting a session: a new session no longer shows the previous session's plan, each session keeps its own plan, and reopening a history session restores that session's plan.
-  - The external MCP server now reads its reported version from the version file at runtime instead of a hard-coded string.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 
