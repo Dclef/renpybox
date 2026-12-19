@@ -133,12 +133,6 @@ class AgentSessionStore:
             return None
         if not isinstance(payload, dict) or payload.get("schema_version") != SCHEMA_VERSION:
             return None
-        try:
-            from module.Agent.tools.harness_tools import import_plan_from_session_load
-
-            import_plan_from_session_load(session_id, payload)
-        except Exception:
-            pass
         return payload
 
     def delete(self, session_id: str) -> bool:

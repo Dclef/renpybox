@@ -38,6 +38,13 @@ def _readme_tool_names():
     return names
 
 
+def _repo_version():
+    raw = (ROOT / "version.txt").read_text(encoding="utf-8").strip().lstrip("\ufeff")
+    if raw[:1] in {"v", "V"}:
+        raw = raw[1:]
+    return raw.strip()
+
+
 def test_initialize_echoes_protocol_and_capabilities():
     server = mcp_server.RenpyBoxMcpServer(
         client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500))),
@@ -50,7 +57,10 @@ def test_initialize_echoes_protocol_and_capabilities():
         assert echoed["result"]["protocolVersion"] == "2024-11-05"
         assert echoed["result"]["capabilities"] == {"tools": {"listChanged": False}}
         assert echoed["result"]["serverInfo"]["name"] == "renpybox"
-        assert echoed["result"]["serverInfo"]["version"]
+        expected_version = _repo_version()
+        assert expected_version
+        assert echoed["result"]["serverInfo"]["version"] == expected_version
+        assert echoed["result"]["serverInfo"]["version"] != "0.9.18"
 
         defaulted = server.handle_message(_rpc("initialize", {"capabilities": {}}))
         assert defaulted["result"]["protocolVersion"] == "2025-06-18"
@@ -285,6 +295,7 @@ def test_stdio_subprocess_initialize_and_tools_list():
     assert init["jsonrpc"] == "2.0"
     assert init["id"] == 1
     assert init["result"]["protocolVersion"] == "2025-06-18"
+    assert init["result"]["serverInfo"]["version"] == _repo_version()
     assert listed["jsonrpc"] == "2.0"
     assert listed["id"] == 2
     assert [tool["name"] for tool in listed["result"]["tools"]] == _readme_tool_names()

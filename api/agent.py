@@ -172,6 +172,7 @@ class AgentSession:
             except Exception as exc:  # noqa: BLE001 - 清理失败不该挡住启动
                 LogManager.get().warning(f"Agent 会话清理失败：{exc}")
         self.session_id = uuid.uuid4().hex
+        self._bind_plan_session(self.session_id)
         self._created_at = time.time()
         self._lock = threading.Lock()
         self._revision = 0
@@ -343,6 +344,22 @@ class AgentSession:
         self._publish()
         return self.snapshot()
 
+    def _bind_plan_session(self, session_id: str) -> None:
+        try:
+            from module.Agent.tools.harness_tools import bind_agent_session
+
+            bind_agent_session(session_id)
+        except Exception as exc:  # noqa: BLE001 - 计划绑定失败不该挡住会话切换
+            LogManager.get().warning(f"Agent 计划会话绑定失败：{exc}")
+
+    def _apply_plan_session(self, session_id: str, payload: dict[str, Any] | None) -> None:
+        try:
+            from module.Agent.tools.harness_tools import apply_plan_from_session_load
+
+            apply_plan_from_session_load(session_id, payload)
+        except Exception as exc:  # noqa: BLE001 - 计划恢复失败不该挡住打开历史会话
+            LogManager.get().warning(f"Agent 计划恢复失败：{exc}")
+
     def _persist(self) -> None:
         """把当前会话写进历史；没有消息或没有配置存储时静默跳过。"""
         if self.store is None:
@@ -419,6 +436,7 @@ class AgentSession:
             self._persist()
             self.service.reset()
             self.session_id = uuid.uuid4().hex
+            self._bind_plan_session(self.session_id)
             self._created_at = time.time()
             self._messages = []
             self._confirmation = None
@@ -446,6 +464,7 @@ class AgentSession:
             self._persist()
             self.service.reset()
             self.session_id = str(payload.get("id") or session_id)
+            self._apply_plan_session(self.session_id, payload)
             self._created_at = float(payload.get("created_at") or time.time())
             messages = payload.get("messages")
             self._messages = copy.deepcopy(messages) if isinstance(messages, list) else []
@@ -488,6 +507,7 @@ class AgentSession:
             with self._lock:
                 self.service.reset()
                 self.session_id = uuid.uuid4().hex
+                self._bind_plan_session(self.session_id)
                 self._created_at = time.time()
                 self._messages = []
                 self._confirmation = None

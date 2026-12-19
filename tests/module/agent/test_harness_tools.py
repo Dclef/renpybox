@@ -419,6 +419,25 @@ def test_agent_plan_roundtrips_with_session_file(tmp_path, monkeypatch):
 
     loaded = store.load("plan01")
     assert loaded is not None
+    still_cleared = dispatcher.execute("get_app_workspace_state", {})
+    assert still_cleared.data["agent_plan"] == []
+    harness_tools_module.apply_plan_from_session_load("plan01", loaded)
     restored = dispatcher.execute("get_app_workspace_state", {})
     assert restored.data["agent_plan"][0]["title"] == "核对术语"
     assert restored.data["agent_plan"][0]["status"] == "in_progress"
+
+
+def test_bind_agent_session_hides_previous_session_plan(tmp_path, monkeypatch):
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    _project, config = _setup_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    harness_tools_module.bind_agent_session("session-a")
+    dispatcher.execute("update_agent_plan", {"steps": [{"title": "A 的计划", "status": "in_progress"}]})
+    visible = dispatcher.execute("get_app_workspace_state", {})
+    assert visible.data["agent_plan"][0]["title"] == "A 的计划"
+
+    harness_tools_module.bind_agent_session("session-b")
+    hidden = dispatcher.execute("get_app_workspace_state", {})
+    assert hidden.data["agent_plan"] == []

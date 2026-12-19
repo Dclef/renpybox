@@ -154,3 +154,30 @@ def test_legacy_session_without_stage_loads_fine(tmp_path: Path) -> None:
     assert payload.get("budget", {}) == {}
     assert payload.get("plan", []) == []
     assert payload.get("plan_project", "") == ""
+
+
+def test_load_does_not_mutate_plan_state(tmp_path: Path) -> None:
+    """读取会话文件只返回 JSON，不得改写内存中的当前计划。"""
+
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    harness_tools_module.bind_agent_session("abc123")
+    with harness_tools_module._PLAN_LOCK:
+        harness_tools_module._remember_plan_unlocked(
+            "__global__",
+            [{"id": "1", "title": "核对术语", "status": "in_progress", "note": ""}],
+        )
+    store = AgentSessionStore(tmp_path)
+    saved = store.save(session_id="abc123", messages=_messages())
+    assert saved is not None
+    assert saved["plan"][0]["title"] == "核对术语"
+
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    harness_tools_module.bind_agent_session("other")
+    payload = store.load("abc123")
+
+    assert payload is not None
+    assert payload["plan"][0]["title"] == "核对术语"
+    assert harness_tools_module._CURRENT_SESSION_ID == "other"
+    assert harness_tools_module._LATEST_PLAN == []
