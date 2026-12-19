@@ -595,6 +595,9 @@ export interface LlmTraceSummary {
   error_message: string;
   has_think: boolean;
   think_chars: number;
+  ttft_ms?: number | null;
+  http_status?: number | null;
+  attempt?: number;
 }
 
 export interface LlmTraceDetail extends LlmTraceSummary {

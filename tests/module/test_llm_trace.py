@@ -202,7 +202,11 @@ def test_success_logs_request_response_think_and_payload(llm_logs: _CaptureLog) 
     summary = done.to_summary()
     assert summary["has_think"] is True
     assert "chunk_preview" not in summary
+    assert summary["ttft_ms"] is None
+    assert summary["http_status"] is None
+    assert summary["attempt"] == 1
     assert done.to_detail()["chunk_preview"] == "发给模型的片段"
+    assert done.to_detail()["attempt"] == 1
 
 
 def test_think_log_truncates_and_zero_means_full(llm_logs: _CaptureLog) -> None:
@@ -415,6 +419,10 @@ def test_llm_trace_routes_list_filter_and_detail() -> None:
             assert payload["think"] == "术语思考"
             assert payload["response_text"] == "候选"
             assert payload["warning_reason"] == ""
+            assert payload["ttft_ms"] is None
+            assert payload["http_status"] is None
+            assert payload["attempt"] == 1
+            assert body["items"][0]["attempt"] == 1
     finally:
         store.clear()
 
@@ -883,3 +891,135 @@ def test_glossary_timeout_chunk_preserves_trace_id(monkeypatch: pytest.MonkeyPat
     finally:
         release.set()
         get_llm_trace_store().clear()
+
+
+def test_summary_detail_and_store_metrics_defaults_and_updates() -> None:
+    store = LlmTraceStore()
+    trace_id = store.begin(caller="agent", label="metrics", log=False)
+    running = store.get(trace_id)
+    assert running is not None
+    assert running.ttft_ms is None
+    assert running.http_status is None
+    assert running.attempt == 1
+
+    store.note_ttft(trace_id, 12.3456)
+    store.note_http_status(trace_id, 200)
+    store.note_attempt(trace_id, 2)
+    store.update_metrics("missing", ttft_ms=1, http_status=500, attempt=9)
+    store.note_ttft("missing", 3)
+    updated = store.get(trace_id)
+    assert updated is not None
+    assert updated.ttft_ms == 12.346
+    assert updated.http_status == 200
+    assert updated.attempt == 2
+
+    done = store.finish(trace_id, status="ok", response_text="ok", log=False)
+    assert done is not None
+    summary = done.to_summary()
+    detail = done.to_detail()
+    assert summary["ttft_ms"] == 12.346
+    assert summary["http_status"] == 200
+    assert summary["attempt"] == 2
+    assert detail["ttft_ms"] == 12.346
+    assert detail["http_status"] == 200
+    assert detail["attempt"] == 2
+
+    other = store.begin(caller="translate", log=False)
+    finished = store.finish(
+        other,
+        status="ok",
+        response_text="译文",
+        ttft_ms=8.5,
+        http_status=201,
+        attempt=3,
+        log=False,
+    )
+    assert finished is not None
+    assert finished.to_summary()["ttft_ms"] == 8.5
+    assert finished.to_detail()["http_status"] == 201
+    assert finished.attempt == 3
+
+
+def test_translate_trace_records_attempt_ttft_and_http_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_llm_trace_store().clear()
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+
+    class Stream:
+        status_code = 200
+
+        def __iter__(self):
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(
+                    finish_reason="stop",
+                    delta=SimpleNamespace(reasoning_content="想", content="译文"),
+                )],
+                usage=None,
+            )
+
+        def close(self) -> None:
+            return None
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kwargs: Stream())),
+    )
+    monkeypatch.setattr(TaskRequester, "get_client", classmethod(lambda cls, **_kwargs: client))
+    monkeypatch.setattr(requester, "generate_openai_args", lambda *args, **kwargs: {"model": "test-model", "messages": []})
+
+    result = requester.request([{"role": "user", "content": "Hello"}])
+    assert result[0] is False
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.attempt == 1
+    assert trace.http_status == 200
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
+    get_llm_trace_store().clear()
+
+
+def test_translate_retry_increments_attempt_and_keeps_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_llm_trace_store().clear()
+    clock = {"now": 0.0}
+    monkeypatch.setattr("module.Engine.TaskRequester.time.monotonic", lambda: clock["now"])
+    monkeypatch.setattr("module.Engine.TaskRequester.time.sleep", lambda seconds: clock.__setitem__("now", clock["now"] + float(seconds)))
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+    requester = TaskRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.OPENAI,
+            "model": "test-model",
+            "thinking": False,
+        },
+        0,
+    )
+    calls = {"n": 0}
+
+    def request_openai(messages, thinking_level, args, *, response_shape):
+        del messages, thinking_level, args, response_shape
+        calls["n"] += 1
+        if calls["n"] == 1:
+            error = RuntimeError("upstream")
+            error.status_code = 503
+            requester._record_request_failure(error)
+            return True, None, None, None, None
+        requester._note_http_status(200)
+        return False, "", "译文", 1, 1
+
+    monkeypatch.setattr(requester, "request_openai", request_openai)
+    monkeypatch.setattr(requester, "warning", lambda *args, **kwargs: None)
+    result = requester.request([{"role": "user", "content": "Hello"}])
+    assert result[0] is False
+    trace = get_llm_trace_store().list_recent(caller="translate")[0]
+    assert trace.attempt == 2
+    assert trace.http_status == 200
+    get_llm_trace_store().clear()

@@ -3,7 +3,8 @@ import { Button, Checkbox, Popover, Select } from 'antd';
 import { ArrowDown, Bot, History, ImagePlus, Plus, RefreshCw, ScrollText, Settings, Square } from 'lucide-react';
 import * as api from '../api';
 import { AgentMessageBody } from '../AgentMessageBody';
-import { budgetParts, isMachineApiFormat, languageFromTlPath, metricsParts, planProgress, planSteps, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../agentView.mjs';
+import { budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatToolSeconds, isMachineApiFormat, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../agentView.mjs';
+import type { AgentQueuedMessage } from '../agentView.mjs';
 import type { AgentImageRef, AgentSnapshot, AgentThinkingLevel } from '../types';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog } from '../ui';
@@ -287,7 +288,11 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const [showLatest, setShowLatest] = useState(false);
   const [dontAskUnpack, setDontAskUnpack] = useState(false);
   const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<AgentQueuedMessage[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [thinkingOpen, setThinkingOpen] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(() => Date.now());
+  const queueSendLock = useRef(false);
   const autoConfirmedRef = useRef('');
   // 运行中点「新建任务」：先停止，等会话回到 idle 再清空（对齐 Qt5 _reset_after_worker）。
   const resetAfterStopRef = useRef(false);
@@ -377,7 +382,7 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   };
   const connected = state.link === 'open';
   const busy = session !== null && session.status !== 'idle';
-  stopAgentRef.current = () => { void perform(api.stopAgent); };
+  stopAgentRef.current = () => { setQueuePaused(true); void perform(api.stopAgent); };
   const reportCopyError = useCallback((message: string) => {
     state.pushToast('error', message);
   }, [state]);
@@ -392,14 +397,30 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
   const thinking = (['OFF', 'LOW', 'MEDIUM', 'HIGH', 'MAX'].includes(thinkingValue) ? thinkingValue : 'OFF') as AgentThinkingLevel;
   const platformId = Number(values.agent_platform ?? -1);
   const platform = platforms.find(entry => entry.id === platformId);
-  const canSend = connected && session !== null && !loadError && !!platform && !busy && !pending && !state.saving && (!!draft.trim() || attachments.length > 0);
+  const hasComposerContent = !!draft.trim() || attachments.length > 0;
+  const canSend = connected && session !== null && !loadError && !!platform && !busy && !pending && !state.saving && hasComposerContent;
+  const canQueue = connected && session !== null && !loadError && !!platform && busy && session.status !== 'stopping' && !pending && !state.saving && hasComposerContent;
+  const canSubmit = canSend || canQueue;
   const canOnekey = connected && session !== null && !loadError && !!platform && !busy && !pending && !state.saving;
   const send = async (text?: string) => {
     const typed = (typeof text === 'string' ? text : draft).trim();
     const queued = attachments;
     const content = typed || (queued.length > 0 ? t('agent_page_image_only_message') : '');
-    if (!connected || session === null || loadError || !platform || busy || pending || state.saving || !content) return;
+    if (!connected || session === null || loadError || !platform || pending || state.saving || !content) return;
+    if (busy) {
+      if (session.status === 'stopping') return;
+      setQueuedMessages(current => enqueueAgentMessage(current, {
+        id: `${Date.now()}-${current.length}`,
+        text: content,
+        attachments: queued,
+      }));
+      setDraft('');
+      setAttachments([]);
+      inputRef.current?.focus();
+      return;
+    }
     followRef.current = true;
+    setQueuePaused(false);
     const sent = await perform(() => api.sendAgentMessage(content, thinking, queued.map(item => item.path)));
     if (sent && mountedRef.current) { setDraft(''); setAttachments([]); inputRef.current?.focus(); }
   };
@@ -454,6 +475,8 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
 
   const startNewTask = () => {
     setResetDialog(false);
+    setQueuedMessages([]);
+    setQueuePaused(false);
     if (!busy) { void perform(api.resetAgent); return; }
     resetAfterStopRef.current = true;
     if (session?.status === 'stopping') return;
@@ -513,7 +536,12 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
     // 运行中切换会话会让当前任务无处落盘，先阻止而不是静默丢弃。
     if (busy) return;
     const opened = await perform(() => api.openAgentSession(target.id));
-    if (opened) { setHistoryOpen(false); followRef.current = true; }
+    if (opened) {
+      setHistoryOpen(false);
+      followRef.current = true;
+      setQueuedMessages([]);
+      setQueuePaused(false);
+    }
   };
 
   const removeHistory = async (target: api.AgentSessionSummary) => {
@@ -598,8 +626,20 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
     ? clampPercent(runningProgress.percent)
     : null;
   const stageDetail = runningProgress?.detail ?? '';
-  const showStageStrip = Boolean(session && session.status !== 'idle' && (stageLabelKey || stagePercent !== null || stageDetail));
+  const currentPlanStep = planCurrentStep(latestPlanSteps(session?.messages));
+  const showStageStrip = Boolean(
+    session && (
+      (session.status !== 'idle' && (stageLabelKey || stagePercent !== null || stageDetail))
+      || currentPlanStep
+    ),
+  );
   const metrics = metricsParts(session?.metrics);
+  const lastAssistant = latestAssistantMessage(session?.messages);
+  const showContinue = canContinueAfterMaxIterations({
+    sessionStatus: session?.status,
+    connected,
+    message: lastAssistant,
+  });
   // 状态栏只在有数据时出现：还没跑过任务就不该显示「0 轮 0 步」。
   const showMetricsStrip = metrics.hasData;
 
@@ -630,6 +670,34 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
     window.addEventListener('keydown', onKeyDown);
     return () => { window.removeEventListener('keydown', onKeyDown); };
   }, [canEscStop]);
+
+  useEffect(() => {
+    setQueuedMessages([]);
+    setQueuePaused(false);
+  }, [session?.session_id]);
+
+  useEffect(() => {
+    if (!canAutoSendQueuedMessage({
+      connected,
+      sessionStatus: session?.status,
+      confirmation,
+      pending,
+      paused: queuePaused,
+      queueLength: queuedMessages.length,
+    })) return;
+    if (queueSendLock.current || !platform || loadError || state.saving) return;
+    const { next, rest } = dequeueAgentMessage(queuedMessages);
+    if (!next) return;
+    queueSendLock.current = true;
+    const content = next.text || (next.attachments.length ? t('agent_page_image_only_message') : '');
+    const paths = next.attachments
+      .map(item => (item && typeof item === 'object' && 'path' in item ? String((item as AgentAttachment).path) : ''))
+      .filter(Boolean);
+    void perform(() => api.sendAgentMessage(content, thinking, paths)).then(sent => {
+      if (sent && mountedRef.current) setQueuedMessages(rest);
+      queueSendLock.current = false;
+    });
+  }, [connected, session?.status, confirmation, pending, queuePaused, queuedMessages, platform, loadError, state.saving, thinking, t]);
 
   let latestPlanKey = '';
   if (session?.messages.length) {
@@ -838,7 +906,14 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                   {label ? <span className="agent-message-status" data-status={message.status}>{label}</span> : null}
                 </div>
                 {message.reasoning ? (
-                  <details className="agent-detail">
+                  <details
+                    className="agent-detail"
+                    open={thinkingOpen[message.id] ?? message.status === 'running'}
+                    onToggle={event => {
+                      const nextOpen = event.currentTarget.open;
+                      setThinkingOpen(current => current[message.id] === nextOpen ? current : { ...current, [message.id]: nextOpen });
+                    }}
+                  >
                     <summary>{t('agent_page_thinking_process')}</summary>
                     <div className="agent-plain-text">{message.reasoning}</div>
                   </details>
@@ -867,6 +942,9 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                             <span className="agent-tool-name" title={tool.name}>{TOOL_NAMES[tool.name] ? t(TOOL_NAMES[tool.name]) : tool.name}</span>
                             <span className="agent-tool-meta">
                               <span className="agent-plan-progress">{progress.done}/{progress.total}</span>
+                              {(info.tone === 'done' || info.tone === 'failed') && formatToolSeconds(tool.seconds) ? (
+                                <span className="agent-tool-seconds">{formatToolSeconds(tool.seconds)}</span>
+                              ) : null}
                               <span className="agent-tool-status">{t(info.key)}</span>
                             </span>
                           </summary>
@@ -892,8 +970,18 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                     {/* 失败时默认展开，让错误原因直接可见；其余状态折叠，点击查看参数和结果。 */}
                     <details className="agent-detail agent-tool" data-status={info.tone} open={info.tone === 'failed'}>
                       <summary>
-                        <span className="agent-tool-name" title={tool.name}>{TOOL_NAMES[tool.name] ? t(TOOL_NAMES[tool.name]) : tool.name}</span>
-                        <span className="agent-tool-status">{t(info.key)}</span>
+                        <span className="agent-tool-heading">
+                          <span className="agent-tool-name" title={tool.name}>{TOOL_NAMES[tool.name] ? t(TOOL_NAMES[tool.name]) : tool.name}</span>
+                          {toolArgSummary(tool.arguments) ? (
+                            <span className="agent-tool-arg-summary" title={toolArgSummary(tool.arguments)}>{toolArgSummary(tool.arguments)}</span>
+                          ) : null}
+                        </span>
+                        <span className="agent-tool-meta">
+                          {(info.tone === 'done' || info.tone === 'failed') && formatToolSeconds(tool.seconds) ? (
+                            <span className="agent-tool-seconds">{formatToolSeconds(tool.seconds)}</span>
+                          ) : null}
+                          <span className="agent-tool-status">{t(info.key)}</span>
+                        </span>
                       </summary>
                       {tool.message ? <p className="agent-tool-message">{tool.message}</p> : null}
                       {tool.status === 'running' && tool.progress ? (
@@ -934,6 +1022,17 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
                 ) : null}
                 {/* 主动停止/拒绝属于正常结束（Qt5 不追加错误条），用中性色提示，失败才用错误色。 */}
                 {message.error ? <div className="agent-message-error" role="status" data-tone={message.status === 'cancelled' ? 'cancelled' : 'failed'}>{message.error}</div> : null}
+                {showContinue && lastAssistant && message.id === lastAssistant.id ? (
+                  <Button
+                    type="primary"
+                    size="small"
+                    className="agent-continue"
+                    disabled={!connected || busy || pending || !platform || Boolean(loadError)}
+                    onClick={() => { void send(t('agent_page_continue_prompt')); }}
+                  >
+                    {t('agent_page_continue')}
+                  </Button>
+                ) : null}
                 {message.role === 'assistant' && message.content ? (
                   <button
                     type="button"
@@ -968,6 +1067,11 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
           {stagePercent !== null ? <span className="agent-stage-percent">{Math.round(stagePercent)}%</span> : null}
           {stagePercent !== null ? <ProgressTrack percent={stagePercent} label={t('agent_page_stage_strip')} /> : null}
           {stageDetail ? <span className="agent-stage-detail" title={stageDetail}>{stageDetail}</span> : null}
+          {currentPlanStep ? (
+            <span className="agent-stage-plan" title={currentPlanStep.title}>
+              {t('agent_page_plan_current_step').replace('{title}', currentPlanStep.title || '')}
+            </span>
+          ) : null}
         </div>
       ) : null}
 
@@ -983,6 +1087,11 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
           {metrics.tokensPerSecond > 0 ? (
             <span className="agent-metrics-item">
               {t('agent_page_metrics_throughput').replace('{speed}', String(Math.round(metrics.tokensPerSecond)))}
+            </span>
+          ) : null}
+          {metrics.lastRoundSeconds > 0 ? (
+            <span className="agent-metrics-item">
+              {t('agent_page_metrics_last_round').replace('{seconds}', formatToolSeconds(metrics.lastRoundSeconds).replace(/s$/, ''))}
             </span>
           ) : null}
           {metrics.requests > 0 ? (
@@ -1069,6 +1178,26 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
           void uploadDroppedFiles(files);
         }}
       >
+        {queuedMessages.length ? (
+          <div className="agent-queue" role="status">
+            <div className="agent-queue-head">
+              <strong>{t('agent_page_queue_count').replace('{count}', String(queuedMessages.length))}</strong>
+              {queuePaused ? <span>{t('agent_page_queue_paused')}</span> : null}
+              <Button type="link" size="small" onClick={() => setQueuedMessages([])}>{t('agent_page_queue_clear')}</Button>
+              {queuePaused && session?.status === 'idle' ? (
+                <Button type="link" size="small" onClick={() => setQueuePaused(false)}>{t('agent_page_queue_resume')}</Button>
+              ) : null}
+            </div>
+            {queuedMessages.map(item => (
+              <div className="agent-queue-row" key={item.id}>
+                <span title={item.text}>{item.text || t('agent_page_image_only_message')}</span>
+                <Button type="text" size="small" onClick={() => setQueuedMessages(current => removeQueuedAgentMessage(current, item.id))}>
+                  {t('agent_page_queue_remove')}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {attachments.length && session ? (
           <div className="agent-attachments">
             {attachments.map(item => (
@@ -1124,13 +1253,20 @@ export function AgentPage(props: { state: AppState; onOpenPlatforms: () => void 
               {t('agent_page_attach_image')}
             </Button>
             {busy ? (
-              <Button type="default" disabled={!connected || pending || session?.status === 'stopping'} onClick={() => void perform(api.stopAgent)} icon={<Square size={14} strokeWidth={1.75} />}>
+              <Button
+                type="default"
+                disabled={!connected || pending || session?.status === 'stopping'}
+                onClick={() => {
+                  setQueuePaused(true);
+                  void perform(api.stopAgent);
+                }}
+                icon={<Square size={14} strokeWidth={1.75} />}
+              >
                 {t('agent_page_stop')}</Button>
-            ) : (
-              <Button htmlType="submit" disabled={!canSend}>
-                {pending ? t('agent_page_sending') : t('agent_page_send')}
-              </Button>
-            )}
+            ) : null}
+            <Button htmlType="submit" disabled={!canSubmit}>
+              {pending ? t('agent_page_sending') : busy ? t('agent_page_queue') : t('agent_page_send')}
+            </Button>
           </span>
         </div>
       </form>

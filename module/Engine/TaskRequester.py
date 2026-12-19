@@ -340,6 +340,7 @@ class TaskRequester(Base):
         self.last_request_metrics: dict[str, object] = {}
         self.last_finish_reason = ""
         self._agent_requester = None
+        self._llm_trace_id = ""
 
     def request_tools(
         self,
@@ -363,6 +364,30 @@ class TaskRequester(Base):
         return self._agent_requester.request_tools(
             messages,
             tools,
+            on_text_delta=on_text_delta,
+            on_reasoning_delta=on_reasoning_delta,
+        )
+
+    def request_text(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        on_text_delta=None,
+        on_reasoning_delta=None,
+    ):
+        """调用与翻译请求隔离的纯文本通道，供上下文摘要使用。"""
+        from module.Agent.AgentRequester import AgentRequester
+
+        if self._agent_requester is None:
+            self._agent_requester = AgentRequester(
+                self.config,
+                self.platform,
+                thinking_level=self.thinking_level,
+            )
+        if on_text_delta is None and on_reasoning_delta is None:
+            return self._agent_requester.request_text(messages)
+        return self._agent_requester.request_text(
+            messages,
             on_text_delta=on_text_delta,
             on_reasoning_delta=on_reasoning_delta,
         )
@@ -685,6 +710,111 @@ class TaskRequester(Base):
             parts.append(f"{role}: {content}" if role else content)
         return "\n".join(parts)
 
+    def _ensure_request_metrics(self) -> dict[str, object]:
+        metrics = getattr(self, "last_request_metrics", None)
+        if not isinstance(metrics, dict):
+            self.last_request_metrics = {}
+        return self.last_request_metrics
+
+    def _push_trace_metrics(self, **fields: Any) -> None:
+        trace_id = str(getattr(self, "_llm_trace_id", "") or "")
+        if not trace_id:
+            return
+        try:
+            from module.Engine.LlmTrace import get_llm_trace_store
+
+            get_llm_trace_store().update_metrics(trace_id, **fields)
+        except Exception:
+            return
+
+    def _note_http_status(self, status: Any) -> None:
+        try:
+            value = int(status)
+        except (TypeError, ValueError):
+            return
+        if value < 100 or value > 599:
+            return
+        metrics = self._ensure_request_metrics()
+        metrics["http_status"] = value
+        metrics["http_observation_supported"] = True
+        self._push_trace_metrics(http_status=value)
+
+    def _http_status_from(self, value: Any) -> int | None:
+        seen: set[int] = set()
+        current = value
+        for _ in range(4):
+            if current is None:
+                return None
+            marker = id(current)
+            if marker in seen:
+                return None
+            seen.add(marker)
+            for name in ("status_code", "status"):
+                raw = getattr(current, name, None)
+                if raw is None and isinstance(current, dict):
+                    raw = current.get(name)
+                try:
+                    status = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 100 <= status <= 599:
+                    return status
+            current = (
+                getattr(current, "response", None)
+                or getattr(current, "_response", None)
+                or getattr(current, "http_response", None)
+            )
+        return None
+
+    def _note_http_from(self, value: Any) -> None:
+        status = self._http_status_from(value)
+        if status is not None:
+            self._note_http_status(status)
+
+    def _begin_attempt_metrics(self) -> None:
+        metrics = self._ensure_request_metrics()
+        metrics["attempt_started_at"] = time.perf_counter()
+        metrics["_ttft_noted"] = False
+
+    def _note_first_token(self) -> None:
+        metrics = self._ensure_request_metrics()
+        if metrics.get("_ttft_noted"):
+            return
+        started = metrics.get("attempt_started_at")
+        if not isinstance(started, (int, float)):
+            started = metrics.get("logical_started_at")
+        if not isinstance(started, (int, float)):
+            return
+        ms = round(max(0.0, (time.perf_counter() - float(started)) * 1000), 3)
+        samples = list(metrics.get("first_content_ms_samples") or [])
+        samples.append(ms)
+        metrics["first_content_ms_samples"] = samples
+        metrics["_ttft_noted"] = True
+        self._push_trace_metrics(ttft_ms=ms)
+
+    def _trace_metrics_snapshot(self, elapsed_s: float, *, success: bool) -> dict[str, Any]:
+        metrics = self._ensure_request_metrics()
+        attempt = metrics.get("provider_attempt_count", 1)
+        try:
+            attempt_n = max(1, int(attempt))
+        except (TypeError, ValueError):
+            attempt_n = 1
+        samples = metrics.get("first_content_ms_samples") or []
+        ttft = None
+        if isinstance(samples, list) and samples:
+            try:
+                ttft = float(samples[-1])
+            except (TypeError, ValueError):
+                ttft = None
+        elif success:
+            ttft = round(max(0.0, float(elapsed_s) * 1000), 3)
+        status = metrics.get("http_status")
+        try:
+            status_n = int(status) if status is not None else None
+        except (TypeError, ValueError):
+            status_n = None
+        return {"ttft_ms": ttft, "http_status": status_n, "attempt": attempt_n}
+
     def _translate_error_summary(self) -> str:
         text = " ".join(str(getattr(self, "last_error_message", "") or "").split())
         if len(text) > 300:
@@ -798,6 +928,10 @@ class TaskRequester(Base):
                 status = "warning"
                 warning_reason = "空响应"
                 empty_response = True
+            metrics = self._trace_metrics_snapshot(
+                elapsed_s,
+                success = not failed and not cancelled and skip is False,
+            )
             get_llm_trace_store().finish(
                 trace_id,
                 status = status,
@@ -810,6 +944,9 @@ class TaskRequester(Base):
                 warning_reason = warning_reason,
                 error_message = error_message,
                 elapsed_s = elapsed_s,
+                ttft_ms = metrics.get("ttft_ms"),
+                http_status = metrics.get("http_status"),
+                attempt = metrics.get("attempt"),
                 empty_response = empty_response,
                 upstream_error = upstream_error,
                 config = getattr(self, "config", None),
@@ -867,7 +1004,9 @@ class TaskRequester(Base):
         }
         self.last_error_message = ""
         self.last_finish_reason = ""
+        self.last_request_metrics["logical_started_at"] = request_started_at
         trace_id = self._begin_translate_trace(messages)
+        self._llm_trace_id = trace_id
         trace_closed = False
 
         def mark_outcome(*, failed: bool = False, cancelled: bool = False) -> None:
@@ -903,6 +1042,7 @@ class TaskRequester(Base):
                     cancelled = cancelled,
                     elapsed_s = time.perf_counter() - request_started_at,
                 )
+            self._llm_trace_id = ""
             return result
 
         # 添加请求入口日志
@@ -977,6 +1117,8 @@ class TaskRequester(Base):
             try:
                 provider_started_at = time.perf_counter()
                 self.last_request_metrics["provider_attempt_count"] = int(self.last_request_metrics.get("provider_attempt_count", 0)) + 1
+                self._push_trace_metrics(attempt=int(self.last_request_metrics["provider_attempt_count"]))
+                self._begin_attempt_metrics()
                 try:
                     last_result = dispatch()
                 finally:
@@ -1085,6 +1227,9 @@ class TaskRequester(Base):
             return
         hint = self._free_translation_quota_hint(exc)
         self.last_error_message = f"{hint}\n{exc}" if hint else str(exc)
+        self._note_http_from(exc)
+        if self._ensure_request_metrics().get("http_status") is None:
+            self._note_http_from(getattr(exc, "response", None))
         self._recover_closed_cached_client(exc, client = client, key = key)
         message = Localizer.get().log_task_fail
         self.error(f"{message} {hint}" if hint else message, exc)
@@ -1171,6 +1316,8 @@ class TaskRequester(Base):
 
             # 流式请求
             stream = client.chat.completions.create(**sakura_args)
+            self._note_http_from(stream)
+            self._begin_attempt_metrics()
 
             response_think_parts: list[str] = []
             response_result_parts: list[str] = []
@@ -1201,11 +1348,13 @@ class TaskRequester(Base):
 
                 reasoning = getattr(delta, 'reasoning_content', None)
                 if isinstance(reasoning, str) and reasoning:
+                    self._note_first_token()
                     response_think_parts.append(reasoning)
                     LiveActivity.append('think', reasoning)
 
                 content = getattr(delta, 'content', None)
                 if isinstance(content, str) and content:
+                    self._note_first_token()
                     response_result_parts.append(content)
                     LiveActivity.append('content', content)
                     if detector.feed(content):
@@ -1357,6 +1506,8 @@ class TaskRequester(Base):
 
             # 流式请求
             stream = client.chat.completions.create(**openai_args)
+            self._note_http_from(stream)
+            self._begin_attempt_metrics()
 
             response_think_parts: list[str] = []
             response_result_parts: list[str] = []
@@ -1389,12 +1540,14 @@ class TaskRequester(Base):
                 # reasoning_content（思考内容）
                 reasoning = getattr(delta, 'reasoning_content', None)
                 if isinstance(reasoning, str) and reasoning:
+                    self._note_first_token()
                     response_think_parts.append(reasoning)
                     LiveActivity.append('think', reasoning)
 
                 # content（正文内容）
                 content = getattr(delta, 'content', None)
                 if isinstance(content, str) and content:
+                    self._note_first_token()
                     response_result_parts.append(content)
                     LiveActivity.append('content', content)
                     # 退化检测
@@ -1597,6 +1750,8 @@ class TaskRequester(Base):
 
             # 流式请求
             stream = client.models.generate_content_stream(**google_args)
+            self._note_http_from(stream)
+            self._begin_attempt_metrics()
 
             response_think_parts: list[str] = []
             response_result_parts: list[str] = []
@@ -1645,6 +1800,7 @@ class TaskRequester(Base):
                     text = getattr(part, 'text', None)
                     if not isinstance(text, str) or not text:
                         continue
+                    self._note_first_token()
                     if getattr(part, 'thought', False):
                         response_think_parts.append(text)
                     else:
@@ -1751,6 +1907,8 @@ class TaskRequester(Base):
             response_result_parts: list[str] = []
 
             with client.messages.stream(**anthropic_args) as stream:
+                self._note_http_from(stream)
+                self._begin_attempt_metrics()
                 for text in stream.text_stream:
                     # 用户中断检测
                     if __class__.is_cancel_requested():
@@ -1759,6 +1917,7 @@ class TaskRequester(Base):
                     if not isinstance(text, str) or not text:
                         continue
 
+                    self._note_first_token()
                     response_result_parts.append(text)
                     if detector.feed(text):
                         degraded = True
@@ -1964,14 +2123,17 @@ class TaskRequester(Base):
             source_lang, target_lang = self._get_google_language_codes()
 
             # ponytail: pygtrans 内部已处理 429 退避和 100KB 请求体分块，直接整批提交
+            self._begin_attempt_metrics()
             results = client.translate(
                 srcs,
                 source = source_lang,
                 target = target_lang,
             )
+            self._note_http_from(results)
             if not isinstance(results, list):
                 # pygtrans returns a Null wrapper instead of raising on HTTP errors.
                 response = getattr(results, "response", None)
+                self._note_http_from(response)
                 if response is not None:
                     response.raise_for_status()
                 raise ValueError(f"GoogleFree 请求失败: {results}")
@@ -1983,6 +2145,7 @@ class TaskRequester(Base):
             self._record_request_failure(e, client = client, key = key)
             return True, None, None, None, None
 
+        self._note_first_token()
         input_tokens = sum(len(v) for v in srcs)
         output_tokens = sum(len(v) for v in dsts)
         return False, "", self._build_translation_jsonline_response(dsts), input_tokens, output_tokens
@@ -2009,6 +2172,7 @@ class TaskRequester(Base):
 
         try:
             source_lang, target_lang = self._get_translators_language_codes()
+            self._begin_attempt_metrics()
 
             dsts: list[str] = []
             for text in srcs:
@@ -2025,6 +2189,7 @@ class TaskRequester(Base):
             self._record_request_failure(e)
             return True, None, None, None, None
 
+        self._note_first_token()
         input_tokens = sum(len(v) for v in srcs)
         output_tokens = sum(len(v) for v in dsts)
         return False, "", self._build_translation_jsonline_response(dsts), input_tokens, output_tokens

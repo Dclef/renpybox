@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from base.Base import Base
@@ -102,6 +103,8 @@ def test_read_translation_batch_returns_pending_items(tmp_path: Path) -> None:
     assert [item["src"] for item in result.data["items"]] == ["Hello", "World"]
     # id 由文件相对路径与行号组成，写回时要用它定位
     assert result.data["items"][0]["id"].endswith("1")
+    expected_fp = hashlib.sha1("Hello".encode("utf-8")).hexdigest()[:16]
+    assert result.data["items"][0]["src_fp"] == expected_fp
 
 
 def test_read_translation_batch_respects_batch_size_and_char_budget(tmp_path: Path) -> None:
@@ -202,6 +205,56 @@ def test_write_translation_batch_persists_translation(tmp_path: Path) -> None:
     assert again.data["remaining"] == 0
 
 
+def test_write_translation_batch_accepts_matching_src_fp(tmp_path: Path) -> None:
+    config = _config_for(tmp_path)
+    _seed_cache(config, [_make_item(1, "Hello", status = Base.TranslationStatus.UNTRANSLATED)])
+    batch = read_translation_batch(config_loader = lambda: config)
+    item = batch.data["items"][0]
+
+    result = write_translation_batch(
+        config_loader = lambda: config,
+        translations = [{"id": item["id"], "dst": "你好", "src_fp": item["src_fp"]}],
+    )
+
+    assert result.success is True
+    assert result.data["written"] == 1
+    assert _load_items(config)[0].get_dst() == "你好"
+
+
+def test_write_translation_batch_rejects_mismatched_src_fp(tmp_path: Path) -> None:
+    config = _config_for(tmp_path)
+    _seed_cache(config, [_make_item(1, "Hello", status = Base.TranslationStatus.UNTRANSLATED)])
+    batch = read_translation_batch(config_loader = lambda: config)
+    item = batch.data["items"][0]
+
+    result = write_translation_batch(
+        config_loader = lambda: config,
+        translations = [{"id": item["id"], "dst": "你好", "src_fp": "deadbeefdeadbeef"}],
+    )
+
+    assert result.success is False
+    assert result.code == "NOTHING_WRITTEN"
+    assert any("src_fp_mismatch" in reason for reason in result.data["rejected"])
+    stored = _load_items(config)[0]
+    assert stored.get_dst() == ""
+    assert stored.get_status() == Base.TranslationStatus.UNTRANSLATED
+
+
+def test_write_translation_batch_without_src_fp_still_writes(tmp_path: Path) -> None:
+    config = _config_for(tmp_path)
+    _seed_cache(config, [_make_item(1, "Hello", status = Base.TranslationStatus.UNTRANSLATED)])
+    batch = read_translation_batch(config_loader = lambda: config)
+    item_id = batch.data["items"][0]["id"]
+
+    result = write_translation_batch(
+        config_loader = lambda: config,
+        translations = [{"id": item_id, "dst": "你好"}],
+    )
+
+    assert result.success is True
+    assert _load_items(config)[0].get_dst() == "你好"
+
+
 def test_write_translation_batch_rejects_unknown_and_empty_ids(tmp_path: Path) -> None:
     config = _config_for(tmp_path)
     _seed_cache(config, [_make_item(1, "Hello", status = Base.TranslationStatus.UNTRANSLATED)])
@@ -279,6 +332,8 @@ def test_translation_tools_are_registered_and_validate_arguments() -> None:
     assert tools["read_translation_batch"].requires_confirmation is False
     assert tools["read_translation_batch"].requires_idle_engine is True
     assert tools["write_translation_batch"].requires_idle_engine is True
+    write_item_props = tools["write_translation_batch"].parameters_schema["properties"]["translations"]["items"]["properties"]
+    assert "src_fp" in write_item_props
 
     assert (
         dispatcher.execute("read_translation_batch", {"batch_size": "3"}).code

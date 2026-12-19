@@ -225,6 +225,7 @@ class AgentSession:
                 "tools": [],
                 "status": "running",
                 "error": "",
+                "error_code": "",
             }
             user_message: dict[str, Any] = {
                 "id": f"{self._run_id}-user",
@@ -259,6 +260,7 @@ class AgentSession:
                 message["iteration"] = payload.get("iteration", 1)
             elif event == "error":
                 message["error"] = str(payload.get("message", ""))
+                message["error_code"] = str(payload.get("code") or "")
             elif event == "tool_start":
                 entry = {**payload, "status": "running"}
                 # 模型调工具前说的话挂到本轮第一张工具卡上，按时间顺序显示；
@@ -404,6 +406,8 @@ class AgentSession:
                 message["content"] = result.message
             else:
                 message["error"] = result.message
+                # 失败收尾也写入错误码：INTERNAL_ERROR 等路径可能没走过 error 事件。
+                message["error_code"] = str(result.code or "")
             for tool in message["tools"]:
                 if tool["status"] == "running":
                     tool["status"] = message["status"]

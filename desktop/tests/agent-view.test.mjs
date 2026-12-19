@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-import { budgetParts, formatTokenCount, languageFromTlPath, metricsParts, PLAN_STATUSES, planProgress, planSteps, selectableAgentPlatforms, stageKey, toolStatusInfo } from '../renderer/src/agentView.mjs';
+import { budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/agentView.mjs';
 
 test('工具卡片按状态与错误码区分取消、超时和失败', () => {
   assert.deepEqual(toolStatusInfo({ status: 'running' }), { key: 'agent_page_tool_status_running', tone: 'running' });
@@ -190,6 +190,79 @@ test('planSteps 优先读取 data.steps，仅 running 时回退 arguments.steps 
   assert.equal(planSteps({ name: 'read_project_file', status: 'done', data: { steps: ['x'] } }), null);
   assert.equal(planSteps(null), null);
   assert.deepEqual(planProgress(null), { done: 0, total: 0 });
+});
+
+test('MAX_ITERATIONS 失败且会话空闲时才允许继续', () => {
+  const failed = { role: 'assistant', status: 'failed', error_code: 'MAX_ITERATIONS' };
+  assert.equal(canContinueAfterMaxIterations({ sessionStatus: 'idle', connected: true, message: failed }), true);
+  assert.equal(canContinueAfterMaxIterations({ sessionStatus: 'running', connected: true, message: failed }), false);
+  assert.equal(canContinueAfterMaxIterations({ sessionStatus: 'idle', connected: false, message: failed }), false);
+  assert.equal(canContinueAfterMaxIterations({ sessionStatus: 'idle', connected: true, message: { ...failed, error_code: 'REQUEST_FAILED' } }), false);
+  assert.equal(latestAssistantMessage([{ role: 'user' }, failed, { role: 'user' }])?.error_code, 'MAX_ITERATIONS');
+});
+
+test('工具耗时格式化，缺值不显示', () => {
+  assert.equal(formatToolSeconds(1.23), '1.2s');
+  assert.equal(formatToolSeconds(0), '0.0s');
+  assert.equal(formatToolSeconds(undefined), '');
+  assert.equal(formatToolSeconds(-1), '');
+});
+
+test('工具关键参数摘要优先 path/name/query，并截断长字符串', () => {
+  assert.equal(toolArgSummary({ path: 'game/script.rpy', extra: true, note: 'x' }), 'path=game/script.rpy · extra=true');
+  assert.equal(toolArgSummary({ query: '爱丽丝', name: 'card' }), 'name=card · query=爱丽丝');
+  assert.equal(toolArgSummary({ path: 'a'.repeat(60) }).startsWith('path='), true);
+  assert.ok(toolArgSummary({ path: 'a'.repeat(60) }).length < 60);
+  assert.equal(toolArgSummary({ steps: [{ title: 'x' }] }), '');
+  assert.equal(toolArgSummary(null), '');
+});
+
+test('当前计划步骤优先进行中，否则取第一个待办', () => {
+  assert.equal(planCurrentStep([
+    { title: '已完成', status: 'completed' },
+    { title: '正在抽取', status: 'in_progress' },
+    { title: '待翻译', status: 'pending' },
+  ])?.title, '正在抽取');
+  assert.equal(planCurrentStep([
+    { title: '已完成', status: 'completed' },
+    { title: '待翻译', status: 'pending' },
+  ])?.title, '待翻译');
+  assert.equal(planCurrentStep([{ title: '已完成', status: 'completed' }]), null);
+  const steps = latestPlanSteps([
+    { tools: [{ name: 'read_skill', status: 'done' }] },
+    { tools: [{ name: 'update_agent_plan', status: 'done', data: { steps: [{ title: '回填', status: 'pending' }] } }] },
+  ]);
+  assert.equal(planCurrentStep(steps)?.title, '回填');
+});
+
+test('输入队列可追加、移除、出队，停止后暂停自动发送', () => {
+  const queued = enqueueAgentMessage([], { id: '1', text: ' 下一条 ', attachments: [] });
+  const withImage = enqueueAgentMessage(queued, { id: '2', text: '', attachments: [{ path: 'a.png' }] });
+  assert.equal(withImage.length, 2);
+  assert.equal(withImage[0].text, '下一条');
+  assert.deepEqual(removeQueuedAgentMessage(withImage, '1').map((item) => item.id), ['2']);
+  assert.equal(dequeueAgentMessage(withImage).next?.id, '1');
+  assert.equal(canAutoSendQueuedMessage({ connected: true, sessionStatus: 'idle', queueLength: 1 }), true);
+  assert.equal(canAutoSendQueuedMessage({ connected: true, sessionStatus: 'running', queueLength: 1 }), false);
+  assert.equal(canAutoSendQueuedMessage({ connected: true, sessionStatus: 'idle', paused: true, queueLength: 1 }), false);
+  assert.equal(canAutoSendQueuedMessage({ connected: true, sessionStatus: 'idle', confirmation: { id: 'c' }, queueLength: 1 }), false);
+});
+
+test('metrics 读取生成口径 tok/s 与最近一轮耗时', () => {
+  const parts = metricsParts({
+    iterations: 2,
+    tokens_per_second: 88.2,
+    generation_seconds: 4.5,
+    rounds: [
+      { iteration: 1, seconds: 1.2, input_tokens: 10, output_tokens: 4 },
+      { iteration: 2, seconds: 3.3, input_tokens: 20, output_tokens: 8 },
+    ],
+    output_tokens: 12,
+    total_tokens: 42,
+  });
+  assert.equal(parts.tokensPerSecond, 88.2);
+  assert.equal(parts.lastRoundSeconds, 3.3);
+  assert.equal(parts.generationSeconds, 4.5);
 });
 
 test('计划状态文案走 i18n，中英文完整对齐', () => {

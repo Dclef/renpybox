@@ -21,7 +21,7 @@ from api.routes import agent, ws
 from module.Agent.AgentImage import prepare_image
 from module.Agent.AgentService import AgentService
 from module.Agent.AgentSessionStore import AgentSessionStore
-from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
+from module.Agent.types import AgentRequestResult, AgentRunResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
 from module.Engine.TaskRequester import TaskRequester
 
@@ -379,3 +379,18 @@ def test_context_images_round_trip_and_expire_oldest(tmp_path: Path):
     assert restored.width == image.width
     assert restored.original_width == image.original_width
     assert restored.name == image.name
+
+
+def test_max_iterations_error_code_is_kept_on_snapshot(agent_app, monkeypatch):
+    def fake_run(text, callback=None, **_kwargs):
+        if callback is not None:
+            callback("error", {"code": "MAX_ITERATIONS", "message": "已达轮次上限"})
+        return AgentRunResult(False, "已达轮次上限", code="MAX_ITERATIONS")
+
+    monkeypatch.setattr(agent_app.service, "run", fake_run)
+    client = agent_app.client
+    assert client.post("/api/agent/message", json={"message": "继续翻译"}).status_code == 200
+    snapshot = wait_snapshot(client, lambda item: item["status"] == "idle")
+    message = snapshot["messages"][-1]
+    assert message["error"] == "已达轮次上限"
+    assert message["error_code"] == "MAX_ITERATIONS"

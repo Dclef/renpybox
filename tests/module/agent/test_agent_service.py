@@ -1,5 +1,7 @@
 import io
+import json
 import threading
+import time
 from dataclasses import replace
 
 from PIL import Image
@@ -651,3 +653,125 @@ def test_tool_images_are_appended_as_the_next_user_message(monkeypatch) -> None:
     assert tool_images["images"][0]["data_url"].startswith("data:image/webp;base64,")
     tool_message = next(message for message in service.messages if message.get("role") == "tool")
     assert image.data_url not in tool_message["content"]
+
+
+def test_tool_result_truncation_appends_output_truncated_marker() -> None:
+    result = ToolResult(True, "x" * 3000)
+
+    message = result.model_message(200)
+
+    assert result.truncated is True
+    assert result.as_dict()["truncated"] is True
+    assert len(message) <= 200
+    assert message.startswith("x")
+    marker = json.loads(message.strip().split("\n")[-1])
+    assert marker == {
+        "code": "OUTPUT_TRUNCATED",
+        "truncated": True,
+        "limit": 200,
+        "original_chars": 3000,
+    }
+
+
+def test_service_compacts_and_retries_after_context_length_exceeded(monkeypatch) -> None:
+    responses = iter([
+        AgentRequestResult.failure(
+            "CONTEXT_LENGTH_EXCEEDED",
+            "对话上下文超过模型上限，需要压缩后再试。",
+        ),
+        AgentRequestResult(True, text="压缩后完成。"),
+    ])
+    observed_messages = []
+
+    def request_tools(_self, messages, _tools, **_kwargs):
+        observed_messages.append(list(messages))
+        return next(responses)
+
+    monkeypatch.setattr(TaskRequester, "request_tools", request_tools)
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+    service.messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "旧请求"},
+        {"role": "assistant", "content": "旧回复"},
+    ]
+    events = []
+
+    result = service.run("新请求", callback=lambda event, payload: events.append((event, payload)))
+
+    assert result.success is True
+    assert result.message == "压缩后完成。"
+    assert len(observed_messages) == 2
+    assert any(event == "context_compacted" for event, _payload in events)
+    second_users = [
+        item.get("content")
+        for item in observed_messages[1]
+        if item.get("role") == "user" and not item.get("summary")
+    ]
+    assert "旧请求" not in second_users
+    assert "新请求" in second_users
+
+
+def test_service_gives_up_after_repeated_context_length_errors(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def request_tools(_self, _messages, _tools, **_kwargs):
+        calls["n"] += 1
+        return AgentRequestResult.failure(
+            "CONTEXT_LENGTH_EXCEEDED",
+            "对话上下文超过模型上限，需要压缩后再试。",
+        )
+
+    monkeypatch.setattr(TaskRequester, "request_tools", request_tools)
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+    service.messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "第一轮"},
+        {"role": "assistant", "content": "第一轮回复"},
+        {"role": "user", "content": "第二轮"},
+        {"role": "assistant", "content": "第二轮回复"},
+    ]
+
+    result = service.run("第三轮")
+
+    assert result.success is False
+    assert result.code == "CONTEXT_LENGTH_EXCEEDED"
+    assert calls["n"] >= 2
+
+
+def test_tool_done_and_metrics_include_timing(monkeypatch) -> None:
+    responses = iter([
+        AgentRequestResult(
+            True,
+            tool_calls=[AgentToolCall("call-1", "get_project_info", {})],
+            usage={"input_tokens": 40, "output_tokens": 20},
+        ),
+        AgentRequestResult(
+            True,
+            text="完成。",
+            usage={"input_tokens": 50, "output_tokens": 10},
+        ),
+    ])
+
+    def request_tools(_self, _messages, _tools, **_kwargs):
+        time.sleep(0.02)
+        return next(responses)
+
+    monkeypatch.setattr(TaskRequester, "request_tools", request_tools)
+    service = AgentService(config_loader=_agent_config, dispatcher=_Dispatcher())
+    events = []
+
+    result = service.run("查看项目", callback=lambda event, payload: events.append((event, payload)))
+
+    assert result.success is True
+    tool_done = next(payload for event, payload in events if event == "tool_done")
+    assert tool_done["seconds"] >= 0
+    assert tool_done["truncated"] is False
+    metrics = service.metrics_summary()
+    assert metrics["generation_seconds"] > 0
+    assert len(metrics["rounds"]) == 2
+    assert metrics["rounds"][0]["input_tokens"] == 40
+    assert metrics["rounds"][0]["output_tokens"] == 20
+    assert metrics["tokens_per_second"] == round(
+        metrics["output_tokens"] / metrics["generation_seconds"],
+        2,
+    )

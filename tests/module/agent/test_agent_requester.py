@@ -387,6 +387,57 @@ def test_rate_limit_backoff_stops_immediately_on_cancel(monkeypatch) -> None:
     assert len(sleeps) == 1
 
 
+def test_context_length_error_is_classified_without_retry(monkeypatch) -> None:
+    """上下文超长要立刻返回明确错误码，不能当成限流或普通失败去重试。"""
+
+    requester = _requester()
+    attempts: list[int] = []
+
+    def create(**kwargs):
+        attempts.append(len(attempts) + 1)
+        raise RuntimeError(
+            "This model's maximum context length is 8192 tokens. "
+            "However, you requested 9000 tokens. Please reduce the length of the messages."
+        )
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools(
+        [{"role": "user", "content": "hi"}],
+        list(ToolDispatcher().tools.values()),
+        record_trace=False,
+    )
+
+    assert len(attempts) == 1
+    assert result.success is False
+    assert result.error_code == "CONTEXT_LENGTH_EXCEEDED"
+    assert result.error_code != "RATE_LIMITED"
+    assert result.error_message
+
+
+def test_too_many_tokens_is_not_treated_as_rate_limit(monkeypatch) -> None:
+    requester = _requester()
+
+    def create(**kwargs):
+        raise RuntimeError("prompt is too long: too many tokens in the request")
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools(
+        [{"role": "user", "content": "hi"}],
+        list(ToolDispatcher().tools.values()),
+        record_trace=False,
+    )
+
+    assert result.error_code == "CONTEXT_LENGTH_EXCEEDED"
+
+
 def test_non_rate_limit_error_retries_without_sleep(monkeypatch) -> None:
     """普通异常维持既有行为：立即重试，不引入等待。"""
 
@@ -676,3 +727,97 @@ def test_claude_thinking_budget_meets_api_minimum(monkeypatch) -> None:
         budget = observed["thinking"]["budget_tokens"]
         assert budget >= 1024, level
         assert observed["max_tokens"] > budget, level
+
+
+def test_agent_trace_records_attempt_ttft_and_http_status(monkeypatch) -> None:
+    requester = _requester()
+    get_llm_trace_store().clear()
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    status_code=200,
+                    choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="已读取", reasoning_content="想", tool_calls=[]),
+                    )],
+                    usage=SimpleNamespace(prompt_tokens=3, completion_tokens=4),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "查看项目"}], [])
+    assert result.success is True
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.attempt == 1
+    assert trace.http_status == 200
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
+    get_llm_trace_store().clear()
+
+
+def test_agent_stream_records_first_token_ttft(monkeypatch) -> None:
+    requester = _requester()
+    get_llm_trace_store().clear()
+
+    class Chunk:
+        def __init__(self) -> None:
+            self.choices = [SimpleNamespace(
+                delta=SimpleNamespace(content="你好", reasoning_content="", tool_calls=[]),
+            )]
+            self.usage = None
+
+    class Stream:
+        status_code = 200
+
+        def __iter__(self):
+            return iter((Chunk(),))
+
+        def close(self) -> None:
+            return None
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kwargs: Stream())),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools(
+        [{"role": "user", "content": "hi"}],
+        [],
+        on_text_delta=lambda _text: None,
+    )
+    assert result.success is True
+    assert result.text == "你好"
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.http_status == 200
+    assert trace.attempt == 1
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
+    get_llm_trace_store().clear()
+
+
+def test_agent_retry_records_second_attempt_and_error_status(monkeypatch) -> None:
+    requester = _requester()
+    get_llm_trace_store().clear()
+    calls = {"n": 0}
+
+    def create(**_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            error = RuntimeError("temporary network failure")
+            error.status_code = 503
+            raise error
+        return SimpleNamespace(
+            status_code=200,
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))],
+            usage=None,
+        )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "hi"}], [])
+    assert result.success is True
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.attempt == 2
+    assert trace.http_status == 200
+    get_llm_trace_store().clear()

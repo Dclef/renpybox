@@ -66,6 +66,12 @@ export function LlmTraceModal({
   const statusColor =
     detail?.status === 'ok' ? 'green' : detail?.status === 'warning' ? 'orange' : detail?.status === 'error' ? 'red' : 'blue';
   const preStyle = { maxHeight: 380, overflow: 'auto' as const, whiteSpace: 'pre-wrap' as const, wordBreak: 'break-word' as const, fontSize: 12, padding: 10, background: 'rgba(0,0,0,0.04)', borderRadius: 6 };
+  const thinkText = String(detail?.think ?? '');
+  const chunkText = String(detail?.chunk_preview ?? '');
+  const responseText = String(detail?.response_text ?? '');
+  const ttftMs = typeof detail?.ttft_ms === 'number' && Number.isFinite(detail.ttft_ms) ? detail.ttft_ms : null;
+  const httpStatus = typeof detail?.http_status === 'number' && Number.isFinite(detail.http_status) ? detail.http_status : null;
+  const attempt = typeof detail?.attempt === 'number' && Number.isFinite(detail.attempt) && detail.attempt > 0 ? detail.attempt : null;
 
   return (
     <Modal
@@ -89,10 +95,13 @@ export function LlmTraceModal({
             <Tag>{detail.caller}</Tag>
             {detail.model ? <Tag>{detail.model}</Tag> : null}
             <span>{detail.elapsed_s}s</span>
+            {ttftMs != null ? <span>{t('llm_trace_ttft').replace('{ms}', String(Math.round(ttftMs)))}</span> : null}
+            {httpStatus != null ? <span>{t('llm_trace_http_status').replace('{status}', String(httpStatus))}</span> : null}
+            {attempt != null ? <span>{t('llm_trace_attempt').replace('{attempt}', String(attempt))}</span> : null}
             {detail.input_tokens != null || detail.output_tokens != null ? (
               <span>tokens: {detail.input_tokens ?? '-'} / {detail.output_tokens ?? '-'}</span>
             ) : null}
-            <span>think: {detail.think_chars}</span>
+            <span>think: {detail.think_chars ?? 0}</span>
             <span>id: {detail.trace_id}</span>
           </div>
           {detail.warning_reason ? (
@@ -106,22 +115,22 @@ export function LlmTraceModal({
             </div>
           ) : null}
           <Tabs
-            defaultActiveKey={detail.think ? 'think' : 'response'}
+            defaultActiveKey={thinkText ? 'think' : 'response'}
             items={[
               {
                 key: 'think',
-                label: t('llm_trace_tab_think') + ' (' + detail.think.length + ')',
-                children: <pre style={preStyle}>{detail.think || t('llm_trace_empty')}</pre>,
+                label: t('llm_trace_tab_think') + ' (' + thinkText.length + ')',
+                children: <pre style={preStyle}>{thinkText || t('llm_trace_empty')}</pre>,
               },
               {
                 key: 'chunk',
-                label: t('llm_trace_tab_chunk') + ' (' + detail.chunk_preview.length + ')',
-                children: <pre style={preStyle}>{detail.chunk_preview || t('llm_trace_empty')}</pre>,
+                label: t('llm_trace_tab_chunk') + ' (' + chunkText.length + ')',
+                children: <pre style={preStyle}>{chunkText || t('llm_trace_empty')}</pre>,
               },
               {
                 key: 'response',
-                label: t('llm_trace_tab_response') + ' (' + detail.response_text.length + ')',
-                children: <pre style={preStyle}>{detail.response_text || t('llm_trace_empty')}</pre>,
+                label: t('llm_trace_tab_response') + ' (' + responseText.length + ')',
+                children: <pre style={preStyle}>{responseText || t('llm_trace_empty')}</pre>,
               },
             ]}
           />
@@ -132,8 +141,11 @@ export function LlmTraceModal({
             {list.map((item) => (
               <li key={item.trace_id}>
                 <Button block style={{ textAlign: 'left', height: 'auto', padding: '8px 10px' }} onClick={() => setSelectedId(item.trace_id)}>
-                  <div><strong>{item.label || item.trace_id}</strong> <Tag>{item.caller}</Tag> <Tag>{item.status}</Tag></div>
-                  <small>{item.model || ''} {item.elapsed_s}s</small>
+                  <div><strong>{item.label || item.trace_id}</strong> <Tag>{item.caller}</Tag> <Tag>{item.status}</Tag>
+                    {typeof item.http_status === 'number' && Number.isFinite(item.http_status) ? <Tag>{t('llm_trace_http_status').replace('{status}', String(item.http_status))}</Tag> : null}
+                    {typeof item.attempt === 'number' && Number.isFinite(item.attempt) && item.attempt > 0 ? <Tag>{t('llm_trace_attempt').replace('{attempt}', String(item.attempt))}</Tag> : null}
+                  </div>
+                  <small>{item.model || ''} {item.elapsed_s}s{typeof item.ttft_ms === 'number' && Number.isFinite(item.ttft_ms) ? ` · ${t('llm_trace_ttft').replace('{ms}', String(Math.round(item.ttft_ms)))}` : ''}</small>
                 </Button>
               </li>
             ))}

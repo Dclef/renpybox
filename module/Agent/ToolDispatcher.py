@@ -443,6 +443,7 @@ class ToolDispatcher:
                                     "id": {"type": "string"},
                                     "dst": {"type": "string"},
                                     "name_dst": {"type": "string"},
+                                    "src_fp": {"type": "string"},
                                 },
                                 "required": ["id", "dst"],
                                 "additionalProperties": False,

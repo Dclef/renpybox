@@ -88,4 +88,5 @@ export function estimateDialogActions(input?: { checking?: boolean; estimating?:
   clientError: boolean;
 };
 export function glossaryConvertDoneMessage(doneTemplate?: unknown, extraTemplate?: unknown, result?: Record<string, unknown> | null): string;
+export function glossaryCaseConflictIndexes(rows: readonly { src?: string; dst?: string; case_sensitive?: boolean }[] | null | undefined): Set<number>;
 

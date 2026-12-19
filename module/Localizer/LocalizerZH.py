@@ -961,6 +961,8 @@ class LocalizerZH():
     agent_request_failed_detail: str = "Agent 请求失败：{reason}"
     agent_error_more: str = "（另有 {count} 条警告，展开查看全部）"
     agent_request_rate_limited: str = "接口限流，已退避重试后仍然失败，请稍后再试。"
+    agent_request_context_length: str = "对话上下文超过模型上限，需要压缩后再试。"
+    agent_context_compacted: str = "上下文超长，已压缩较早对话后重试。"
     agent_tool_arguments_must_be_object: str = "工具参数必须是 JSON 对象。"
     agent_tool_undeclared_arguments: str = "包含未声明参数：{names}。"
     agent_tool_missing_arguments: str = "缺少必填参数：{names}。"
@@ -1137,14 +1139,17 @@ class LocalizerZH():
     # Agent 自带翻译
     agent_tool_read_translation_batch_description: str = (
         "读取一批条目。mode=translate（默认）取待翻译条目，返回每条的 id、原文 src、"
-        "可选的 name_src（角色姓名）与 text_type；mode=polish 取已经译好的条目，"
+        "原文指纹 src_fp、可选的 name_src（角色姓名）与 text_type；mode=polish 取已经译好的条目，"
         "额外返回现有译文 dst 与 name_dst，用于按原文润色已有翻译。"
+        "写回时请原样带回 src_fp，原文若已变化该行会被拒绝。"
         "这些条目来自当前项目的翻译缓存，与翻译引擎共用同一份数据。"
         "拿不到条目说明已经译完（或还没开始译）或尚未抽取文本。"
     )
     agent_tool_write_translation_batch_description: str = (
         "把译文写回项目：写入缓存、通过项目的质量检查（标记保留、术语、相似度），"
         "并更新翻译输出目录中的 .rpy。id 必须来自 read_translation_batch。"
+        "若条目带有 src_fp，写回前会与当前原文指纹比对，不一致则拒绝该行。"
+        "未带 src_fp 时仍按旧方式写入。"
         "mode 要与读批时一致：translate 写入后标记为已翻译，polish 写入后标记为已润色。"
         "质量检查不通过的条目会被打回未翻译并计入 failed，不会写入文件。"
         "写回的是翻译工作目录，不是游戏目录；要让译文进游戏仍需 apply_translation。"
@@ -1153,7 +1158,7 @@ class LocalizerZH():
     agent_translate_max_chars_param_description: str = "本批原文总字符预算；省略时按当前模型的上下文容量自动决定。"
     agent_translate_translations_param_description: str = (
         "译文数组：每个元素包含来自 read_translation_batch 的 id、字段 dst（译文），"
-        "以及可选的 name_dst（角色姓名译文）。"
+        "以及可选的 name_dst（角色姓名译文）和 src_fp（读批时返回的原文指纹）。"
     )
     agent_translate_output_missing: str = "尚未设置翻译输出目录，请先设定项目并抽取文本。"
     agent_translate_cache_failed: str = "读取翻译缓存失败：{detail}"
