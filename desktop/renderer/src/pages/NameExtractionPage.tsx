@@ -4,9 +4,15 @@ import { Button, ConfigProvider, Form, Input, Progress, Table, Typography } from
 import type { ThemeConfig } from 'antd';
 
 import { cancelJob, request } from '../api';
+import {
+  CHARACTER_SCAN_KIND, CHARACTER_SCAN_PATH, acceptLexiconJob, characterScanDialogBody,
+  checkpointScanRequestBody, glossaryScanOutcome, lexiconJobRunning,
+} from '../glossaryView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';
+import { AgentExtractionFeedback } from './AgentExtractionFeedback';
+import { ExtractionScanDialog } from './ExtractionScanDialog';
 import {
   AssetResultNotes, assetJobResult, assetJobRunning, assetStatusText, errorText, useAssetSuiteJob,
   type AssetJob, type AssetResultBase,
@@ -34,7 +40,28 @@ interface TranslateResult extends AssetResultBase {
 }
 
 type TranslateJob = AssetJob<TranslateResult>;
-type LexiconStatus = { job: TranslateJob | null; project_key: string; output_folder: string };
+/** Agent 提取人名任务结果；候选写入术语表，不改本页规则提取草稿。 */
+interface CharacterScanResult extends AssetResultBase {
+  output_folder?: string;
+  entries?: Array<Record<string, unknown>>;
+  written?: boolean;
+  added?: number;
+  updated?: number;
+  extraction_progress?: unknown;
+  status?: string;
+  coverage_complete?: boolean;
+}
+type CharacterScanJob = AssetJob<CharacterScanResult>;
+type LexiconJob = TranslateJob | CharacterScanJob;
+type LexiconStatus = {
+  job: LexiconJob | null;
+  project_key: string;
+  output_folder: string;
+  extraction_capabilities?: { checkpoint_resume?: boolean };
+};
+type GlossarySnapshot = { rows?: Array<Record<string, unknown>> };
+
+const loadExtractionCapabilities = (signal: AbortSignal) => request<unknown>('/api/lexicon', { signal });
 
 const KINDS = ['asset_names_extract'] as const;
 // 与姓名提取 asset_names_extract 区分，/api/lexicon 里其它词库任务一律不认
@@ -68,10 +95,15 @@ function toTranslateRows(entries: NameEntry[]) {
 }
 
 /** 只接受当前项目、当前输出目录下的 LLM 翻译任务。 */
-function acceptTranslate(next: TranslateJob | null, key: string, folder: string): TranslateJob | null {
-  const result = assetJobResult(next);
-  if (!next || next.kind !== TRANSLATE_KIND || !result) return null;
-  return result.project_key === key && result.output_folder === folder ? next : null;
+function acceptTranslate(next: LexiconJob | null, key: string, folder: string): TranslateJob | null {
+  const accepted = acceptLexiconJob(next, TRANSLATE_KIND, key, folder);
+  return accepted && accepted.kind === TRANSLATE_KIND ? accepted as TranslateJob : null;
+}
+
+/** 只接受当前项目、当前输出目录下的 Agent 提取人名任务。 */
+function acceptCharacterScan(next: LexiconJob | null, key: string, folder: string): CharacterScanJob | null {
+  const accepted = acceptLexiconJob(next, CHARACTER_SCAN_KIND, key, folder);
+  return accepted && accepted.kind === CHARACTER_SCAN_KIND ? accepted as CharacterScanJob : null;
 }
 
 /** 任务提交时的行快照必须与当前草稿逐行一致，才允许手动应用恢复的旧结果。 */
@@ -108,7 +140,8 @@ export function NameExtractionPage(props: { state: AppState }) {
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const [exportFormat, setExportFormat] = useState<'txt' | 'json'>('txt');
-  const [dialog, setDialog] = useState<'export' | 'translate' | 'apply' | null>(null);
+  const [dialog, setDialog] = useState<'export' | 'translate' | 'apply' | 'agent' | null>(null);
+  const [agentScanRows, setAgentScanRows] = useState<Array<Record<string, unknown>> | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
   // LLM 翻译任务：与姓名提取任务分开追踪，只自动应用本页启动的任务
@@ -117,6 +150,13 @@ export function NameExtractionPage(props: { state: AppState }) {
   const [translateCancelling, setTranslateCancelling] = useState(false);
   const [appliedTranslate, setAppliedTranslate] = useState('');
   const translateOwner = useRef<{ id: string; identity: string; sequence: number; projectKey: string; outputFolder: string } | null>(null);
+  const [agentJob, setAgentJob] = useState<CharacterScanJob | null>(null);
+  const [agentSubmitting, setAgentSubmitting] = useState(false);
+  const [agentCancelling, setAgentCancelling] = useState(false);
+  const [agentWarning, setAgentWarning] = useState('');
+  const [agentReview, setAgentReview] = useState('');
+  const agentOwner = useRef<{ id: string; identity: string; sequence: number; projectKey: string; outputFolder: string } | null>(null);
+  const completedAgent = useRef('');
   const onFinished = useCallback((finished: AssetJob<AssetResult>, result: AssetResult | null) => {
     // 零结果不覆盖已有 draft
     if (finished.status === 'done' && result?.operation === 'names_extract' && !result.empty && result.entries?.length) {
@@ -128,11 +168,16 @@ export function NameExtractionPage(props: { state: AppState }) {
   const translateActive = assetJobRunning(translateJob);
   const translateResult = assetJobResult(translateJob);
   const translateBusy = translateSubmitting || translateActive || translateCancelling;
-  const busy = suite.busy || exporting || translateBusy;
+  const agentActive = lexiconJobRunning(agentJob);
+  const agentResult = assetJobResult(agentJob);
+  const agentBusy = agentSubmitting || agentActive || agentCancelling;
+  const busy = suite.busy || exporting || translateBusy || agentBusy;
   const engineBusy = state.translation.engine_status !== 'IDLE' || state.translation.stop_barrier || state.translation.single_tasks;
   const pendingTranslate = entries.filter(needsTranslate).length;
   const translateJobId = translateJob?.id ?? '';
   const translateEventStatus = state.jobs.find((item) => item.id === translateJobId)?.status;
+  const agentJobId = agentJob?.id ?? '';
+  const agentEventStatus = state.jobs.find((item) => item.id === agentJobId)?.status;
 
   useEffect(() => {
     setInputDir(gameFolder || projectRoot);
@@ -149,6 +194,14 @@ export function NameExtractionPage(props: { state: AppState }) {
     setTranslateSubmitting(false);
     setTranslateCancelling(false);
     setAppliedTranslate('');
+    agentOwner.current = null;
+    setAgentJob(null);
+    setAgentSubmitting(false);
+    setAgentCancelling(false);
+    setAgentWarning('');
+    setAgentReview('');
+    setAgentScanRows(null);
+    completedAgent.current = '';
   }, [identity]);
 
   /** 拉取 /api/lexicon，只在仍是同一任务时更新；项目切换或卸载后晚到的响应直接丢弃。 */
@@ -225,6 +278,71 @@ export function NameExtractionPage(props: { state: AppState }) {
     applyTranslateResult(translateJob, data);
   }, [translateJob, identityRef, sequence, state, setError, t, applyTranslateResult]);
 
+  const refreshAgent = useCallback(async (id: string) => {
+    const local = identityRef.current;
+    const current = sequence.current;
+    try {
+      const status = await request<LexiconStatus>('/api/lexicon');
+      if (local !== identityRef.current || current !== sequence.current) return;
+      const key = currentKey();
+      const next = key !== null && status.project_key === key ? acceptCharacterScan(status.job, key, status.output_folder) : null;
+      if (!next || next.id !== id) return;
+      setAgentJob(next);
+      if (!lexiconJobRunning(next)) setAgentCancelling(false);
+    } catch {
+      // 轮询失败等下一轮
+    }
+  }, [identityRef, sequence, currentKey]);
+
+  useEffect(() => {
+    if (!keyReady || state.link !== 'open') return;
+    let alive = true;
+    const local = identityRef.current;
+    const current = sequence.current;
+    void request<LexiconStatus>('/api/lexicon').then((status) => {
+      if (!alive || local !== identityRef.current || current !== sequence.current || agentOwner.current) return;
+      const key = currentKey();
+      if (key === null || status.project_key !== key) return;
+      const next = acceptCharacterScan(status.job, key, status.output_folder);
+      if (next) setAgentJob((previous) => previous ?? next);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [keyReady, state.link, identityRef, sequence, currentKey]);
+
+  useEffect(() => {
+    if (!agentActive || !agentJobId || state.link !== 'open') return;
+    const timer = window.setInterval(() => void refreshAgent(agentJobId), 800);
+    return () => window.clearInterval(timer);
+  }, [agentActive, agentJobId, state.link, refreshAgent]);
+
+  useEffect(() => {
+    if (agentJobId && agentEventStatus) void refreshAgent(agentJobId);
+  }, [agentJobId, agentEventStatus, refreshAgent]);
+
+  useEffect(() => {
+    if (!agentJob || lexiconJobRunning(agentJob) || completedAgent.current === agentJob.id) return;
+    completedAgent.current = agentJob.id;
+    const owner = agentOwner.current;
+    agentOwner.current = null;
+    void state.reloadTranslation();
+    const data = assetJobResult(agentJob);
+    const key = currentKey();
+    if (!data || key === null || data.project_key !== key) return;
+    if (owner && (owner.id !== agentJob.id || owner.identity !== identityRef.current || owner.sequence !== sequence.current)) return;
+    if (agentJob.status === 'failed') {
+      setError(agentJob.error || data.message || t('asset_names_extract_agent_failed'));
+      return;
+    }
+    const outcome = glossaryScanOutcome(data as unknown as Record<string, unknown>, agentJob.status, t('lexicon_agent_partial_warning'));
+    if (outcome.hasWarning) setAgentWarning(outcome.warning);
+    if (outcome.cancelled) {
+      if (owner) state.pushToast('info', t('asset_names_extract_agent_cancelled'));
+      return;
+    }
+    setAgentReview(t('asset_names_extract_agent_review'));
+    if (owner) state.pushToast(outcome.hasWarning ? 'warning' : 'success', data.message || t('asset_names_extract_agent_review'));
+  }, [agentJob, identityRef, sequence, state, setError, t, currentKey]);
+
   const pickDir = useCallback(async () => {
     const context = identityRef.current;
     const current = sequence.current;
@@ -234,6 +352,85 @@ export function NameExtractionPage(props: { state: AppState }) {
 
   function startExtract() {
     void suite.submit('/api/asset-suite/names/extract', { input_dir: inputDir });
+  }
+
+  async function openAgentScan() {
+    const key = currentKey();
+    if (key === null || busy || engineBusy || state.link !== 'open') return;
+    const local = identityRef.current;
+    const current = sequence.current;
+    setError('');
+    setAgentWarning('');
+    setAgentReview('');
+    setAgentSubmitting(true);
+    try {
+      const snapshot = await request<GlossarySnapshot>('/api/workbench/glossary');
+      if (local !== identityRef.current || current !== sequence.current) return;
+      if (!Array.isArray(snapshot.rows)) {
+        setError(t('asset_names_extract_agent_glossary_failed'));
+        return;
+      }
+      setAgentScanRows(snapshot.rows);
+      setDialog('agent');
+    } catch (failure) {
+      handleFailure(failure, local, current);
+    } finally {
+      if (local === identityRef.current && current === sequence.current) setAgentSubmitting(false);
+    }
+  }
+
+  async function startAgentScan(body: Record<string, unknown>) {
+    setDialog(null);
+    const key = currentKey();
+    if (key === null || busy || engineBusy) return;
+    const local = identityRef.current;
+    const current = sequence.current;
+    setAgentSubmitting(true);
+    setError('');
+    setAgentWarning('');
+    setAgentReview('');
+    try {
+      const status = await request<LexiconStatus>('/api/lexicon');
+      if (local !== identityRef.current || current !== sequence.current) return;
+      if (status.project_key !== key) {
+        setError(t('asset_names_extract_agent_project_changed'));
+        return;
+      }
+      const { job: next } = await request<{ job: CharacterScanJob }>(CHARACTER_SCAN_PATH, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...checkpointScanRequestBody(CHARACTER_SCAN_PATH, body, status),
+          project_key: key,
+          output_folder: status.output_folder,
+        }),
+      });
+      if (local !== identityRef.current || current !== sequence.current) return;
+      const accepted = acceptCharacterScan(next, key, status.output_folder);
+      if (!accepted) return;
+      agentOwner.current = { id: accepted.id, identity: local, sequence: current, projectKey: key, outputFolder: status.output_folder };
+      setAgentJob(accepted);
+      void state.reloadTranslation();
+    } catch (failure) {
+      handleFailure(failure, local, current);
+    } finally {
+      if (local === identityRef.current && current === sequence.current) setAgentSubmitting(false);
+    }
+  }
+
+  async function cancelAgentScan() {
+    if (!agentJob || !agentActive || agentCancelling || agentJob.cancel_requested) return;
+    const id = agentJob.id;
+    const local = identityRef.current;
+    const current = sequence.current;
+    setAgentCancelling(true);
+    try {
+      await cancelJob(id);
+      if (local === identityRef.current && current === sequence.current) void refreshAgent(id);
+    } catch (failure) {
+      if (local !== identityRef.current || current !== sequence.current) return;
+      setAgentCancelling(false);
+      setError(errorText(failure));
+    }
   }
 
   async function startTranslate() {
@@ -360,6 +557,30 @@ export function NameExtractionPage(props: { state: AppState }) {
       {error ? <Banner tone="error">{error}</Banner> : null}
       <Banner tone={result?.empty || result?.partial || result?.level === 'warning' ? 'warning' : result?.level === 'error' ? 'error' : 'info'}>{statusText}</Banner>
       {exportMessage ? <Banner tone="success">{exportMessage}</Banner> : null}
+      {agentReview ? <Banner tone="success">{agentReview}</Banner> : null}
+      {agentWarning ? <Banner tone="warning">{agentWarning}</Banner> : null}
+      {agentJob ? (
+        <AgentExtractionFeedback
+          key={agentJob.id}
+          result={agentResult}
+          progressFraction={agentJob.progress}
+          createdAt={agentJob.created_at}
+          updatedAt={agentJob.updated_at}
+          active={agentActive}
+          cancelling={agentActive && (agentCancelling || Boolean(agentJob.cancel_requested))}
+          jobStatus={agentJob.status}
+          language={state.bootLanguage}
+          warningText={agentWarning}
+          t={t}
+        />
+      ) : null}
+      {agentActive ? (
+        <div className="rb-tool-actions">
+          <Button className="rb-asset-cancel" data-testid="name-extract-agent-stop" onClick={() => void cancelAgentScan()} disabled={agentCancelling || Boolean(agentJob?.cancel_requested)}>
+            {t('asset_cancel')}
+          </Button>
+        </div>
+      ) : null}
       {active ? <Progress percent={Math.min(100, 100 * (job?.progress || 0))} aria-label={t('asset_running')} /> : null}
       {active ? (
         <div className="rb-tool-actions">
@@ -378,6 +599,9 @@ export function NameExtractionPage(props: { state: AppState }) {
           <Button onClick={() => void pickDir()} disabled={busy}>{t('asset_pick_folder')}</Button>
           <Button type="primary" className="rb-asset-extract" onClick={startExtract} disabled={busy || engineBusy || !keyReady || !inputDir.trim() || state.link !== 'open'}>
             {t('asset_names_extract')}
+          </Button>
+          <Button className="rb-asset-extract-agent" data-testid="name-extract-agent" onClick={() => void openAgentScan()} disabled={busy || engineBusy || !keyReady || state.link !== 'open'}>
+            {t('asset_names_extract_agent')}
           </Button>
         </div>
       </SettingsGroup>
@@ -489,6 +713,22 @@ export function NameExtractionPage(props: { state: AppState }) {
         <Dialog title={t('asset_names_translate_apply_title')} confirmText={t('asset_names_translate_apply')} cancelText={t('workbench_cancel')} onConfirm={applyRecovered} onCancel={() => setDialog(null)}>
           <p>{t('asset_names_translate_apply_confirm')}</p>
         </Dialog>
+      ) : null}
+      {dialog === 'agent' && agentScanRows ? (
+        <ExtractionScanDialog
+          path={CHARACTER_SCAN_PATH}
+          body={characterScanDialogBody(agentScanRows)}
+          title={t('asset_names_extract_agent_title')}
+          message={t('asset_names_extract_agent_body')}
+          projectKey={identity}
+          loadCapabilities={loadExtractionCapabilities}
+          t={t}
+          onCancel={() => { setDialog(null); setAgentScanRows(null); }}
+          onConfirm={(body) => {
+            setAgentScanRows(null);
+            void startAgentScan(body);
+          }}
+        />
       ) : null}
     </div>
   );

@@ -414,7 +414,10 @@ def test_scan_preserve_merges_manual_rows_and_reads_tl_when_source_is_packaged(t
         'translate chinese strings:\n    old "Hi [hero_name]"\n    new "你好 [hero_name]"\n',
         encoding="utf-8",
     )
-    (tl / "other.rpy").write_text('"[side_quest]"\n', encoding="utf-8")
+    (tl / "other.rpy").write_text(
+        'translate chinese strings:\n    old "[side_quest]"\n    new "支线"\n',
+        encoding="utf-8",
+    )
     config = SimpleNamespace(
         input_folder=str(game),
         output_folder="",
@@ -442,6 +445,56 @@ def test_scan_preserve_merges_manual_rows_and_reads_tl_when_source_is_packaged(t
     assert "[manual]" not in overwritten_srcs
     assert "[hero_name]" in overwritten_srcs
     assert "[side_quest]" in overwritten_srcs
+
+
+def test_scan_preserve_tl_fallback_uses_current_language_old_lines_only(tmp_path):
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "script.rpyc").write_bytes(b"packed")
+    chinese = game / "tl" / "chinese"
+    english = game / "tl" / "english"
+    chinese_new = game / "tl" / "chinese_new"
+    chinese.mkdir(parents=True)
+    english.mkdir(parents=True)
+    chinese_new.mkdir(parents=True)
+    (chinese / "script.rpy").write_text(
+        "\n".join(
+            [
+                "translate chinese strings:",
+                '    old "Hi [from_old]"',
+                '    new "你好 [from_new]"',
+                "",
+                "translate chinese start_1:",
+                '    # e "Keep [from_comment]"',
+                '    e "留下 [from_dialogue_new]"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (english / "script.rpy").write_text(
+        'translate english strings:\n    old "Hi [from_english]"\n    new "Hi"\n',
+        encoding="utf-8",
+    )
+    (chinese_new / "delta.rpy").write_text(
+        'translate chinese strings:\n    old "Hi [from_new_dir]"\n    new "你好"\n',
+        encoding="utf-8",
+    )
+    config = SimpleNamespace(
+        input_folder=str(game),
+        output_folder="",
+        renpy_game_folder=str(game),
+        renpy_tl_folder=str(chinese),
+        renpy_project_path=str(tmp_path),
+        text_preserve_data=[],
+    )
+    srcs = {item["src"] for item in LexiconOps.scan_preserve_variables(config, merge=False)["entries"]}
+    assert "[from_old]" in srcs
+    assert "[from_comment]" in srcs
+    assert "[from_new]" not in srcs
+    assert "[from_dialogue_new]" not in srcs
+    assert "[from_english]" not in srcs
+    assert "[from_new_dir]" not in srcs
 
 
 def test_restore_progress_callback_reports_pre_snapshot_and_files(tmp_path):

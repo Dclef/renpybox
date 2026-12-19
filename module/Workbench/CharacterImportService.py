@@ -181,19 +181,12 @@ def _score_header_field(token: str) -> tuple[str, int, bool]:
     return "", 0, False
 
 
-def mapping_is_blank(mapping: Mapping[str, str] | None) -> bool:
-    """缺省、空对象或全部空值都视为未提供映射。"""
-    if mapping is None:
-        return True
-    return not any(normalize_text(value) for value in mapping.values())
-
-
 def resolve_column_mapping(
     headers: Sequence[str],
     mapping: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """前端未给有效映射时回退到自动建议。"""
-    if mapping_is_blank(mapping):
+    """``mapping is None`` 表示未提供，回退自动建议；显式空映射保持为空。"""
+    if mapping is None:
         return suggest_column_mapping(headers)
     return {str(key): str(value) for key, value in mapping.items()}
 
@@ -488,6 +481,11 @@ def _card_from_tabular_row(
             card[field] = val
 
     name = normalize_text(card.get("name", ""))
+    # 没有列映射到 name、但恰好有译名列时，用译名充当姓名，避免整表被跳过。
+    if not name and "name" not in header_to_field.values():
+        name = normalize_text(card.get("name_translation", ""))
+        if name:
+            card["name"] = name
     if not name:
         return None
     if extra_notes:

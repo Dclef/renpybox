@@ -600,11 +600,16 @@ class Translator(Base):
 
     # 从缓存重新注入翻译结果
     def translation_cache_reinject(self, event: str, data: dict) -> None:
+        reserved = bool(data.get("engine_reserved"))
+
         def task(event: str, data: dict) -> None:
             engine = Engine.get()
             occupied = False
             try:
-                occupied = bool(engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING))
+                if reserved:
+                    occupied = engine.get_status() == Engine.Status.TESTING
+                else:
+                    occupied = bool(engine.try_set_status(Engine.Status.IDLE, Engine.Status.TESTING))
                 if not occupied:
                     self.emit(Base.Event.APP_TOAST_SHOW, {
                         "type": Base.ToastType.WARNING,
@@ -661,7 +666,12 @@ class Translator(Base):
                     engine.release_status(Engine.Status.TESTING)
 
         # 重新注入是后台辅助操作，应用退出时不能被非守护线程阻塞。
-        threading.Thread(target = task, args = (event, data), daemon = True).start()
+        try:
+            threading.Thread(target = task, args = (event, data), daemon = True).start()
+        except Exception:
+            if reserved:
+                Engine.get().release_status(Engine.Status.TESTING)
+            raise
 
     # 翻译状态检查事件
     def translation_project_status_check(self, event: str, data: dict) -> None:

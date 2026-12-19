@@ -39,6 +39,11 @@ def test_character_card_crud_and_worldbook_tools(tmp_path, monkeypatch):
     config, repo = _setup_project(tmp_path, monkeypatch)
     dispatcher = ToolDispatcher(config_loader=lambda: config)
 
+    unconfirmed = dispatcher.execute(
+        "upsert_character_card",
+        {"card": {"name": "Alice"}},
+    )
+    assert not unconfirmed.success and unconfirmed.code == "CONFIRMATION_REQUIRED"
     up = dispatcher.execute(
         "upsert_character_card",
         {
@@ -48,6 +53,7 @@ def test_character_card_crud_and_worldbook_tools(tmp_path, monkeypatch):
             ],
             "strategy": "overwrite",
         },
+        confirmed=True,
     )
     assert up.success, up.message
     assert up.data["added"] == 2
@@ -61,6 +67,7 @@ def test_character_card_crud_and_worldbook_tools(tmp_path, monkeypatch):
     wb_upd = dispatcher.execute(
         "update_worldbook",
         {"fields": {"genre": "奇幻冒险", "setting_summary": "Alice 与导师 Soren 探索失落高塔。"}, "enabled": True},
+        confirmed=True,
     )
     assert wb_upd.success and wb_upd.data["worldbook"]["genre"] == "奇幻冒险"
 
@@ -82,6 +89,7 @@ def test_worldbook_backfill_and_glossary_import_agent_tools(tmp_path, monkeypatc
     dispatcher.execute(
         "update_worldbook",
         {"fields": {"setting_summary": "骑士团长 Kael 与炼金术士 Mira 守护边境。"}},
+        confirmed=True,
     )
     monkeypatch.setattr(
         TaskRequester,
@@ -108,6 +116,7 @@ def test_worldbook_backfill_and_glossary_import_agent_tools(tmp_path, monkeypatc
                 {"src": "Aether", "dst": "以太", "type": "术语", "info": "能源"},
             ]
         },
+        confirmed=True,
     )
     gl_imp = dispatcher.execute("import_characters_from_glossary", {"preview": False})
     assert gl_imp.success, gl_imp.message

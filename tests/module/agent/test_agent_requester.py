@@ -821,3 +821,104 @@ def test_agent_retry_records_second_attempt_and_error_status(monkeypatch) -> Non
     assert trace.attempt == 2
     assert trace.http_status == 200
     get_llm_trace_store().clear()
+
+
+def test_agent_nonstream_records_nested_status_and_header_ttft(monkeypatch) -> None:
+    import time
+
+    from module.Engine.LlmTrace import note_http_observation
+
+    requester = _requester()
+    get_llm_trace_store().clear()
+
+    def create(**_kwargs):
+        note_http_observation(200)
+        time.sleep(0.06)
+        return SimpleNamespace(
+            response=SimpleNamespace(status_code=200),
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content="已读取", reasoning_content="", tool_calls=[]),
+            )],
+            usage=None,
+        )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "hi"}], [])
+    assert result.success is True
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.http_status == 200
+    assert trace.ttft_ms is not None
+    assert trace.ttft_ms < 40
+    get_llm_trace_store().clear()
+
+
+def test_agent_nonstream_falls_back_to_elapsed_ttft_without_headers(monkeypatch) -> None:
+    requester = _requester()
+    get_llm_trace_store().clear()
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="ok", tool_calls=[]),
+                    )],
+                    usage=None,
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools([{"role": "user", "content": "hi"}], [])
+    assert result.success is True
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.http_status is None
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
+    get_llm_trace_store().clear()
+
+
+def test_agent_google_stream_records_status_after_lazy_iteration(monkeypatch) -> None:
+    from module.Engine.LlmTrace import note_http_observation
+
+    requester = AgentRequester(
+        Config(),
+        {
+            "api_key": ["test-key"],
+            "api_url": "https://example.invalid",
+            "api_format": Base.APIFormat.GOOGLE,
+            "model": "gemini-2.5-flash",
+        },
+    )
+    get_llm_trace_store().clear()
+
+    class Stream:
+        def __iter__(self):
+            note_http_observation(200)
+            yield SimpleNamespace(
+                usage_metadata=None,
+                candidates=[SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(text="你好", thought=False, function_call=None)],
+                    ),
+                )],
+            )
+
+        def close(self) -> None:
+            return None
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=lambda **_kwargs: Stream()))
+    monkeypatch.setattr(requester, "_get_client", lambda: client)
+
+    result = requester.request_tools(
+        [{"role": "user", "content": "hi"}],
+        [],
+        on_text_delta=lambda _text: None,
+    )
+    assert result.success is True
+    assert result.text == "你好"
+    trace = get_llm_trace_store().list_recent(caller="agent")[0]
+    assert trace.http_status == 200
+    assert trace.ttft_ms is not None and trace.ttft_ms >= 0
+    get_llm_trace_store().clear()

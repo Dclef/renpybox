@@ -163,7 +163,7 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
     assert inspect.requires_confirmation is False
     assert inspect.requires_idle_engine is False
     edit_tl = dispatcher.tools["edit_tl_file"]
-    assert edit_tl.requires_confirmation is False
+    assert edit_tl.requires_confirmation is True
     assert edit_tl.requires_idle_engine is True
     restore_snap = dispatcher.tools["restore_tl_snapshot"]
     assert restore_snap.requires_confirmation is True
@@ -171,10 +171,14 @@ def test_dispatcher_exposes_tools_without_model_paths() -> None:
     assert dispatcher.tools["delete_glossary_entries"].requires_confirmation is True
     assert dispatcher.tools["delete_preserve_entries"].requires_confirmation is True
     assert dispatcher.tools["delete_character_card"].requires_confirmation is True
-    assert dispatcher.tools["upsert_glossary_entries"].requires_confirmation is False
-    assert dispatcher.tools["upsert_preserve_entries"].requires_confirmation is False
-    assert dispatcher.tools["update_worldbook"].requires_confirmation is False
-    assert dispatcher.tools["edit_tl_file"].requires_confirmation is False
+    assert dispatcher.tools["upsert_glossary_entries"].requires_confirmation is True
+    assert dispatcher.tools["upsert_preserve_entries"].requires_confirmation is True
+    assert dispatcher.tools["upsert_character_card"].requires_confirmation is True
+    assert dispatcher.tools["update_worldbook"].requires_confirmation is True
+    assert dispatcher.tools["edit_tl_file"].requires_confirmation is True
+    assert dispatcher.tools["write_translation_batch"].requires_confirmation is False
+    assert dispatcher.tools["read_translation_batch"].requires_confirmation is False
+    assert dispatcher.tools["scan_preserve_variables"].requires_confirmation is False
 
 
 def test_dispatcher_tool_descriptions_follow_localizer() -> None:

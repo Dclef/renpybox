@@ -9,10 +9,26 @@
 - `read_translation_batch` 新增只读审阅模式（`mode="review"`）：返回已译条目及现有译文供模型审阅，不写回也不消耗进度；`write_translation_batch` 在 review 模式下会以 `REVIEW_READ_ONLY` 拒绝写入
 - `translation_status` 新增 `wait_seconds`（0–30 秒）：等待期间按 0.25 秒轮询进度变化，变化或超时即返回（`waited_seconds`、`changed`），引擎空闲立即返回；等待可取消，减少轮询进度时的模型请求次数
 - Agent 消息显示上下文自动压缩次数，压缩记录随会话保存，历史会话重新打开仍可见
+- 人名提取页新增「Agent 提取人名」入口：与规则提取并列，先显示预估再确认，带分块进度并可停止，结果写入术语表候选
+- 成功路径也记录 HTTP 状态码，非流式请求优先用响应头到达时刻作为 TTFT（经 SDK 底层 httpx 事件钩子），流式仍按首个 token 计时
+- 工具面向用户/模型的文案与参数说明支持英文（新增 84 组中英 Localizer 文案），英文界面下不再显示中文工具文案
+- 世界观人名抽取补充「说道/问道/笑道」「角色：X」「姓名：X」「是一名/是一位」、列表项与行首冒号短名等模式，仍只作为低置信度候选
 
 ### 调整
 
 - `translation_status` 默认 `wait_seconds=0`，保持原有立即返回行为不变
+- `upsert_glossary_entries`、`upsert_preserve_entries`、`upsert_character_card`、`update_worldbook`、`edit_tl_file` 执行前需要用户确认（`write_translation_batch`、`read_translation_batch`、`scan_preserve_variables` 不加确认）
+- LLM 追踪默认上限放宽：思考 64KB、分块预览 32KB、返回 32KB、翻译预览 8KB
+- `ask_user` 使用独立超时 `agent_ask_user_timeout`（默认 300 秒），普通工具确认超时仍为 120 秒
+- 禁翻表源码不可用时的 tl 回退只扫当前语言目录的 `old` 行与注释掉的原文行，不再混入其它语言、`_new` 目录和 `new` 译文行
+- 导入列映射：显式传入空映射（全列「不导入」）时不再回退自动建议，全部行进 `skipped_no_name`；没有列映射到 `name` 但有一列映射到 `name_translation` 时，用译名列作为姓名来源
+- `/reinject` 在路由层先占用引擎再交后台线程写回，忙时直接拒绝，消除并发插入窗口
+- Agent 任务计划状态改为按会话上下文（ContextVar）隔离，多个 Agent 会话/线程之间不再串扰
+
+### 修复
+
+- 修复英文界面下工具卡/确认卡仍显示中文文案的问题
+- 修复显式选择「全部不导入」时后端仍自动建议列映射的问题
 
 ## v0.9.21 - 2026-12-20（桌面版）
 

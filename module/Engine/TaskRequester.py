@@ -601,6 +601,12 @@ class TaskRequester(Base):
                         cls.CLIENT_REGISTRY.pop(cache_key, None)
                         cls.CLIENT_GENERATIONS.pop(cache_key, None)
             else:
+                try:
+                    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+                    attach_sdk_http_observer(cached)
+                except Exception:
+                    pass
                 return cached
 
         # 显式代理（以及「跟随系统代理」的 trust_env）必须落到 SDK 自己的 httpx
@@ -609,6 +615,12 @@ class TaskRequester(Base):
             http_client = create_httpx_client(proxy_url, default_http_timeout(timeout), verify = IndexTranslate.tls_context())
         else:
             http_client = create_httpx_client(proxy_url, default_http_timeout(timeout))
+        try:
+            from module.Engine.LlmTrace import attach_sdk_http_observer
+
+            attach_sdk_http_observer(http_client)
+        except Exception:
+            pass
 
         if format == Base.APIFormat.SAKURALLM:
             client = openai.OpenAI(
@@ -684,6 +696,12 @@ class TaskRequester(Base):
             else:
                 cls.CLIENT_REGISTRY[cache_key] = client
                 cls.CLIENT_GENERATIONS[cache_key] = cls._current_client_generation()
+                try:
+                    from module.Engine.LlmTrace import attach_sdk_http_observer
+
+                    attach_sdk_http_observer(client)
+                except Exception:
+                    pass
                 return client
 
         if duplicate is not None:
@@ -696,7 +714,7 @@ class TaskRequester(Base):
         return existing
 
     def _translate_input_text(self, messages: list[dict]) -> str:
-        """拼一份给追踪用的输入文本。翻译请求只把其中前 2KB 放进 trace。"""
+        """拼一份给追踪用的输入文本。翻译请求只把其中前 8KB 放进 trace。"""
 
         parts: list[str] = []
         for message in messages or []:
@@ -763,8 +781,38 @@ class TaskRequester(Base):
                 getattr(current, "response", None)
                 or getattr(current, "_response", None)
                 or getattr(current, "http_response", None)
+                or getattr(current, "sdk_http_response", None)
+                or getattr(current, "_raw_stream", None)
             )
         return None
+
+    def _consume_http_observation(self, *, note_header_ttft: bool = False) -> None:
+        try:
+            from module.Engine.LlmTrace import consume_http_observation
+
+            status, headers_at = consume_http_observation()
+        except Exception:
+            return
+        if status is not None:
+            self._note_http_status(status)
+        if note_header_ttft:
+            self._note_header_ttft(headers_at)
+
+    def _note_header_ttft(self, headers_at: Any) -> None:
+        metrics = self._ensure_request_metrics()
+        if metrics.get("_ttft_noted"):
+            return
+        started = metrics.get("attempt_started_at")
+        if not isinstance(started, (int, float)):
+            started = metrics.get("logical_started_at")
+        if not isinstance(started, (int, float)) or not isinstance(headers_at, (int, float)):
+            return
+        ms = round(max(0.0, (float(headers_at) - float(started)) * 1000), 3)
+        samples = list(metrics.get("first_content_ms_samples") or [])
+        samples.append(ms)
+        metrics["first_content_ms_samples"] = samples
+        metrics["_ttft_noted"] = True
+        self._push_trace_metrics(ttft_ms=ms)
 
     def _note_http_from(self, value: Any) -> None:
         status = self._http_status_from(value)
@@ -775,6 +823,12 @@ class TaskRequester(Base):
         metrics = self._ensure_request_metrics()
         metrics["attempt_started_at"] = time.perf_counter()
         metrics["_ttft_noted"] = False
+        try:
+            from module.Engine.LlmTrace import reset_http_observation
+
+            reset_http_observation()
+        except Exception:
+            pass
 
     def _note_first_token(self) -> None:
         metrics = self._ensure_request_metrics()
@@ -1316,6 +1370,7 @@ class TaskRequester(Base):
 
             # 流式请求
             stream = client.chat.completions.create(**sakura_args)
+            self._consume_http_observation()
             self._note_http_from(stream)
             self._begin_attempt_metrics()
 
@@ -1506,6 +1561,7 @@ class TaskRequester(Base):
 
             # 流式请求
             stream = client.chat.completions.create(**openai_args)
+            self._consume_http_observation()
             self._note_http_from(stream)
             self._begin_attempt_metrics()
 
@@ -1750,6 +1806,7 @@ class TaskRequester(Base):
 
             # 流式请求
             stream = client.models.generate_content_stream(**google_args)
+            self._consume_http_observation()
             self._note_http_from(stream)
             self._begin_attempt_metrics()
 
@@ -1763,6 +1820,8 @@ class TaskRequester(Base):
             prompt_feedback = None
 
             for chunk in stream:
+                # Google 的 generate_content_stream 是惰性生成器，响应头要到第一次迭代才到。
+                self._consume_http_observation()
                 # 用户中断检测
                 if __class__.is_cancel_requested():
                     __class__._close_stream(stream)
@@ -1813,6 +1872,7 @@ class TaskRequester(Base):
                 if degraded:
                     break
 
+            self._consume_http_observation()
             response_think = __class__.RE_LINE_BREAK.sub("\n", "".join(response_think_parts).strip())
             response_result = "".join(response_result_parts).strip()
 
@@ -1907,6 +1967,7 @@ class TaskRequester(Base):
             response_result_parts: list[str] = []
 
             with client.messages.stream(**anthropic_args) as stream:
+                self._consume_http_observation()
                 self._note_http_from(stream)
                 self._begin_attempt_metrics()
                 for text in stream.text_stream:
@@ -2129,6 +2190,7 @@ class TaskRequester(Base):
                 source = source_lang,
                 target = target_lang,
             )
+            self._consume_http_observation(note_header_ttft=True)
             self._note_http_from(results)
             if not isinstance(results, list):
                 # pygtrans returns a Null wrapper instead of raising on HTTP errors.
@@ -2185,6 +2247,7 @@ class TaskRequester(Base):
                     to_language = target_lang,
                     timeout = self.config.request_timeout,
                 ))
+            self._consume_http_observation(note_header_ttft=True)
         except Exception as e:
             self._record_request_failure(e)
             return True, None, None, None, None

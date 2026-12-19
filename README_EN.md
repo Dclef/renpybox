@@ -113,6 +113,9 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 - 2026-12-20 v0.10.1:
   - `read_translation_batch` adds a read-only review mode (`mode="review"`), and `translation_status` accepts `wait_seconds` to wait for progress changes instead of polling with extra model requests.
   - Agent messages now show how many times the context was auto-compressed; the record survives reopening a history session.
+  - Name extraction page gains an Agent name-extraction entry (estimate → confirm → progress → result); tool texts and parameter descriptions are now localized in English; write tools such as `upsert_*`, worldbook updates and `edit_tl_file` ask for confirmation first.
+  - Larger default trace limits (thinking 64KB, chunk/response 32KB, translate preview 8KB); HTTP status is also captured on success and non-streaming TTFT uses the response-header arrival time; `ask_user` has its own 300s configurable timeout.
+  - Do-not-translate tl fallback scans only the current language's original lines; import mapping edge cases fixed (explicit all-skip no longer falls back to auto-suggest, a lone name_cn column can supply names); worldbook name extraction improved; `/reinject` reserves the engine up front; Agent plans are isolated per session context.
 
 - 2026-12-20 v0.9.21:
   - Agent gains the `ask_user` tool: the model can ask the user a question with optional choices, and the turn continues after a skip or timeout (default 120s). Also new: a Continue button after hitting the iteration limit, input queueing while running, tool card durations and key arguments, live expanded thinking, the current plan step in the stage strip, per-round seconds, and generation-time tok/s.

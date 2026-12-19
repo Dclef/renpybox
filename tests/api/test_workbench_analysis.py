@@ -557,14 +557,14 @@ def test_from_worldbook_occupies_engine_but_glossary_does_not(workbench):
     engine.release_status(Engine.Status.TESTING)
 
 
-def test_import_file_empty_mapping_and_skipped_no_name(workbench):
+def test_import_file_omitted_mapping_and_skipped_no_name(workbench):
     client, _config, _repository, _engine = workbench
     csv_bytes = "角色名,中文名\nHeroA,英雄A\n,无名\nHeroB,英雄B\n".encode("utf-8")
 
     preview = client.post(
         "/api/workbench/characters/import-file",
         files={"file": ("heroes.csv", csv_bytes, "text/csv")},
-        data={"preview": "true", "mapping_json": "{}"},
+        data={"preview": "true"},
     )
     assert preview.status_code == 200, preview.text
     payload = preview.json()
@@ -580,13 +580,56 @@ def test_import_file_empty_mapping_and_skipped_no_name(workbench):
     commit = client.post(
         "/api/workbench/characters/import-file",
         files={"file": ("heroes.csv", csv_bytes, "text/csv")},
-        data={"preview": "false", "strategy": "merge", "mapping_json": "{}"},
+        data={"preview": "false", "strategy": "merge"},
     )
     assert commit.status_code == 200, commit.text
     body = commit.json()
     assert body["imported_count"] == 2
     assert body["skipped_no_name"] == 1
     assert body["added"] == 2
+
+
+def test_import_file_explicit_empty_mapping_skips_all_rows(workbench):
+    client, _config, _repository, _engine = workbench
+    csv_bytes = "角色名,中文名\nHeroA,英雄A\nHeroB,英雄B\n".encode("utf-8")
+
+    preview = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.csv", csv_bytes, "text/csv")},
+        data={"preview": "true", "mapping_json": "{}"},
+    )
+    assert preview.status_code == 200, preview.text
+    payload = preview.json()
+    assert payload["mapping"] == {}
+    assert payload["suggested_mapping"]["角色名"] == "name"
+    assert payload["cards_preview"] == []
+    assert payload["skipped_no_name"] == 2
+
+    commit = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.csv", csv_bytes, "text/csv")},
+        data={"preview": "false", "strategy": "merge", "mapping_json": "{}"},
+    )
+    assert commit.status_code == 200, commit.text
+    body = commit.json()
+    assert body["imported_count"] == 0
+    assert body["skipped_no_name"] == 2
+    assert body["added"] == 0
+
+
+def test_import_file_name_cn_only_uses_translation_as_name(workbench):
+    client, _config, _repository, _engine = workbench
+    csv_bytes = "name_cn\n爱丽丝\n卡萝尔\n".encode("utf-8")
+    preview = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.csv", csv_bytes, "text/csv")},
+        data={"preview": "true"},
+    )
+    assert preview.status_code == 200, preview.text
+    payload = preview.json()
+    assert payload["suggested_mapping"]["name_cn"] == "name_translation"
+    assert payload["skipped_no_name"] == 0
+    assert [card["name"] for card in payload["cards_preview"]] == ["爱丽丝", "卡萝尔"]
 
 
 def test_import_file_does_not_block_event_loop(workbench, monkeypatch):

@@ -133,9 +133,16 @@ def test_edit_tl_file_snapshot_rollback_and_source_write_forbidden(tmp_path, mon
     project, config = _setup_workspace(tmp_path, monkeypatch)
     dispatcher = ToolDispatcher(config_loader=lambda: config)
 
+    unconfirmed_edit = dispatcher.execute(
+        "edit_tl_file",
+        {"path": "game/tl/chinese/script.rpy", "old_text": "你好 [mc]！", "new_text": "欢迎你，[mc]！"},
+    )
+    assert not unconfirmed_edit.success and unconfirmed_edit.code == "CONFIRMATION_REQUIRED"
+
     bad = dispatcher.execute(
         "edit_tl_file",
         {"path": "game/script.rpy", "old_text": "Hello", "new_text": "Hacked"},
+        confirmed=True,
     )
     assert not bad.success and bad.code == "WRITE_OUTSIDE_TL_FORBIDDEN"
     assert "Hello" in (project / "game" / "script.rpy").read_text(encoding="utf-8")
@@ -145,6 +152,7 @@ def test_edit_tl_file_snapshot_rollback_and_source_write_forbidden(tmp_path, mon
     edited = dispatcher.execute(
         "edit_tl_file",
         {"path": "game/tl/chinese/script.rpy", "old_text": "你好 [mc]！", "new_text": "欢迎你，[mc]！"},
+        confirmed=True,
     )
     assert edited.success, edited.message
     snap_id = edited.data["snapshot_id"]
@@ -179,6 +187,7 @@ def test_edit_tl_file_guards_crlf_encoding_snapshot_and_empty_restore(tmp_path, 
     blocked = dispatcher.execute(
         "edit_tl_file",
         {"path": "RenpyBox_Translation/chinese/script.rpy", "old_text": "cached", "new_text": "edited"},
+        confirmed=True,
     )
     assert not blocked.success and blocked.code == "WRITE_OUTSIDE_TL_FORBIDDEN"
     assert cache_file.read_text(encoding="utf-8") == 'a "cached"\n'
@@ -189,6 +198,7 @@ def test_edit_tl_file_guards_crlf_encoding_snapshot_and_empty_restore(tmp_path, 
     edited = dispatcher.execute(
         "edit_tl_file",
         {"path": "game/tl/chinese/crlf.rpy", "old_text": 'a "old"', "new_text": 'a "new"'},
+        confirmed=True,
     )
     assert edited.success, edited.message
     snap_id = edited.data["snapshot_id"]
@@ -200,6 +210,7 @@ def test_edit_tl_file_guards_crlf_encoding_snapshot_and_empty_restore(tmp_path, 
     bad_res = dispatcher.execute(
         "edit_tl_file",
         {"path": "game/tl/chinese/bad.rpy", "old_text": "invalid", "new_text": "fixed"},
+        confirmed=True,
     )
     assert not bad_res.success and bad_res.code == "READ_FAILED"
 
@@ -211,6 +222,7 @@ def test_edit_tl_file_guards_crlf_encoding_snapshot_and_empty_restore(tmp_path, 
     aborted = dispatcher.execute(
         "edit_tl_file",
         {"path": "game/tl/chinese/crlf.rpy", "old_text": 'a "new"', "new_text": 'a "never"'},
+        confirmed=True,
     )
     assert not aborted.success and aborted.code == "SNAPSHOT_FAILED"
     assert crlf_file.read_bytes() == before_bytes
@@ -245,9 +257,15 @@ def test_upsert_lexicon_preserves_fields_and_table_switches(tmp_path, monkeypatc
         enabled=False,
     )
 
+    blocked_g = dispatcher.execute(
+        "upsert_glossary_entries",
+        {"entries": [{"src": "avalon", "dst": "阿瓦隆圣岛"}]},
+    )
+    assert not blocked_g.success and blocked_g.code == "CONFIRMATION_REQUIRED"
     up_g = dispatcher.execute(
         "upsert_glossary_entries",
         {"entries": [{"src": "avalon", "dst": "阿瓦隆圣岛"}]},
+        confirmed=True,
     )
     assert up_g.success and up_g.data["updated"] == 1
     assert up_g.data["table_enabled"] is False
@@ -265,6 +283,7 @@ def test_upsert_lexicon_preserves_fields_and_table_switches(tmp_path, monkeypatc
     up_p = dispatcher.execute(
         "upsert_preserve_entries",
         {"entries": [{"src": "[hero]"}]},
+        confirmed=True,
     )
     assert up_p.success and up_p.data["updated"] == 1
     assert up_p.data["table_enabled"] is False
@@ -283,6 +302,7 @@ def test_lexicon_crud_and_preserve_scan(tmp_path, monkeypatch):
     up = dispatcher.execute(
         "upsert_glossary_entries",
         {"entries": [{"src": "Avalon", "dst": "阿瓦隆", "type": "地名", "info": "圣岛"}]},
+        confirmed=True,
     )
     assert up.success and up.data["added"] == 1
     lg = dispatcher.execute("list_glossary", {"query": "Avalon"})
@@ -295,6 +315,7 @@ def test_lexicon_crud_and_preserve_scan(tmp_path, monkeypatch):
     up_p = dispatcher.execute(
         "upsert_preserve_entries",
         {"entries": [{"src": "CUSTOM_TAG", "info": "手工条目"}]},
+        confirmed=True,
     )
     assert up_p.success and up_p.data["added"] == 1
     scanned = dispatcher.execute("scan_preserve_variables", {"merge": True})
@@ -441,3 +462,49 @@ def test_bind_agent_session_hides_previous_session_plan(tmp_path, monkeypatch):
     harness_tools_module.bind_agent_session("session-b")
     hidden = dispatcher.execute("get_app_workspace_state", {})
     assert hidden.data["agent_plan"] == []
+
+
+def test_session_plans_stay_isolated_across_contexts_and_threads(tmp_path, monkeypatch):
+    import threading
+
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    _project, config = _setup_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    harness_tools_module.bind_agent_session("session-a")
+    dispatcher.execute("update_agent_plan", {"steps": [{"title": "A 计划", "status": "in_progress"}]})
+    harness_tools_module.bind_agent_session("session-b")
+    dispatcher.execute("update_agent_plan", {"steps": [{"title": "B 计划", "status": "pending"}]})
+
+    # 主线程当前绑在 B，但显式上下文仍应读到 A。
+    with harness_tools_module.agent_session_context("session-a"):
+        visible_a = dispatcher.execute("get_app_workspace_state", {})
+    assert visible_a.data["agent_plan"][0]["title"] == "A 计划"
+    with harness_tools_module.agent_session_context("session-b"):
+        visible_b = dispatcher.execute("get_app_workspace_state", {})
+    assert visible_b.data["agent_plan"][0]["title"] == "B 计划"
+
+    results: dict[str, str] = {}
+    barrier = threading.Barrier(2)
+
+    def worker(session_id: str, title: str) -> None:
+        with harness_tools_module.agent_session_context(session_id):
+            dispatcher.execute("update_agent_plan", {"steps": [{"title": title, "status": "in_progress"}]})
+            barrier.wait()
+            plan = dispatcher.execute("get_app_workspace_state", {}).data["agent_plan"]
+            results[session_id] = plan[0]["title"] if plan else ""
+
+    threads = [
+        threading.Thread(target=worker, args=("session-a", "线程 A 计划")),
+        threading.Thread(target=worker, args=("session-b", "线程 B 计划")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == {"session-a": "线程 A 计划", "session-b": "线程 B 计划"}
+    exported_a = harness_tools_module.export_plan_for_session_save("session-a")
+    exported_b = harness_tools_module.export_plan_for_session_save("session-b")
+    assert exported_a["plan"][0]["title"] == "线程 A 计划"
+    assert exported_b["plan"][0]["title"] == "线程 B 计划"

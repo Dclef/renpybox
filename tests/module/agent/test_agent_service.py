@@ -891,3 +891,16 @@ def test_service_ask_user_empty_answer_is_success(monkeypatch) -> None:
     event = result.data["events"][0]
     assert event["success"] is True
     assert event["data"] == {"answer": ""}
+
+
+def test_ask_user_timeout_defaults_and_config_override() -> None:
+    config = Config(agent_platform=0, agent_ask_user_timeout=180)
+    service = AgentService(config_loader=lambda: config, dispatcher=_Dispatcher())
+    assert service.confirmation_timeout == 120.0
+    assert service.ask_user_timeout == 180.0
+    assert service.confirmation_timeout_for("ask_user", {"kind": "ask_user"}) == 180.0
+    assert service.confirmation_timeout_for("unpack_rpa_files", {}) == 120.0
+
+    default_service = AgentService(config_loader=lambda: Config(agent_platform=0), dispatcher=_Dispatcher())
+    assert default_service.ask_user_timeout == 300.0
+    assert Config().agent_ask_user_timeout == 300

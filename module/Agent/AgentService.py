@@ -122,6 +122,7 @@ class AgentService:
         polling_tools: frozenset[str] = frozenset({"translation_status"}),
         result_limit: int = 2000,
         confirmation_timeout: float = 120.0,
+        ask_user_timeout: float | None = None,
         max_context_chars: int | None = None,
         max_messages: int | None = None,
     ) -> None:
@@ -141,6 +142,7 @@ class AgentService:
         self._stage = ""
         self.result_limit = max(256, int(result_limit))
         self.confirmation_timeout = max(0.01, float(confirmation_timeout))
+        self.ask_user_timeout = self._resolve_ask_user_timeout(ask_user_timeout)
         # None 表示「按模型容量自动推导」，在每次 _run 拿到平台配置后决定。
         self._max_context_chars_override = (
             max(4096, int(max_context_chars)) if max_context_chars is not None else None
@@ -168,6 +170,25 @@ class AgentService:
         self._batch_ceiling = 0
         # 实际输入 token / 字符估算 的折算比例。1.0 表示尚未用 usage 校准。
         self._token_ratio = 1.0
+
+    def _resolve_ask_user_timeout(self, override: float | None) -> float:
+        if override is not None:
+            try:
+                return max(0.01, float(override))
+            except (TypeError, ValueError):
+                return 300.0
+        try:
+            config = self.config_loader()
+            value = getattr(config, "agent_ask_user_timeout", 300)
+            return max(0.01, float(value))
+        except Exception:
+            return 300.0
+
+    def confirmation_timeout_for(self, name: str, payload: dict[str, Any] | None = None) -> float:
+        kind = str((payload or {}).get("kind") or name or "")
+        if kind == "ask_user" or str(name or "") == "ask_user":
+            return self.ask_user_timeout
+        return self.confirmation_timeout
 
     @staticmethod
     def _empty_metrics() -> dict[str, Any]:

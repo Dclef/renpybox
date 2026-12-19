@@ -311,3 +311,40 @@ def test_reset_and_open_keep_session_plans_isolated(monkeypatch, tmp_path) -> No
     finally:
         session.close()
         harness_tools_module.reset_agent_plan_state_for_tests()
+
+
+def test_two_agent_sessions_do_not_share_plan_state(monkeypatch, tmp_path) -> None:
+    from module.Agent.ToolDispatcher import ToolDispatcher
+    import module.Agent.tools.harness_tools as harness_tools_module
+
+    config = _plan_workspace(tmp_path, monkeypatch)
+    dispatcher = ToolDispatcher(config_loader=lambda: config)
+    harness_tools_module.reset_agent_plan_state_for_tests()
+    store = AgentSessionStore(tmp_path / "sessions")
+    session_a = AgentSession(AgentService(config_loader=lambda: config), lambda _payload: None, store=store)
+    session_b = AgentSession(AgentService(config_loader=lambda: config), lambda _payload: None, store=store)
+    try:
+        with harness_tools_module.agent_session_context(session_a.session_id):
+            dispatcher.execute("update_agent_plan", {"steps": [{"title": "会话A计划", "status": "in_progress"}]})
+        with harness_tools_module.agent_session_context(session_b.session_id):
+            dispatcher.execute("update_agent_plan", {"steps": [{"title": "会话B计划", "status": "pending"}]})
+
+        session_a._messages = [{"id": "1-user", "role": "user", "content": "A"}]
+        session_b._messages = [{"id": "1-user", "role": "user", "content": "B"}]
+        session_a._persist()
+        session_b._persist()
+        saved_a = store.load(session_a.session_id)
+        saved_b = store.load(session_b.session_id)
+        assert saved_a is not None and saved_a["plan"][0]["title"] == "会话A计划"
+        assert saved_b is not None and saved_b["plan"][0]["title"] == "会话B计划"
+
+        with harness_tools_module.agent_session_context(session_a.session_id):
+            visible_a = dispatcher.execute("get_app_workspace_state", {})
+        with harness_tools_module.agent_session_context(session_b.session_id):
+            visible_b = dispatcher.execute("get_app_workspace_state", {})
+        assert visible_a.data["agent_plan"][0]["title"] == "会话A计划"
+        assert visible_b.data["agent_plan"][0]["title"] == "会话B计划"
+    finally:
+        session_a.close()
+        session_b.close()
+        harness_tools_module.reset_agent_plan_state_for_tests()

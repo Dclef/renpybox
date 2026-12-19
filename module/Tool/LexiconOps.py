@@ -88,6 +88,9 @@ FILTER_KEYWORDS = (
 )
 
 RE_VARIABLE_IN_TEXT = re.compile(r"\[([\w.]+)\]")
+# tl 回退只认原文：strings 的 old 行，以及对话块里注释掉的原文。
+RE_TL_OLD_LINE = re.compile(r"^\s*old\b")
+RE_TL_ORIGINAL_COMMENT = re.compile(r"""^\s*#.*["']""")
 RE_CHARACTER_CALL = re.compile(
     r"Character\s*\(\s*(?:_\(\s*)?(['\"])((?:\\\1|.)*?)\1",
     re.MULTILINE,
@@ -1347,27 +1350,85 @@ def _preserve_existing_entries(config: Any) -> list[dict[str, Any]]:
     return entries
 
 
-def _add_preserve_tl_dir(dirs: list[Path], seen: set[str], path: Path | None) -> None:
-    if path is None or not path.exists():
+def _tl_language_from_path(path: Path) -> str:
+    if path.is_file():
+        path = path.parent
+    if path.parent.name.lower() == "tl":
+        name = path.name
+        if name.lower().endswith("_new"):
+            name = name[: -len("_new")]
+        if name and name.lower() not in {"tl", "_filtered_suspicious"}:
+            return name
+    return ""
+
+
+def _preserve_tl_language(config: Any, source_root: Path | None) -> str:
+    """当前配置语言：优先 renpy_tl_folder，其次输入/输出目录名。"""
+    for attribute in ("renpy_tl_folder", "input_folder", "output_folder"):
+        raw = str(getattr(config, attribute, "") or "").strip()
+        if not raw:
+            continue
+        language = _tl_language_from_path(Path(raw))
+        if language:
+            return language
+    roots: list[Path] = []
+    if source_root is not None:
+        roots.append(source_root)
+    for attribute in ("renpy_game_folder", "renpy_project_path"):
+        raw = str(getattr(config, attribute, "") or "").strip()
+        if raw:
+            roots.append(Path(raw))
+    found: list[str] = []
+    seen: set[str] = set()
+    for root in roots:
+        if not root.exists():
+            continue
+        if root.is_file():
+            root = root.parent
+        for tl_root in (root / "tl", root / "game" / "tl", root):
+            if tl_root.name.lower() != "tl" or not tl_root.is_dir():
+                continue
+            try:
+                children = list(tl_root.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                if not child.is_dir():
+                    continue
+                name = child.name
+                lowered = name.lower()
+                if lowered in {"_filtered_suspicious"} or lowered.endswith("_new"):
+                    continue
+                key = lowered
+                if key in seen:
+                    continue
+                seen.add(key)
+                found.append(name)
+    if len(found) == 1:
+        return found[0]
+    return ""
+
+
+def _add_preserve_tl_dir(
+    dirs: list[Path],
+    seen: set[str],
+    path: Path | None,
+    language: str,
+) -> None:
+    if path is None or not path.exists() or not language:
         return
     if path.is_file():
         path = path.parent
     if not path.is_dir():
         return
     if path.name.lower() == "tl":
-        try:
-            children = sorted(
-                (child for child in path.iterdir() if child.is_dir()),
-                key=lambda item: item.name.lower(),
-            )
-        except OSError:
-            return
-        for child in children:
-            if child.name.lower() == "_filtered_suspicious":
-                continue
-            _add_preserve_tl_dir(dirs, seen, child)
+        _add_preserve_tl_dir(dirs, seen, path / language, language)
         return
     if path.parent.name.lower() != "tl":
+        return
+    if path.name.lower() != language.lower():
+        return
+    if path.name.lower().endswith("_new"):
         return
     try:
         key = str(path.resolve()).lower()
@@ -1377,24 +1438,18 @@ def _add_preserve_tl_dir(dirs: list[Path], seen: set[str], path: Path | None) ->
         return
     seen.add(key)
     dirs.append(path)
-    sibling = path.parent / f"{path.name}_new"
-    if sibling.is_dir():
-        try:
-            sibling_key = str(sibling.resolve()).lower()
-        except OSError:
-            sibling_key = str(sibling).lower()
-        if sibling_key not in seen:
-            seen.add(sibling_key)
-            dirs.append(sibling)
 
 
 def _preserve_tl_dirs(config: Any, source_root: Path | None) -> list[Path]:
-    """当前项目里可补充扫描的 tl/<lang>（含同级 ``<lang>_new``）。"""
+    """当前项目里可补充扫描的当前语言 ``tl/<lang>``，不含其它语言或 ``_new``。"""
+    language = _preserve_tl_language(config, source_root)
+    if not language:
+        return []
     dirs: list[Path] = []
     seen: set[str] = set()
     raw_tl = str(getattr(config, "renpy_tl_folder", "") or "").strip()
     if raw_tl:
-        _add_preserve_tl_dir(dirs, seen, Path(raw_tl))
+        _add_preserve_tl_dir(dirs, seen, Path(raw_tl), language)
     roots: list[Path] = []
     if source_root is not None:
         roots.append(source_root)
@@ -1407,9 +1462,9 @@ def _preserve_tl_dirs(config: Any, source_root: Path | None) -> list[Path]:
             continue
         if root.is_file():
             root = root.parent
-        _add_preserve_tl_dir(dirs, seen, root / "tl")
-        _add_preserve_tl_dir(dirs, seen, root / "game" / "tl")
-        _add_preserve_tl_dir(dirs, seen, root)
+        _add_preserve_tl_dir(dirs, seen, root / "tl", language)
+        _add_preserve_tl_dir(dirs, seen, root / "game" / "tl", language)
+        _add_preserve_tl_dir(dirs, seen, root, language)
     return dirs
 
 
@@ -1420,6 +1475,18 @@ def _read_preserve_variables(rpy_file: Path, found: set[str]) -> None:
         raise LexiconOpsError(f"变量源码读取失败：{rpy_file}") from exc
     for var_name in RE_VARIABLE_IN_TEXT.findall(content):
         found.add(f"[{var_name}]")
+
+
+def _read_preserve_tl_variables(rpy_file: Path, found: set[str]) -> None:
+    """只从 tl 原文取 [variable]：old 行，以及对话块里注释掉的原文。"""
+    try:
+        content = rpy_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        raise LexiconOpsError(f"变量源码读取失败：{rpy_file}") from exc
+    for line in content.splitlines():
+        if RE_TL_OLD_LINE.match(line) or RE_TL_ORIGINAL_COMMENT.match(line):
+            for var_name in RE_VARIABLE_IN_TEXT.findall(line):
+                found.add(f"[{var_name}]")
 
 
 def _scan_tl_preserve_variables(
@@ -1434,7 +1501,7 @@ def _scan_tl_preserve_variables(
             parts = [part.lower() for part in rpy_file.parts]
             if "_filtered_suspicious" in parts or ".backups" in parts:
                 continue
-            _read_preserve_variables(rpy_file, found)
+            _read_preserve_tl_variables(rpy_file, found)
 
 
 def _merge_preserve_scan(
@@ -1461,7 +1528,7 @@ def scan_preserve_variables(config: Any, cancel_callback=None, *, merge: bool = 
     """扫描 [variable]；返回 {entries, game_path, cleared}。
 
     ``merge=True``（默认）把新发现的变量并入已有禁翻表，保留手工条目和已禁用行。
-    源码没有 .rpy（已打包或仅有官方 tl）时，会改扫现有 ``tl/<lang>``。
+    源码没有 .rpy（已打包或仅有官方 tl）时，会改扫当前语言 ``tl/<lang>`` 的原文行。
     """
     candidates = list_preserve_scan_candidates(config)
     if not candidates:
@@ -1496,7 +1563,7 @@ def scan_preserve_variables(config: Any, cancel_callback=None, *, merge: bool = 
             if "tl" in [part.lower() for part in rpy_file.parts]:
                 continue
             _read_preserve_variables(rpy_file, found_preserves)
-        # 源码缺失或已打包时回退到 tl；有源码时也补充扫描已有译文里的 [variable]。
+        # 源码缺失或已打包时回退到当前语言 tl 原文；有源码时也补充扫描原文里的 [variable]。
         tl_dirs = _preserve_tl_dirs(config, game_path if source_rpy_count <= 0 else game_path)
         if source_rpy_count <= 0 or tl_dirs:
             _scan_tl_preserve_variables(tl_dirs, found_preserves, cancel_callback)

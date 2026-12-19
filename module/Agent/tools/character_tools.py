@@ -64,9 +64,10 @@ def list_character_cards(
             for c in items
         ]
 
+    localizer = Localizer.get()
     return ToolResult(
         True,
-        f"共 {len(cards)} 张正式角色卡，{len(drafts)} 张草稿。",
+        localizer.agent_tool_character_cards_listed.format(count=len(cards), draft_count=len(drafts)),
         data={
             "characters_enabled": bool(getattr(current, "renpy_workbench_character_cards_enable", False)),
             "count": len(cards),
@@ -89,7 +90,7 @@ def get_character_card(
         return _not_set()
     query = normalize_text(identifier)
     if not query:
-        return ToolResult(False, "请提供角色 ID 或名称。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_character_identifier_required, code="INVALID_ARGUMENT")
     folded = query.casefold()
     with CacheManager.LOCK:
         _load_repo(current)
@@ -107,10 +108,14 @@ def get_character_card(
             if any(normalize_text(tok).casefold() == folded for tok in tokens):
                 return ToolResult(
                     True,
-                    f"已找到角色卡：{card['name']}（{source_name}）",
+                    Localizer.get().agent_tool_character_card_found.format(name=card["name"], source=source_name),
                     data={"source": source_name, "card": card},
                 )
-    return ToolResult(False, f"未找到角色卡：{query}", code="CHARACTER_NOT_FOUND")
+    return ToolResult(
+        False,
+        Localizer.get().agent_tool_character_card_not_found.format(query=query),
+        code="CHARACTER_NOT_FOUND",
+    )
 
 
 def upsert_character_card(
@@ -131,10 +136,10 @@ def upsert_character_card(
     if isinstance(cards, list):
         incoming.extend(item for item in cards if isinstance(item, dict))
     if not incoming:
-        return ToolResult(False, "请提供至少一张角色卡（card 或 cards）。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_character_cards_required, code="INVALID_ARGUMENT")
     for item in incoming:
         if not normalize_text(item.get("name", "")):
-            return ToolResult(False, "每张角色卡必须包含非空的 name 字段。", code="INVALID_ARGUMENT")
+            return ToolResult(False, Localizer.get().agent_tool_character_card_name_required, code="INVALID_ARGUMENT")
     mode = strategy if strategy in ("merge", "skip", "overwrite") else "overwrite"
 
     with CacheManager.LOCK:
@@ -149,7 +154,12 @@ def upsert_character_card(
 
     return ToolResult(
         True,
-        f"角色卡已保存：新增 {stats['added']} 张，更新 {stats['updated']} 张，跳过 {stats['skipped']} 张（总计 {len(updated)} 张）。",
+        Localizer.get().agent_tool_character_cards_saved.format(
+            added=stats["added"],
+            updated=stats["updated"],
+            skipped=stats["skipped"],
+            total=len(updated),
+        ),
         data={
             **stats,
             "total": len(updated),
@@ -170,7 +180,7 @@ def delete_character_card(
         return _not_set()
     query = normalize_text(identifier)
     if not query:
-        return ToolResult(False, "请提供要删除的角色 ID 或名称。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_delete_character_identifier_required, code="INVALID_ARGUMENT")
     folded = query.casefold()
 
     with CacheManager.LOCK:
@@ -186,13 +196,17 @@ def delete_character_card(
                 continue
             kept.append(card)
         if removed is None:
-            return ToolResult(False, f"未找到角色卡：{query}", code="CHARACTER_NOT_FOUND")
+            return ToolResult(
+                False,
+                Localizer.get().agent_tool_character_card_not_found.format(query=query),
+                code="CHARACTER_NOT_FOUND",
+            )
         current.renpy_workbench_character_cards = kept
         repository.save_workbench_view(current)
 
     return ToolResult(
         True,
-        f"已删除角色卡：{removed['name']}（剩余 {len(kept)} 张）。",
+        Localizer.get().agent_tool_character_card_deleted.format(name=removed["name"], remaining=len(kept)),
         data={"deleted_id": removed["id"], "deleted_name": removed["name"], "remaining": len(kept)},
     )
 
@@ -213,7 +227,7 @@ def get_worldbook(
     filled = sum(1 for v in worldbook.values() if v)
     return ToolResult(
         True,
-        f"已读取世界观（已填 {filled}/{len(WORLD_FIELDS)} 个字段）。",
+        Localizer.get().agent_tool_worldbook_read.format(filled=filled, total=len(WORLD_FIELDS)),
         data={
             "worldbook_enabled": bool(getattr(current, "renpy_workbench_worldbook_enable", False)),
             "worldbook": worldbook,
@@ -235,12 +249,15 @@ def update_worldbook(
     if _resolve_paths(current) is None:
         return _not_set()
     if not isinstance(fields, dict) or (not fields and enabled is None):
-        return ToolResult(False, "请提供至少一个世界观字段或 enabled 开关。", code="INVALID_ARGUMENT")
+        return ToolResult(False, Localizer.get().agent_tool_worldbook_fields_required, code="INVALID_ARGUMENT")
     unknown = set(fields) - set(WORLD_FIELDS)
     if unknown:
         return ToolResult(
             False,
-            f"不支持的世界观字段：{', '.join(sorted(unknown))}；可用字段：{', '.join(WORLD_FIELDS)}",
+            Localizer.get().agent_tool_worldbook_unknown_fields.format(
+                unknown=", ".join(sorted(unknown)),
+                supported=", ".join(WORLD_FIELDS),
+            ),
             code="INVALID_WORLD_FIELD",
         )
 
@@ -256,7 +273,9 @@ def update_worldbook(
 
     return ToolResult(
         True,
-        f"已更新世界观字段：{', '.join(sorted(fields.keys())) or 'worldbook_enabled'}。",
+        Localizer.get().agent_tool_worldbook_updated.format(
+            fields=", ".join(sorted(fields.keys())) or "worldbook_enabled",
+        ),
         data={
             "updated_fields": sorted(fields.keys()),
             "worldbook_enabled": bool(current.renpy_workbench_worldbook_enable),
@@ -313,7 +332,10 @@ def extract_characters_from_worldbook(
         if preview or not drafts:
             return ToolResult(
                 True,
-                f"从世界观识别到 {len(drafts)} 位缺失角色（已跳过已有 {len(extracted.get('skipped_existing', []))} 位）。",
+                Localizer.get().agent_tool_worldbook_extract_preview.format(
+                    count=len(drafts),
+                    skipped=len(extracted.get("skipped_existing", [])),
+                ),
                 data={"preview": True, **extracted},
             )
 
@@ -330,7 +352,11 @@ def extract_characters_from_worldbook(
 
         return ToolResult(
             True,
-            f"已从世界观补建角色卡：新增 {stats['added']} 张，更新 {stats['updated']} 张，跳过已有 {len(extracted.get('skipped_existing', []))} 位。",
+            Localizer.get().agent_tool_worldbook_extract_saved.format(
+                added=stats["added"],
+                updated=stats["updated"],
+                skipped=len(extracted.get("skipped_existing", [])),
+            ),
             data={"preview": False, **extracted, **stats, "total": len(updated)},
         )
     finally:
@@ -377,7 +403,7 @@ def import_characters_from_glossary(
     if preview or not built["drafts"]:
         return ToolResult(
             True,
-            f"术语表可转换为角色卡 {built['total']} 条。",
+            Localizer.get().agent_tool_glossary_import_preview.format(count=built["total"]),
             data={"preview": True, **built},
         )
 
@@ -394,6 +420,10 @@ def import_characters_from_glossary(
 
     return ToolResult(
         True,
-        f"已从术语表导入角色卡：新增 {stats['added']} 张，更新 {stats['updated']} 张，跳过 {stats['skipped']} 张。",
+        Localizer.get().agent_tool_glossary_import_saved.format(
+            added=stats["added"],
+            updated=stats["updated"],
+            skipped=stats["skipped"],
+        ),
         data={"preview": False, **built, **stats, "total": len(updated)},
     )
