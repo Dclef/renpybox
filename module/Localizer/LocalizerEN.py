@@ -1076,6 +1076,7 @@ class LocalizerEN(LocalizerZH):
     agent_glossary_prompt_budget: str = "Chunk input with context exceeds the safe platform input budget and was not sent; check the model capacity configuration"
     lexicon_agent_character_candidate: str = "Character name (Agent extraction)"
     agent_glossary_partial_done: str = "Agent extraction ended: {done}/{total} chunks succeeded, {count} candidates; coverage is incomplete"
+    agent_glossary_partial_done_unsent: str = "Agent extraction ended: {done}/{total} chunks succeeded, {count} candidates; {truncated} chunks were not sent; coverage is incomplete"
     lexicon_agent_unset_glossary: str = "No Agent API is configured, so terms cannot be extracted. Select an API on the Agent page and try again."
     lexicon_agent_confirm_glossary: str = "Extracting terms with the Agent calls an external model; confirm=true is required"
     lexicon_agent_confirm_characters: str = "Extracting names with the Agent calls an external model; confirm=true is required"

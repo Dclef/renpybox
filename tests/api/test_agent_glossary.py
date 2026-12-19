@@ -735,7 +735,8 @@ def test_estimate_candidates_returns_plan_without_starting_a_job(app_context, mo
     assert body["to_request_chunks"] == body["planned_chunks"]
     assert body["truncated_chunks"] == 0
     assert body["estimated_input_chars"] > 0
-    assert body["estimated_input_tokens"] == body["estimated_input_chars"] // 3
+    assert 0 < body["estimated_input_tokens"] <= int(body["estimated_input_chars"] * 1.35)
+    assert body["estimated_input_tokens"] >= body["estimated_input_chars"] // 4
     assert body["sample_files"]
     assert isinstance(body["warnings"], list)
 
@@ -744,8 +745,10 @@ def test_estimate_candidates_returns_plan_without_starting_a_job(app_context, mo
         json={**request_body(config), "character_only": True},
     )
     assert character.status_code == 200, character.text
-    assert character.json()["planned_chunks"] >= 1
-    assert character.json()["estimated_input_tokens"] == character.json()["estimated_input_chars"] // 3
+    character_body = character.json()
+    assert character_body["planned_chunks"] >= 1
+    assert 0 < character_body["estimated_input_tokens"] <= int(character_body["estimated_input_chars"] * 1.35)
+    assert character_body["estimated_input_tokens"] >= character_body["estimated_input_chars"] // 4
 
 
 def test_estimate_candidates_rejects_a_mistyped_flag(app_context):

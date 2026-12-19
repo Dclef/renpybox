@@ -1,6 +1,8 @@
-import { Button, Modal, Tag } from 'antd';
+import { Button, Modal, Progress, Tag } from 'antd';
 import type { TlSnapshotEntry } from '../api';
+import { fillTemplate } from '../glossaryView.mjs';
 import { formatSnapshotLocalTime, snapshotReasonLabel } from '../snapshotView.mjs';
+import type { TlRestoreProgress } from '../tlSnapshotRestore.mjs';
 import { Dialog } from '../ui';
 import type { TextKey } from '../i18n';
 
@@ -11,6 +13,7 @@ export function TlSnapshotModal({
   restoringId,
   engineBusy,
   confirmSnapId,
+  progress,
   t,
   onClose,
   onAskRestore,
@@ -23,15 +26,39 @@ export function TlSnapshotModal({
   restoringId: string;
   engineBusy: boolean;
   confirmSnapId: string;
+  progress: TlRestoreProgress | null;
   t: (key: TextKey) => string;
   onClose: () => void;
   onAskRestore: (snapshotId: string) => void;
   onCancelConfirm: () => void;
   onConfirmRestore: (snapshotId: string) => void;
 }) {
+  const restoring = Boolean(restoringId);
   return (
     <>
-      <Modal open={open} onCancel={() => { if (!restoringId) onClose(); }} footer={null} title={t('extract_tl_snapshots_title')} width={680}>
+      <Modal
+        open={open}
+        onCancel={() => { if (!restoring) onClose(); }}
+        footer={null}
+        title={t('extract_tl_snapshots_title')}
+        width={680}
+        closable={!restoring}
+        maskClosable={!restoring}
+        keyboard={!restoring}
+      >
+        {progress ? (
+          <div style={{ marginBottom: 12 }} data-testid="tl-snapshot-restore-progress">
+            <Progress percent={progress.percent} status="active" />
+            <p style={{ fontSize: 12, margin: '6px 0 0' }}>
+              {fillTemplate(t('extract_tl_snapshot_restore_progress'), {
+                message: progress.message || t('extract_tl_snapshot_restore_starting'),
+                done: progress.done,
+                total: progress.total,
+                percent: progress.percent,
+              })}
+            </p>
+          </div>
+        ) : null}
         {loading ? <p>…</p> : !snapshots.length ? <p>{t('extract_tl_snapshots_empty')}</p> : (
           <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 8 }}>
             {snapshots.map((snap) => {
@@ -47,7 +74,7 @@ export function TlSnapshotModal({
                     <div><strong>{snap.snapshot_id}</strong> <Tag>{snapshotReasonLabel(snap.reason, (key) => t(key as TextKey))}</Tag></div>
                     <small>{meta}</small>
                   </div>
-                  <Button size="small" loading={restoringId === snap.snapshot_id} disabled={Boolean(restoringId) || engineBusy} onClick={() => onAskRestore(snap.snapshot_id)}>
+                  <Button size="small" loading={restoringId === snap.snapshot_id} disabled={restoring || engineBusy} onClick={() => onAskRestore(snap.snapshot_id)}>
                     {t('extract_tl_snapshot_restore')}
                   </Button>
                 </li>
@@ -56,7 +83,7 @@ export function TlSnapshotModal({
           </ul>
         )}
       </Modal>
-      {confirmSnapId ? (
+      {confirmSnapId && !restoring ? (
         <Dialog
           title={t('extract_tl_snapshot_restore_confirm_title')}
           confirmText={t('extract_tl_snapshot_restore')}

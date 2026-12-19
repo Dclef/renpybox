@@ -62,6 +62,21 @@ const safeNonNegNumber = (value) => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
 const safeText = (value, max = 200) => String(value ?? '').trim().slice(0, max);
+const hasFiniteCount = (value) => value != null && value !== '' && Number.isFinite(Number(value));
+
+/** 待处理块数优先读后端 pending；缺省时只用执行集 total-completed，不用 planned-completed。 */
+function pendingFromSnapshot(raw, total, completed) {
+  if (hasFiniteCount(raw?.pending_chunks)) return safeNonNegInt(raw.pending_chunks);
+  return Math.max(0, total - completed);
+}
+
+function pendingFromResult(result, executedTotal) {
+  if (hasFiniteCount(result?.llm_chunks_pending)) return safeNonNegInt(result.llm_chunks_pending);
+  const completed = hasFiniteCount(result?.llm_chunks_completed)
+    ? safeNonNegInt(result.llm_chunks_completed)
+    : safeNonNegInt(result?.llm_chunks_success) + safeNonNegInt(result?.llm_chunks_failed);
+  return Math.max(0, executedTotal - completed);
+}
 
 /**
  * 把 0..1 的任务进度安全地转成 0..100 的整数百分比。
@@ -137,15 +152,17 @@ export function normalizeExtractionProgress(raw) {
       line: safeNonNegInt(item.line),
     };
   }).filter((item) => item.src);
+  const totalChunks = safeNonNegInt(raw.total_chunks);
+  const completedChunks = safeNonNegInt(raw.completed_chunks);
   return {
     phase: safeText(raw.phase, 40) || 'extracting',
     plannedTotal: safeNonNegInt(raw.planned_chunks ?? raw.planned_total),
     truncatedChunks: safeNonNegInt(raw.truncated_chunks),
-    totalChunks: safeNonNegInt(raw.total_chunks),
-    completedChunks: safeNonNegInt(raw.completed_chunks),
+    totalChunks,
+    completedChunks,
     successfulChunks: safeNonNegInt(raw.successful_chunks),
     failedChunks: safeNonNegInt(raw.failed_chunks),
-    pendingChunks: safeNonNegInt(raw.pending_chunks),
+    pendingChunks: pendingFromSnapshot(raw, totalChunks, completedChunks),
     elapsedSeconds: safeNonNegNumber(raw.elapsed_seconds),
     activeChunks,
     recentChunks,
@@ -187,11 +204,13 @@ export function warningHeadline(view, digest, result = {}) {
   const r = result && typeof result === 'object' ? result : {};
   const reportedIncomplete = r.coverage_complete === false || r.status === 'partial' || r.status === 'failed';
   if (!view || view.totalChunks <= 0) {
-    const total = safeNonNegInt(r.llm_chunks_planned ?? r.llm_chunks_total);
+    const executed = safeNonNegInt(r.llm_chunks_total);
+    const planned = safeNonNegInt(r.llm_chunks_planned);
+    const total = executed > 0 ? executed : planned;
     return {
       hasChunkSummary: total > 0 && r.llm_chunks_success != null,
       successful: safeNonNegInt(r.llm_chunks_success), total,
-      failed: safeNonNegInt(r.llm_chunks_failed), pending: safeNonNegInt(r.llm_chunks_pending),
+      failed: safeNonNegInt(r.llm_chunks_failed), pending: pendingFromResult(r, total),
       warningCount, coverageIncomplete: reportedIncomplete,
     };
   }

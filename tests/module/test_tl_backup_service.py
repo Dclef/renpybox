@@ -442,3 +442,30 @@ def test_scan_preserve_merges_manual_rows_and_reads_tl_when_source_is_packaged(t
     assert "[manual]" not in overwritten_srcs
     assert "[hero_name]" in overwritten_srcs
     assert "[side_quest]" in overwritten_srcs
+
+
+def test_restore_progress_callback_reports_pre_snapshot_and_files(tmp_path):
+    root, tl = _project(tmp_path)
+    (tl / "a.rpy").write_text("one\n", encoding="utf-8")
+    (tl / "b.rpy").write_text("two\n", encoding="utf-8")
+    created = TlBackupService.create_snapshot(root, "chinese", "manual")
+    assert created is not None
+    (tl / "a.rpy").write_text("changed\n", encoding="utf-8")
+    events: list[tuple[str, int, int]] = []
+
+    restored = TlBackupService.restore_snapshot(
+        root,
+        "chinese",
+        created["snapshot_id"],
+        progress=lambda message, done, total: events.append((message, done, total)),
+    )
+    assert restored["file_count"] == 2
+    assert events
+    assert events[0][0] == "正在创建回档前快照"
+    assert any(message.startswith("正在恢复 ") and total == 2 for message, _done, total in events)
+    assert events[-1] == ("正在恢复 2/2 个文件", 2, 2)
+    with zipfile.ZipFile(created["path"]) as archive:
+        assert archive.getinfo("a.rpy").compress_type == zipfile.ZIP_DEFLATED
+        assert ".renpybox_snapshot.json" in archive.namelist()
+    listed = TlBackupService.list_snapshots(root, "chinese")
+    assert any(item["snapshot_id"] == created["snapshot_id"] for item in listed)

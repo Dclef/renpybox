@@ -12,6 +12,9 @@ from module.Extract.GlossaryCandidateService import (
     ExtractionProgress,
     GlossaryCandidateService,
     REASONING_MAX_CHARS,
+    count_cjk_chars,
+    estimate_input_tokens_from_counts,
+    estimate_input_tokens_from_text,
     extract_character_candidates,
     extract_glossary_candidates,
 )
@@ -1249,6 +1252,7 @@ def test_chunk_cap_samples_story_files_instead_of_the_prefix(monkeypatch):
     assert snapshot["completed_chunks"] == snapshot["total_chunks"]
     assert result["llm_chunks_total"] == 4
     assert result["llm_chunks_planned"] == snapshot["planned_chunks"]
+    assert result["llm_chunks_pending"] == 0
     assert result["coverage_complete"] is False
     assert any("未分析部分不算完成" in warning for warning in result["warnings"])
     assert any("MAX_LLM_CHUNKS" in message and "未发送" in message for message in logged)
@@ -1275,9 +1279,33 @@ def test_estimate_does_not_call_the_model(tmp_path, monkeypatch):
     assert result["to_request_chunks"] == result["planned_chunks"]
     assert result["truncated_chunks"] == 0
     assert result["estimated_input_chars"] > 0
-    assert result["estimated_input_tokens"] == result["estimated_input_chars"] // 3
+    items, _ = make_service(target_path=str(game))._collect_corpus()
+    planned, selected, _truncated = make_service(target_path=str(game))._prepare_request(items, dry_run=True)
+    prompt_service = make_service(target_path=str(game))
+    texts = [prompt_service._build_prompt(planned[index])[0]["content"] for index in selected]
+    assert result["estimated_input_chars"] == sum(len(text) for text in texts)
+    assert result["estimated_input_tokens"] == estimate_input_tokens_from_counts(
+        result["estimated_input_chars"],
+        sum(count_cjk_chars(text) for text in texts),
+    )
+    assert 0 < result["estimated_input_tokens"] <= int(result["estimated_input_chars"] * 1.35)
     assert result["sample_files"] == ["story.rpy"]
     assert isinstance(result["warnings"], list)
+
+
+def test_cjk_aware_token_estimate_formula():
+    english = "Eileen met Karn at the east gate."
+    chinese = "艾琳在东门遇见了商人卡恩。"
+    mixed = english + chinese
+    assert count_cjk_chars(english) == 0
+    assert count_cjk_chars(chinese) == len(chinese)
+    assert estimate_input_tokens_from_text(english) == int(len(english) / 3.4)
+    assert estimate_input_tokens_from_text(chinese) == int(len(chinese) * 1.35)
+    assert estimate_input_tokens_from_text(mixed) == estimate_input_tokens_from_counts(
+        len(mixed), count_cjk_chars(mixed)
+    )
+    assert estimate_input_tokens_from_text(chinese) > len(chinese) // 3
+    assert estimate_input_tokens_from_counts(0, 0) == 0
 
 
 def test_recent_chunks_keep_reasoning_and_trace_id(monkeypatch):

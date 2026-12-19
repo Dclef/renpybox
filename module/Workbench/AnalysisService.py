@@ -322,6 +322,7 @@ class WorkbenchAnalysisService(Base):
             8,
         )
         started_at = time.perf_counter()
+        worldbook = CharacterScanner.worldbook_from_config(config)
         if force_rescan:
             candidates = self.scanner.build_candidates(
                 config,
@@ -329,6 +330,7 @@ class WorkbenchAnalysisService(Base):
                 self.resolve_project_root(config),
                 self._report_progress,
                 force_rescan = True,
+                worldbook = worldbook,
             )
         else:
             candidates = self.scanner.build_candidates(
@@ -336,6 +338,7 @@ class WorkbenchAnalysisService(Base):
                 items,
                 self.resolve_project_root(config),
                 self._report_progress,
+                worldbook = worldbook,
             )
         self.info(
             f"[Workbench] 角色候选完成：{len(candidates)} 个，"

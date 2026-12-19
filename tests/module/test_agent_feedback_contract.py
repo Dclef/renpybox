@@ -384,14 +384,17 @@ def test_chunk_cap_keeps_unsent_work_visible(monkeypatch):
     svc.MAX_LLM_CHUNKS = 2
     result = svc.run()
     assert result["llm_chunks_total"] == 2
-    assert result["llm_chunks_planned"] == 8 and result["llm_chunks_pending"] == 6
+    assert result["llm_chunks_planned"] == 8 and result["llm_chunks_pending"] == 0
+    assert result["llm_chunks_total"] == 2
     assert result["coverage_percent"] == 25 and not result["coverage_complete"]
-    # 进度分母是这次实际执行的块，未发送的块记在 truncated_chunks，不再撑大 pending。
+    # 结果 pending 与进度同口径：只统计本次实际执行但尚未完成的块。
+    # 未发送块继续由 planned / truncated 表达。
     assert events[-1]["total_chunks"] == 2
     assert events[-1]["planned_chunks"] == 8
     assert events[-1]["truncated_chunks"] == 6
     assert events[-1]["pending_chunks"] == 0
     assert events[-1]["completed_chunks"] == 2
+    assert result["llm_chunks_pending"] == events[-1]["pending_chunks"]
 
 
 def test_context_overflow_is_reported_without_dropping_source(tmp_path):

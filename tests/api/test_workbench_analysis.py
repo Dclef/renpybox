@@ -59,7 +59,7 @@ def workbench(tmp_path, monkeypatch):
     app.include_router(jobs_router)
     monkeypatch.setattr(WorkbenchAnalysisService, "ensure_analysis_ready", lambda self, config, **kwargs: {})
     monkeypatch.setattr(WorkbenchAnalysisService, "load_scope_items", lambda self, config, scope: ([], "测试语料"))
-    monkeypatch.setattr(CharacterScanner, "build_candidates", lambda *args: [
+    monkeypatch.setattr(CharacterScanner, "build_candidates", lambda *args, **kwargs: [
         CharacterCandidate("Alice", aliases=["新别名"], sample_lines=["台词"], name_translation="新译名"),
         CharacterCandidate("Bob"),
     ])
@@ -555,3 +555,120 @@ def test_from_worldbook_occupies_engine_but_glossary_does_not(workbench):
     )
     assert glossary.status_code == 200, glossary.text
     engine.release_status(Engine.Status.TESTING)
+
+
+def test_import_file_empty_mapping_and_skipped_no_name(workbench):
+    client, _config, _repository, _engine = workbench
+    csv_bytes = "角色名,中文名\nHeroA,英雄A\n,无名\nHeroB,英雄B\n".encode("utf-8")
+
+    preview = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.csv", csv_bytes, "text/csv")},
+        data={"preview": "true", "mapping_json": "{}"},
+    )
+    assert preview.status_code == 200, preview.text
+    payload = preview.json()
+    assert payload["suggested_mapping"]["角色名"] == "name"
+    assert payload["mapping"]["角色名"] == "name"
+    assert payload["supported_fields"] == [
+        "name", "name_translation", "aliases", "identity", "personality",
+        "speech_style", "faction", "relationship_notes", "prompt_notes",
+    ]
+    assert payload["skipped_no_name"] == 1
+    assert [card["name"] for card in payload["cards_preview"]] == ["HeroA", "HeroB"]
+
+    commit = client.post(
+        "/api/workbench/characters/import-file",
+        files={"file": ("heroes.csv", csv_bytes, "text/csv")},
+        data={"preview": "false", "strategy": "merge", "mapping_json": "{}"},
+    )
+    assert commit.status_code == 200, commit.text
+    body = commit.json()
+    assert body["imported_count"] == 2
+    assert body["skipped_no_name"] == 1
+    assert body["added"] == 2
+
+
+def test_import_file_does_not_block_event_loop(workbench, monkeypatch):
+    import asyncio
+    import time
+
+    import httpx
+
+    client, _config, _repository, _engine = workbench
+    csv_bytes = "角色名,中文名\nHeroA,英雄A\n".encode("utf-8")
+
+    real_preview = __import__(
+        "module.Workbench.CharacterImportService",
+        fromlist=["preview_tabular_import"],
+    ).preview_tabular_import
+
+    def slow_preview(filename, content, mapping=None):
+        time.sleep(0.35)
+        return real_preview(filename, content, mapping)
+
+    monkeypatch.setattr(
+        "module.Workbench.CharacterImportService.preview_tabular_import",
+        slow_preview,
+    )
+
+    async def run():
+        ticks = {"n": 0}
+        stop = {"flag": False}
+
+        async def ticker():
+            while not stop["flag"]:
+                ticks["n"] += 1
+                await asyncio.sleep(0.02)
+
+        task = asyncio.create_task(ticker())
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            response = await async_client.post(
+                "/api/workbench/characters/import-file",
+                files={"file": ("heroes.csv", csv_bytes, "text/csv")},
+                data={"preview": "true"},
+            )
+        stop["flag"] = True
+        await task
+        return ticks["n"], response
+
+    ticks, response = asyncio.run(run())
+    assert response.status_code == 200, response.text
+    assert ticks >= 5
+
+
+def test_from_worldbook_preview_does_not_write_and_commit_accepts_selected_cards(workbench, monkeypatch):
+    client, _config, repository, _engine = workbench
+    monkeypatch.setattr(
+        TaskRequester,
+        "request",
+        lambda self, messages, *, response_shape="none": (
+            False,
+            "think",
+            '{"characters": [{"name": "Nora", "identity": "队长"}, {"name": "Mira", "identity": "法师"}]}',
+            10,
+            10,
+        ),
+    )
+    before = [card["name"] for card in repository.load().assets.character_cards]
+    preview = client.post(
+        "/api/workbench/characters/from-worldbook",
+        json={"preview": True, "worldbook": {"setting_summary": "Nora 与 Mira"}},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["preview"] is True
+    assert {card["name"] for card in preview.json()["drafts"]} == {"Nora", "Mira"}
+    assert [card["name"] for card in repository.load().assets.character_cards] == before
+
+    selected = [card for card in preview.json()["drafts"] if card["name"] == "Nora"]
+    selected[0]["identity"] = "边境队长"
+    commit = client.post(
+        "/api/workbench/characters/from-worldbook",
+        json={"preview": False, "cards": selected, "strategy": "merge"},
+    )
+    assert commit.status_code == 200, commit.text
+    names = {card["name"]: card for card in commit.json()["characters"]}
+    assert "Nora" in names
+    assert names["Nora"]["identity"] == "边境队长"
+    assert "Mira" not in names

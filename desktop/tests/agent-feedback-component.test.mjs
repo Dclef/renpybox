@@ -244,6 +244,31 @@ test('truncation banner, live open reasoning, and recent chunks trace trigger re
   assert.match(html, /data-testid="agent-feedback-recent-toggle"/);
 });
 
+test('truncated completed job shows pending 0 instead of planned minus completed', () => {
+  const html = render({
+    result: {
+      extraction_progress: {
+        phase: 'completed',
+        planned_chunks: 8,
+        total_chunks: 2,
+        truncated_chunks: 6,
+        completed_chunks: 2,
+        successful_chunks: 2,
+        failed_chunks: 0,
+        pending_chunks: 0,
+        elapsed_seconds: 3,
+        active_chunks: [],
+        candidates: [],
+      },
+    },
+  });
+  assert.ok(html.includes('分块 2/2'));
+  assert.ok(html.includes('待处理 0'));
+  assert.doesNotMatch(html, /待处理 6/);
+  assert.match(html, /data-testid="agent-feedback-truncated-banner"/);
+  assert.ok(html.includes('8'));
+});
+
 test('truncation banner still accepts legacy planned_total when planned_chunks is absent', () => {
   const html = render({
     active: true,

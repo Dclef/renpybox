@@ -33,7 +33,7 @@ def make_service(monkeypatch, *, candidates=None):
     monkeypatch.setattr(
         scanner_module.CharacterScanner,
         "build_candidates",
-        lambda self, config, items, project_root, progress=None: list(candidates or []),
+        lambda self, config, items, project_root, progress=None, **kwargs: list(candidates or []),
     )
     return service
 

@@ -59,6 +59,35 @@ _ESCAPES = {
     "\\": "\\",
 }
 
+# CJK 统一按校准后的权重计 token；非 CJK 仍接近 3 字符/token。
+# 1.35 与 3.4 来自中英合成语料对 o200k_base / cl100k_base 的对照，不依赖运行时 tiktoken。
+CJK_TOKEN_WEIGHT = 1.35
+NON_CJK_CHARS_PER_TOKEN = 3.4
+_CJK_CHAR_RE = re.compile(
+    r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3000-\u303F\u3040-\u30FF\uFF00-\uFFEF]"
+)
+
+
+def count_cjk_chars(text: str) -> int:
+    """统计估算用的 CJK 字符数（汉字、假名、CJK 标点与全角字符）。"""
+    if not text:
+        return 0
+    return len(_CJK_CHAR_RE.findall(text))
+
+
+def estimate_input_tokens_from_counts(chars: int, cjk_chars: int) -> int:
+    """由总字符数与 CJK 字符数估算输入 token，结果为确定性整数。"""
+    total = max(0, int(chars))
+    cjk = min(total, max(0, int(cjk_chars)))
+    non_cjk = total - cjk
+    return int(cjk * CJK_TOKEN_WEIGHT + non_cjk / NON_CJK_CHARS_PER_TOKEN)
+
+
+def estimate_input_tokens_from_text(text: str) -> int:
+    """对单段文本做 CJK 感知的输入 token 估算。"""
+    value = str(text or "")
+    return estimate_input_tokens_from_counts(len(value), count_cjk_chars(value))
+
 
 def _unescape(text: str) -> str:
     """只还原 Ren'Py 字符串里常见的转义，避免 unicode_escape 破坏非 ASCII。"""
@@ -567,8 +596,11 @@ class GlossaryCandidateService(Base):
                 f"因单次上限跳过 {truncated} 块（按剧情对白优先、按源文件轮询抽样）。"
             )
         chars = 0
+        cjk_chars = 0
         for index in selected:
-            chars += len(self._build_prompt(planned[index])[0]["content"])
+            content = self._build_prompt(planned[index])[0]["content"]
+            chars += len(content)
+            cjk_chars += count_cjk_chars(content)
         files: list[str] = []
         for source in sorted({str(item.get("source") or "") for item in items}):
             if source:
@@ -581,7 +613,7 @@ class GlossaryCandidateService(Base):
             "to_request_chunks": len(selected),
             "truncated_chunks": truncated,
             "estimated_input_chars": chars,
-            "estimated_input_tokens": chars // 3,
+            "estimated_input_tokens": estimate_input_tokens_from_counts(chars, cjk_chars),
             "sample_files": files[:10],
             "warnings": warnings,
         }
@@ -761,12 +793,27 @@ class GlossaryCandidateService(Base):
         self.progress.set_phase(PHASE_COMPLETED)
         self._emit(force = True)
         planned_total = len(planned_chunks)
+        executed_total = total
         coverage_percent = int(100 * succeeded / max(1, planned_total))
         if status != "completed":
             coverage_percent = min(99, coverage_percent)
+        if status == "completed":
+            done_message = Localizer.get().agent_glossary_done.format(count = len(enriched))
+        elif truncated:
+            done_message = Localizer.get().agent_glossary_partial_done_unsent.format(
+                done = succeeded,
+                total = executed_total,
+                count = len(enriched),
+                truncated = truncated,
+            )
+        else:
+            done_message = Localizer.get().agent_glossary_partial_done.format(
+                done = succeeded,
+                total = executed_total,
+                count = len(enriched),
+            )
         self._report(
-            Localizer.get().agent_glossary_done.format(count = len(enriched)) if status == "completed"
-            else Localizer.get().agent_glossary_partial_done.format(done = succeeded, total = planned_total, count = len(enriched)),
+            done_message,
             coverage_percent if status != "completed" else 100,
         )
         return {
@@ -779,7 +826,7 @@ class GlossaryCandidateService(Base):
             "llm_chunks_completed": len(results),
             "llm_chunks_failed": len(results) - succeeded,
             "llm_chunks_started": getattr(self, "_started_chunks", len(results)),
-            "llm_chunks_pending": planned_total - len(results),
+            "llm_chunks_pending": max(0, executed_total - len(results)),
             "coverage_percent": coverage_percent,
             "warnings": warnings,
             "status": status,
@@ -1104,12 +1151,32 @@ class GlossaryCandidateService(Base):
         return self._cached_input_byte_limit
 
     def _row_chars(self, row: dict[str, Any]) -> int:
+        cache = getattr(self, "_chunk_row_chars", None)
+        identifier = row.get("id")
+        if cache is not None and identifier is not None:
+            key = int(identifier)
+            cached = cache.get(key)
+            if cached is not None:
+                return cached
+            value = len(str(row.get("text", ""))) + len(str(row.get("statement", "")))
+            cache[key] = value
+            return value
         return len(str(row.get("text", ""))) + len(str(row.get("statement", "")))
 
     def _row_bytes(self, row: dict[str, Any]) -> int:
         # JSONLINE 会再被包进消息 JSON，字节数按这一层转义来估。
+        cache = getattr(self, "_chunk_row_bytes", None)
+        identifier = row.get("id")
+        if cache is not None and identifier is not None:
+            key = int(identifier)
+            cached = cache.get(key)
+            if cached is not None:
+                return cached
         line = json.dumps(row, ensure_ascii=False) + "\n"
-        return len(json.dumps(line, ensure_ascii=False).encode("utf-8"))
+        value = len(json.dumps(line, ensure_ascii=False).encode("utf-8"))
+        if cache is not None and identifier is not None:
+            cache[int(identifier)] = value
+        return value
 
     def _index_definitions(
         self, items: Sequence[dict[str, Any]]
@@ -1141,6 +1208,8 @@ class GlossaryCandidateService(Base):
             if name:
                 refs.discard(name)
             references[identifier] = refs
+        for bucket in definitions.values():
+            bucket.sort(key=lambda row: (int(row.get("line") or 0), int(row["id"]), str(row.get("source") or "")))
         return definitions, references
 
     def _header_caps(self, byte_budget: int) -> tuple[int, int, int]:
@@ -1151,28 +1220,18 @@ class GlossaryCandidateService(Base):
             int(max(0, byte_budget) * ratio),
         )
 
-    def _select_header(
+    def _header_from_frequency(
         self,
-        content: Sequence[dict[str, Any]],
+        frequency: dict[str, int],
+        content_ids: set[int],
         definitions: dict[str, list[dict[str, Any]]],
-        references: dict[int, set[str]],
         byte_budget: int,
     ) -> tuple[list[dict[str, Any]], int]:
-        """收集窗口直接引用的定义，去重后按引用频次从高到低截到 25% 预算内。"""
-        content_ids = {int(row["id"]) for row in content}
-        frequency: dict[str, int] = {}
-        for row in content:
-            for ref in references.get(int(row["id"]), ()):
-                if ref in definitions:
-                    frequency[ref] = frequency.get(ref, 0) + 1
+        """按已统计的引用频次挑选表头；定义桶须已按 (line, id, source) 排好。"""
         ranked: list[dict[str, Any]] = []
         seen = set(content_ids)
         for name in sorted(frequency, key=lambda item: (-frequency[item], item)):
-            rows = sorted(
-                definitions[name],
-                key=lambda row: (int(row.get("line") or 0), int(row["id"]), str(row.get("source") or "")),
-            )
-            for row in rows:
+            for row in definitions[name]:
                 identifier = int(row["id"])
                 if identifier in seen:
                     continue
@@ -1202,6 +1261,22 @@ class GlossaryCandidateService(Base):
             header_chars += chars
             header_bytes += nbytes
         return header, limited
+
+    def _select_header(
+        self,
+        content: Sequence[dict[str, Any]],
+        definitions: dict[str, list[dict[str, Any]]],
+        references: dict[int, set[str]],
+        byte_budget: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """收集窗口直接引用的定义，去重后按引用频次从高到低截到 25% 预算内。"""
+        content_ids = {int(row["id"]) for row in content}
+        frequency: dict[str, int] = {}
+        for row in content:
+            for ref in references.get(int(row["id"]), ()):
+                if ref in definitions:
+                    frequency[ref] = frequency.get(ref, 0) + 1
+        return self._header_from_frequency(frequency, content_ids, definitions, byte_budget)
 
     def _rows_within_limits(self, rows: Sequence[dict[str, Any]], byte_budget: int) -> bool:
         if len(rows) > self.CHUNK_MAX_ITEMS:
@@ -1253,11 +1328,31 @@ class GlossaryCandidateService(Base):
             self._ensure_not_cancelled()
             cursor = pos
             content: list[dict[str, Any]] = []
+            content_ids: set[int] = set()
+            frequency: dict[str, int] = {}
             while cursor < count:
-                trial = [*content, file_items[cursor]]
-                if content and not self._window_fits(trial, definitions, references, byte_budget):
-                    break
-                content = trial
+                row = file_items[cursor]
+                if content:
+                    trial_ids = set(content_ids)
+                    trial_frequency = dict(frequency)
+                    identifier = int(row["id"])
+                    trial_ids.add(identifier)
+                    for ref in references.get(identifier, ()):
+                        if ref in definitions:
+                            trial_frequency[ref] = trial_frequency.get(ref, 0) + 1
+                    header, _limited = self._header_from_frequency(
+                        trial_frequency, trial_ids, definitions, byte_budget
+                    )
+                    trial_rows = [*header, *content, row]
+                    fits = self._rows_within_limits(trial_rows, byte_budget)
+                    if not fits:
+                        break
+                content.append(row)
+                identifier = int(row["id"])
+                content_ids.add(identifier)
+                for ref in references.get(identifier, ()):
+                    if ref in definitions:
+                        frequency[ref] = frequency.get(ref, 0) + 1
                 cursor += 1
             if cursor <= pos or not content:
                 content = [file_items[pos]]
@@ -1294,20 +1389,26 @@ class GlossaryCandidateService(Base):
         self._context_limited_count = 0
         if not items:
             return []
-        definitions, references = self._index_definitions(items)
-        prompt_bytes = len(json.dumps(self._build_prompt([]), ensure_ascii=False).encode("utf-8"))
-        byte_budget = max(0, self._input_byte_limit() - prompt_bytes)
-        grouped: dict[str, list[dict[str, Any]]] = {}
-        for item in items:
-            grouped.setdefault(str(item.get("source") or ""), []).append(item)
-        chunks: list[list[dict[str, Any]]] = []
-        for source in sorted(grouped):
-            file_items = sorted(
-                grouped[source],
-                key=lambda row: (int(row.get("line") or 0), int(row["id"])),
-            )
-            chunks.extend(self._windows_for_file(file_items, definitions, references, byte_budget))
-        return chunks
+        self._chunk_row_chars = {}
+        self._chunk_row_bytes = {}
+        try:
+            definitions, references = self._index_definitions(items)
+            prompt_bytes = len(json.dumps(self._build_prompt([]), ensure_ascii=False).encode("utf-8"))
+            byte_budget = max(0, self._input_byte_limit() - prompt_bytes)
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for item in items:
+                grouped.setdefault(str(item.get("source") or ""), []).append(item)
+            chunks: list[list[dict[str, Any]]] = []
+            for source in sorted(grouped):
+                file_items = sorted(
+                    grouped[source],
+                    key=lambda row: (int(row.get("line") or 0), int(row["id"])),
+                )
+                chunks.extend(self._windows_for_file(file_items, definitions, references, byte_budget))
+            return chunks
+        finally:
+            self._chunk_row_chars = None
+            self._chunk_row_bytes = None
 
     def _prepare_request(
         self, items: Sequence[dict[str, Any]], *, dry_run: bool = False

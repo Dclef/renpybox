@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Form, Input, Progress, Radio, Select } from 'antd';
 
-import { cancelJob, listTlSnapshots, request, restoreTlSnapshot, type TlSnapshotEntry } from '../api';
+import { cancelJob, listTlSnapshots, request, type TlSnapshotEntry } from '../api';
 import { useT } from '../i18n';
 import {
   canRetryPrepare,
@@ -19,6 +19,7 @@ import type { JobSnapshot } from '../types';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SelectInput, SettingsGroup, Switch } from '../ui';
 import { TlSnapshotModal } from './TlSnapshotModal';
+import { useTlSnapshotRestore } from './useTlSnapshotRestore';
 
 type ExtractMode = 'auto' | 'full' | 'incremental';
 type SupplementMode = 'off' | 'precise' | 'aggressive';
@@ -166,7 +167,6 @@ export function OneKeyTranslatePage(props: {
   const [snapOpen, setSnapOpen] = useState(false);
   const [snapLoading, setSnapLoading] = useState(false);
   const [snapshots, setSnapshots] = useState<TlSnapshotEntry[]>([]);
-  const [restoringId, setRestoringId] = useState('');
   const [confirmSnapId, setConfirmSnapId] = useState('');
   const projectKey = JSON.stringify([projectRoot, tlFolder, values.output_folder]);
   const projectRef = useRef(projectKey);
@@ -192,22 +192,13 @@ export function OneKeyTranslatePage(props: {
       setSnapLoading(false);
     }
   }
-  async function handleRestoreSnapshot(snapshotId: string) {
-    if (engineBusy) {
-      state.pushToast('warning', t('extract_tl_snapshot_engine_busy'));
-      return;
-    }
-    setRestoringId(snapshotId);
-    try {
-      await restoreTlSnapshot(snapshotId, language.trim() || 'chinese');
-      state.pushToast('success', t('extract_tl_snapshot_restored').replace('{id}', snapshotId));
-      await openSnapshots();
-    } catch (failure) {
-      state.pushToast('error', failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setRestoringId('');
-    }
-  }
+  const { restoringId, progress: restoreProgress, restore: handleRestoreSnapshot } = useTlSnapshotRestore({
+    language,
+    engineBusy,
+    t,
+    pushToast: (tone, text) => state.pushToast(tone, text),
+    refreshSnapshots: openSnapshots,
+  });
 
   const savedSupplement: SupplementMode = values.extract_use_custom === false || values.extract_supplement_mode === 'off'
     ? 'off'
@@ -832,6 +823,7 @@ export function OneKeyTranslatePage(props: {
         restoringId={restoringId}
         engineBusy={engineBusy}
         confirmSnapId={confirmSnapId}
+        progress={restoreProgress}
         t={t}
         onClose={() => { setConfirmSnapId(''); setSnapOpen(false); }}
         onAskRestore={setConfirmSnapId}

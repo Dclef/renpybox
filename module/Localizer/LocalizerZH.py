@@ -1003,6 +1003,7 @@ class LocalizerZH():
     agent_glossary_prompt_budget: str = "单块输入含语境超过平台安全输入预算，未发送；请检查模型容量配置"
     lexicon_agent_character_candidate: str = "角色名 (Agent 提取)"
     agent_glossary_partial_done: str = "Agent 提取已结束，成功 {done}/{total} 块，共 {count} 条候选；覆盖未完成"
+    agent_glossary_partial_done_unsent: str = "Agent 提取已结束，成功 {done}/{total} 块，共 {count} 条候选；未发送 {truncated} 块；覆盖未完成"
     lexicon_agent_unset_glossary: str = "未配置 Agent 接口，无法提取术语。请在 Agent 页面选择接口后重试。"
     lexicon_agent_confirm_glossary: str = "Agent 提取术语会调用外部模型，需要 confirm=true"
     lexicon_agent_confirm_characters: str = "Agent 提取人名会调用外部模型，需要 confirm=true"

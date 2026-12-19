@@ -295,3 +295,6 @@ def test_estimate_candidates_requires_agent_platform(lexicon_app):
     body = ok.json()
     assert body["planned_chunks"] >= 1
     assert "job" not in body
+    assert body["estimated_input_chars"] > 0
+    assert 0 < body["estimated_input_tokens"] <= int(body["estimated_input_chars"] * 1.35)
+    assert body["estimated_input_tokens"] >= body["estimated_input_chars"] // 4

@@ -215,7 +215,7 @@ export function AgentExtractionFeedback(props: AgentExtractionFeedbackProps) {
                 <div className="rb-agent-feedback-truncated" data-testid="agent-feedback-truncated-banner" style={{ width: '100%', padding: '4px 8px', borderRadius: 4, background: 'rgba(250, 173, 20, 0.14)', fontSize: 12 }}>
                   <Tag color="warning">!</Tag>
                   {fillTemplate(t('lexicon_extract_truncated_banner'), {
-                    planned: view!.plannedTotal || (view!.totalChunks + view!.truncatedChunks),
+                    planned: view!.plannedTotal > 0 ? view!.plannedTotal : (view!.totalChunks + view!.truncatedChunks),
                     total: view!.totalChunks,
                     truncated: view!.truncatedChunks,
                   })}

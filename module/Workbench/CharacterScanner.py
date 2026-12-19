@@ -21,6 +21,7 @@ from module.Workbench.WorkbenchData import (
     build_character_id,
     normalize_text,
     normalize_text_list,
+    normalize_worldbook,
 )
 
 ScanProgress = Callable[[str], None]
@@ -149,6 +150,36 @@ class CharacterScanner(Base):
     # label 是 Ren'Py 的场景块边界；同 label 内开口的角色才算同场。
     RE_LABEL = re.compile(r"^label\s+([\w.]+)", re.MULTILINE)
     RE_DIGITS = re.compile(r"\d")
+    # 世界观正文里的拉丁人名：首字母大写，允许 O'Brien / Jean-Luc 这类写法。
+    RE_WORLDBOOK_LATIN_NAME = re.compile(
+        r"\b([A-Z][A-Za-z'’\-]{1,30}(?:[ \t]+[A-Z][A-Za-z'’\-]{1,30}){0,2})\b"
+    )
+    RE_WORLDBOOK_QUOTED_NAME = re.compile(r"[「『\"“]([^」』\"”]{1,16})[」』\"”]")
+    RE_WORLDBOOK_NAMED = re.compile(
+        r"(?:名叫|名为|叫做|角色|人物)[是为:：\s]*"
+        r"([A-Za-z][A-Za-z'’\-]*(?:[ \t]+[A-Za-z][A-Za-z'’\-]*){0,2}|[\u4e00-\u9fff]{2,4})"
+    )
+    # 只从可能写人物的叙述字段取名；标题/类型/文风/格式规则不当成人名来源。
+    WORLDBOOK_NAME_FIELDS: tuple[str, ...] = (
+        "setting_summary",
+        "era_background",
+        "narrative_rules",
+        "spoiler_notes",
+        "reference_notes",
+    )
+    _WORLDBOOK_NAME_STOPWORDS = frozenset(
+        {
+            "the", "a", "an", "this", "that", "these", "those", "when", "after",
+            "before", "during", "while", "if", "in", "on", "at", "for", "from",
+            "with", "without", "and", "but", "or", "his", "her", "their", "they",
+            "them", "he", "she", "it", "we", "you", "i", "chapter", "scene",
+            "game", "story", "world", "kingdom", "city", "tower", "then", "there",
+            "here", "once", "meanwhile", "however", "therefore", "because",
+            "although", "though", "until", "since", "into", "over", "under",
+            "about", "against", "between", "through", "english", "chinese",
+            "japanese", "true", "false", "none", "null", "project", "name",
+        }
+    )
     # 未查到默认值的动态变量说话人，至少说过这么多句台词时保留为低置信度候选
     DYNAMIC_MIN_LINES = 3
 
@@ -756,6 +787,62 @@ class CharacterScanner(Base):
             return True
         return False
 
+    @classmethod
+    def worldbook_from_config(cls, config: Any) -> dict[str, str]:
+        """正式世界观优先，空字段再用生成草稿补齐。"""
+        official = normalize_worldbook(getattr(config, "renpy_workbench_worldbook_data", {}) or {})
+        draft = normalize_worldbook(getattr(config, "renpy_workbench_generated_worldbook_draft", {}) or {})
+        return {
+            key: official.get(key, "") or draft.get(key, "")
+            for key in official
+        }
+
+    @classmethod
+    def _accept_worldbook_name(cls, raw: str) -> str:
+        name = cls.clean_character_name(raw)
+        if not name or cls._is_low_value_name(name):
+            return ""
+        if name.casefold() in cls._WORLDBOOK_NAME_STOPWORDS:
+            return ""
+        if name.casefold() in {world_field.casefold() for world_field in cls.WORLDBOOK_NAME_FIELDS}:
+            return ""
+        if not cls.looks_like_character_name(name) and not any("\u4e00" <= ch <= "\u9fff" for ch in name):
+            # 引号/「名叫」抽出的全小写拉丁名仍可能是人名。
+            if not re.fullmatch(r"[A-Za-z][A-Za-z'’\-]*(?:[ \t]+[A-Za-z][A-Za-z'’\-]*){0,2}", name):
+                return ""
+        if len(name) > 40:
+            return ""
+        return name
+
+    @classmethod
+    def collect_worldbook_character_names(cls, worldbook: Any) -> list[str]:
+        """从世界观叙述字段抽取人名，供低置信度候选使用。"""
+        normalized = normalize_worldbook(worldbook)
+        found: list[str] = []
+        seen: set[str] = set()
+
+        def add(raw: str) -> None:
+            name = cls._accept_worldbook_name(raw)
+            if not name:
+                return
+            key = name.casefold()
+            if key in seen:
+                return
+            seen.add(key)
+            found.append(name)
+
+        for world_field in cls.WORLDBOOK_NAME_FIELDS:
+            text = normalized.get(world_field, "")
+            if not text:
+                continue
+            for match in cls.RE_WORLDBOOK_QUOTED_NAME.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_NAMED.finditer(text):
+                add(match.group(1))
+            for match in cls.RE_WORLDBOOK_LATIN_NAME.finditer(text):
+                add(match.group(1))
+        return found
+
     def collect_glossary_character_names(self, config: Config) -> dict[str, str]:
         """从术语表中提取角色类条目。"""
         result: dict[str, str] = {}
@@ -783,14 +870,21 @@ class CharacterScanner(Base):
         progress: ScanProgress | None = None,
         *,
         force_rescan: bool = False,
+        worldbook: Any = None,
     ) -> list[CharacterCandidate]:
-        """基于配置、缓存条目和项目源码构建角色候选。"""
+        """基于配置、缓存条目、项目源码和世界观构建角色候选。"""
         scan = (
             self.scan_project(project_root, progress = progress, force_rescan = force_rescan)
             if project_root
             else ProjectCharacterScanResult()
         )
         glossary_names = self.collect_glossary_character_names(config)
+        resolved_worldbook = (
+            worldbook
+            if worldbook is not None
+            else self.worldbook_from_config(config)
+        )
+        worldbook_names = self.collect_worldbook_character_names(resolved_worldbook)
 
         item_samples: dict[str, list[str]] = defaultdict(list)
         item_counts: Counter[str] = Counter()
@@ -823,6 +917,15 @@ class CharacterScanner(Base):
             for name in names
             if self.clean_character_name(name) != ""
         }
+        existing_folded = {name.casefold() for name in names}
+        worldbook_only: set[str] = set()
+        for worldbook_name in worldbook_names:
+            folded = worldbook_name.casefold()
+            if folded in existing_folded:
+                continue
+            names.add(worldbook_name)
+            existing_folded.add(folded)
+            worldbook_only.add(folded)
 
         # 源码模式解析出的条目没有 name_src（item_counts 全为 0），排序必须以
         # 源码扫描的真实台词行数为准，否则世界观拿到的「高频角色」只是字母序。
@@ -863,7 +966,11 @@ class CharacterScanner(Base):
                 name_translation = glossary_names.get(name, ""),
                 line_count = count,
                 sample_count = count,
-                low_confidence = (name in scan.unresolved_dynamic_names) or (max(count, len(sample_lines)) < self.LOW_CONFIDENCE_LINES),
+                low_confidence = (
+                    (name in scan.unresolved_dynamic_names)
+                    or (max(count, len(sample_lines)) < self.LOW_CONFIDENCE_LINES)
+                    or (name.casefold() in worldbook_only)
+                ),
                 relations = relation_edges.get(name, []),
                 avatar = self.resolve_avatar(avatar_index, name, scan.speaker_variables.get(name, [])),
             )

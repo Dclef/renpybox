@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Checkbox, Collapse, Form, Input, Progress, Select, Space } from 'antd';
 
-import { listTlSnapshots, request, restoreTlSnapshot, type TlSnapshotEntry } from '../api';
+import { listTlSnapshots, request, type TlSnapshotEntry } from '../api';
 import {
   extractToTlStatusPath,
   extractToTlStatusTone,
@@ -13,6 +13,7 @@ import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, SettingsGroup } from '../ui';
 import { TlSnapshotModal } from './TlSnapshotModal';
+import { useTlSnapshotRestore } from './useTlSnapshotRestore';
 import {
   toolStatusText,
   useProjectToolJob,
@@ -71,7 +72,6 @@ export function ExtractToTlPage(props: { state: AppState }) {
   const [snapOpen, setSnapOpen] = useState(false);
   const [snapLoading, setSnapLoading] = useState(false);
   const [snapshots, setSnapshots] = useState<TlSnapshotEntry[]>([]);
-  const [restoringId, setRestoringId] = useState('');
   const [confirmSnapId, setConfirmSnapId] = useState('');
   const inPlace = state.settings?.values.renpy_incremental_in_place !== false;
   async function openSnapshots() {
@@ -87,22 +87,6 @@ export function ExtractToTlPage(props: { state: AppState }) {
       setSnapLoading(false);
     }
   }
-  async function handleRestoreSnapshot(snapshotId: string) {
-    if (engineBusy) {
-      state.pushToast('warning', t('extract_tl_snapshot_engine_busy'));
-      return;
-    }
-    setRestoringId(snapshotId);
-    try {
-      await restoreTlSnapshot(snapshotId, language.trim() || 'chinese');
-      state.pushToast('success', t('extract_tl_snapshot_restored').replace('{id}', snapshotId));
-      await openSnapshots();
-    } catch (failure) {
-      state.pushToast('error', failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setRestoringId('');
-    }
-  }
   const statusPath = useMemo(
     () => extractToTlStatusPath({ gameDir, language }),
     [gameDir, language],
@@ -111,6 +95,13 @@ export function ExtractToTlPage(props: { state: AppState }) {
   const { status, keyReady, job, result, active, error, cancelling, busy } = suite;
 
   const engineBusy = state.translation.engine_status !== 'IDLE' || state.translation.stop_barrier || state.translation.single_tasks;
+  const { restoringId, progress: restoreProgress, restore: handleRestoreSnapshot } = useTlSnapshotRestore({
+    language,
+    engineBusy,
+    t,
+    pushToast: (tone, text) => state.pushToast(tone, text),
+    refreshSnapshots: openSnapshots,
+  });
   const writeBlocked = busy || engineBusy || !keyReady || state.link !== 'open';
   // 编辑态不含 keyReady：轮询回包未到时 keyReady 短暂为 false，不能拿它禁用浏览/选择按钮
   const editBlocked = busy || engineBusy || state.link !== 'open';
@@ -329,6 +320,7 @@ export function ExtractToTlPage(props: { state: AppState }) {
                 restoringId={restoringId}
                 engineBusy={engineBusy}
                 confirmSnapId={confirmSnapId}
+                progress={restoreProgress}
                 t={t}
                 onClose={() => { setConfirmSnapId(''); setSnapOpen(false); }}
                 onAskRestore={setConfirmSnapId}

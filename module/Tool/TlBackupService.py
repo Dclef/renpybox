@@ -15,7 +15,7 @@ import threading
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 from module.Renpy.ProjectPaths import RenpyProjectPaths
 
@@ -27,6 +27,9 @@ _REASON_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _SEQUENCE = 0
 _ISSUED_STEMS: set[tuple[str, str]] = set()
 _ALLOCATE_LOCK = threading.Lock()
+# 默认 ZIP_DEFLATED 级别是 6。级别 3 能明显缩短打包时间，体积增幅仍控制在约 10% 内。
+_ZIP_COMPRESSLEVEL = 3
+ProgressCallback = Callable[[str, int, int], None]
 
 
 class TlBackupError(RuntimeError):
@@ -70,7 +73,12 @@ def create_snapshot(
     }
     partial = destination.with_name(destination.name + ".partial")
     try:
-        with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(
+            partial,
+            "w",
+            compression=zipfile.ZIP_DEFLATED,
+            compresslevel=_ZIP_COMPRESSLEVEL,
+        ) as archive:
             for path in files:
                 relative = path.relative_to(tl_dir).as_posix()
                 _validate_member(relative)
@@ -130,6 +138,7 @@ def restore_snapshot(
     project_root: str | Path,
     language: str,
     snapshot_id: str,
+    progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """回档前先对当前 tl 打 ``pre_restore`` 快照，再清空并恢复。"""
     root = _resolve_project_root(project_root)
@@ -148,11 +157,13 @@ def restore_snapshot(
     lang = meta_lang
     tl_dir = _tl_dir(root, lang)
     _validate_zip(zip_path, tl_dir)
+    total_files = max(0, int(meta.get("file_count") or 0))
 
     # 先复制 zip。pre_restore 的清理可能删掉正要回档的那一份。
     temp_copy = _copy_zip(zip_path)
     try:
         _validate_zip(Path(temp_copy), tl_dir)
+        _notify_progress(progress, "正在创建回档前快照", 0, total_files)
         try:
             pre = create_snapshot(root, lang, "pre_restore", keep=10)
         except TlBackupError:
@@ -172,7 +183,7 @@ def restore_snapshot(
         staging.mkdir(parents=True, exist_ok=False)
         moved_old = False
         try:
-            file_count = _extract_zip(Path(temp_copy), staging)
+            file_count = _extract_zip(Path(temp_copy), staging, progress=progress, total=total_files)
             if tl_dir.exists():
                 tl_dir.rename(backup_old)
                 moved_old = True
@@ -197,6 +208,7 @@ def restore_snapshot(
     finally:
         Path(temp_copy).unlink(missing_ok=True)
 
+    _notify_progress(progress, f"正在恢复 {file_count}/{file_count} 个文件", file_count, file_count)
     _log(f"已回档翻译快照 {snap_id}（{file_count} 个文件）")
     return {
         "restored_id": snap_id,
@@ -412,11 +424,36 @@ def _validate_zip(zip_path: Path, tl_dir: Path) -> None:
             _member_stays_inside(tl_dir, relative, raw_name)
 
 
-def _extract_zip(zip_path: Path, destination: Path) -> int:
+def _notify_progress(progress: ProgressCallback | None, message: str, done: int, total: int) -> None:
+    if progress is None:
+        return
+    try:
+        progress(message, int(done), int(total))
+    except Exception:
+        return
+
+
+def _extract_zip(
+    zip_path: Path,
+    destination: Path,
+    progress: ProgressCallback | None = None,
+    total: int = 0,
+) -> int:
     """解压到已存在的空目录，跳过元数据文件。返回写入的文件数。"""
     count = 0
+    planned = max(0, int(total or 0))
     with zipfile.ZipFile(zip_path) as archive:
-        for info in archive.infolist():
+        members = archive.infolist()
+        if planned <= 0:
+            planned = 0
+            for info in members:
+                if str(info.filename).endswith("/"):
+                    continue
+                relative = _validate_member(info.filename)
+                if PurePosixPath(relative).name == META_NAME and "/" not in relative:
+                    continue
+                planned += 1
+        for info in members:
             if str(info.filename).endswith("/"):
                 relative = _validate_member(str(info.filename).rstrip("/"))
                 if PurePosixPath(relative).name == META_NAME and "/" not in relative:
@@ -434,6 +471,8 @@ def _extract_zip(zip_path: Path, destination: Path) -> int:
             with archive.open(info, "r") as source, target.open("wb") as handle:
                 shutil.copyfileobj(source, handle)
             count += 1
+            shown_total = planned or count
+            _notify_progress(progress, f"正在恢复 {count}/{shown_total} 个文件", count, shown_total)
     return count
 
 

@@ -17,6 +17,7 @@ from module.Workbench.CharacterImportService import (
     build_cards_from_tabular,
     parse_tabular_file,
     preview_tabular_import,
+    suggest_column_mapping,
 )
 from module.Workbench.CharacterScanner import CharacterScanner
 from module.Workbench.WorkbenchData import create_default_character_card
@@ -215,6 +216,8 @@ def test_tabular_xlsx_import_and_conflict_strategies():
     assert preview["total_rows"] == 5
     assert preview["suggested_mapping"]["角色名"] == "name"
     assert preview["suggested_mapping"]["中文名"] == "name_translation"
+    assert preview["supported_fields"][0] == "name"
+    assert preview["skipped_no_name"] == 0
     assert len(preview["cards_preview"]) == 5
     assert "年龄: 18" in preview["cards_preview"][0]["prompt_notes"]
 
@@ -302,3 +305,87 @@ def test_build_cards_from_glossary_filters_and_backfills():
     res_sel = build_cards_from_glossary(entries, selected_srcs=["Mana", "Eileen"])
     assert {c["name"] for c in res_sel["drafts"]} == {"Mana", "Eileen"}
     assert res_sel["non_character_selected"] == 1
+
+
+def test_suggest_column_mapping_prefers_translation_and_longest_alias():
+    assert suggest_column_mapping(["name_cn"]) == {"name_cn": "name_translation"}
+    assert suggest_column_mapping(["name_zh"]) == {"name_zh": "name_translation"}
+    assert suggest_column_mapping(["character_name_translation"]) == {
+        "character_name_translation": "name_translation",
+    }
+    assert suggest_column_mapping(["role_name"]) == {"role_name": "name"}
+    mapping = suggest_column_mapping(["name", "name_cn", "alias_2", "notes"])
+    assert mapping["name"] == "name"
+    assert mapping["name_cn"] == "name_translation"
+    assert mapping["alias_2"] == "aliases"
+    assert mapping["notes"] == "prompt_notes"
+    assert list(mapping.values()).count("name") == 1
+    assert "filename" not in suggest_column_mapping(["filename", "notes"])
+    assert suggest_column_mapping(["name", "角色名"]) == {"name": "name"}
+
+
+def test_tabular_empty_mapping_falls_back_and_counts_skipped_no_name():
+    csv_bytes = "name_cn,alias_2,角色名\n爱丽丝,Ali,Alice\n,Bob,\n卡萝尔,Carol,Carol\n".encode("utf-8")
+    preview = preview_tabular_import("chars.csv", csv_bytes, {})
+    assert preview["mapping"]["角色名"] == "name"
+    assert preview["mapping"]["name_cn"] == "name_translation"
+    assert preview["skipped_no_name"] == 1
+    assert [card["name"] for card in preview["cards_preview"]] == ["Alice", "Carol"]
+
+    headers, rows = parse_tabular_file("chars.csv", csv_bytes)
+    stats: dict[str, int] = {}
+    cards = build_cards_from_tabular(headers, rows, {}, stats=stats)
+    assert [card["name"] for card in cards] == ["Alice", "Carol"]
+    assert stats["skipped_no_name"] == 1
+    assert cards[0]["name_translation"] == "爱丽丝"
+
+    manual = preview_tabular_import("chars.csv", csv_bytes, {"name_cn": "name", "角色名": ""})
+    assert manual["mapping"]["name_cn"] == "name"
+    assert [card["name"] for card in manual["cards_preview"]] == ["爱丽丝", "卡萝尔"]
+
+
+def test_worldbook_names_become_low_confidence_candidates(tmp_path):
+    CharacterScanner._CACHE.clear()
+    project = tmp_path / "wb_candidates"
+    game_dir = project / "game"
+    game_dir.mkdir(parents=True)
+    (game_dir / "script.rpy").write_text(
+        'define a = Character("Alice")\n'
+        "label start:\n"
+        '    a "Hello."\n'
+        '    a "We should go."\n'
+        '    a "Stay close."\n',
+        encoding="utf-8",
+    )
+
+    worldbook = {
+        "project_name": "Kael Adventure",
+        "genre": "Guard Story",
+        "setting_summary": "骑士 Alice 与宫廷法师 Kael 以及「林晓」共同守塔。Unknown 只是路人。",
+        "tone_style": "Mira speaks softly",
+    }
+    candidates = CharacterScanner().build_candidates(
+        Config(),
+        [],
+        project,
+        force_rescan=True,
+        worldbook=worldbook,
+    )
+    by_name = {candidate.name: candidate for candidate in candidates}
+
+    assert "Alice" in by_name
+    assert by_name["Alice"].low_confidence is False
+    assert "Kael" in by_name
+    assert by_name["Kael"].low_confidence is True
+    assert "林晓" in by_name
+    assert by_name["林晓"].low_confidence is True
+    assert "Kael Adventure" not in by_name
+    assert "Guard" not in by_name
+    assert "Mira" not in by_name
+    assert "Unknown" not in by_name
+    assert sum(1 for candidate in candidates if candidate.name.casefold() == "alice") == 1
+
+    names = CharacterScanner.collect_worldbook_character_names(worldbook)
+    assert "Kael" in names
+    assert "Alice" in names
+    assert "林晓" in names
