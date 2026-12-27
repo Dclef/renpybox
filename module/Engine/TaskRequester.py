@@ -713,6 +713,31 @@ class TaskRequester(Base):
                 pass
         return existing
 
+    @staticmethod
+    def _source_text_from_messages(messages) -> str:
+        """只拼接 user 消息原文，供流式退化检测按原文放宽阈值。
+
+        system 提示词里的分隔线会白白抬高阈值，所以不能算进去。
+        messages 不是 list、元素不是 dict、user 内容不是 str、或没有 user 消息时返回空串。
+        """
+        if not isinstance(messages, list):
+            return ""
+
+        parts: list[str] = []
+        for message in messages:
+            if not isinstance(message, dict):
+                return ""
+            if message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                return ""
+            parts.append(content)
+
+        if parts == []:
+            return ""
+        return "\n".join(parts)
+
     def _translate_input_text(self, messages: list[dict]) -> str:
         """拼一份给追踪用的输入文本。翻译请求只把其中前 8KB 放进 trace。"""
 
@@ -1378,7 +1403,7 @@ class TaskRequester(Base):
             response_result_parts: list[str] = []
             input_tokens = 0
             output_tokens = 0
-            detector = DegradationDetector()
+            detector = DegradationDetector(source_text = __class__._source_text_from_messages(messages))
             degraded = False
 
             for chunk in stream:
@@ -1569,7 +1594,7 @@ class TaskRequester(Base):
             response_result_parts: list[str] = []
             input_tokens = 0
             output_tokens = 0
-            detector = DegradationDetector()
+            detector = DegradationDetector(source_text = __class__._source_text_from_messages(messages))
             degraded = False
 
             for chunk in stream:
@@ -1814,7 +1839,7 @@ class TaskRequester(Base):
             response_result_parts: list[str] = []
             input_tokens = 0
             output_tokens = 0
-            detector = DegradationDetector()
+            detector = DegradationDetector(source_text = __class__._source_text_from_messages(messages))
             degraded = False
             finish_reason = None
             prompt_feedback = None
@@ -1962,7 +1987,7 @@ class TaskRequester(Base):
             anthropic_args = self.generate_anthropic_args(messages, thinking_level, args)
 
             # 流式请求：text_stream 实时退化检测，最终消息提取思考内容和 usage
-            detector = DegradationDetector()
+            detector = DegradationDetector(source_text = __class__._source_text_from_messages(messages))
             degraded = False
             response_result_parts: list[str] = []
 
