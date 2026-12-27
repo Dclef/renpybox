@@ -110,6 +110,9 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-27 v0.10.2:
+  - Fixed false stream-degradation detection when source lines contain long repeated characters or onomatopoeia; pure onomatopoeia lines no longer fail similarity checks and retry indefinitely.
+
 - 2026-12-20 v0.10.1:
   - External harness support: a zero-dependency stdio MCP server (`scripts/renpybox_mcp/`) exposes 16 tools for project info, snapshots, extraction, do-not-translate lists, glossary, character cards and worldbook, job status and LLM traces to DSH, Claude Code and Cursor.
   - Agent experience: the `ask_user` question tool, Continue after hitting the iteration limit, input queueing while running, task-plan checklist saved with the session, tool card durations and key arguments, live expanded thinking, current plan step in the stage strip, per-round seconds and generation-time tok/s, context-compression notices, and a Full access setting (off by default; when enabled, confirmation-gated tools run without prompts).
