@@ -46,6 +46,14 @@ class ResponseChecker(Base):
 
     # 退化检测规则
     RE_DEGRADATION = re.compile(r"(.{1,3})\1{16,}", flags = re.IGNORECASE)
+    # 任意长度的重复段，单位 1~3 字符。用来量原文/译文各自最长重复了多少字符。
+    RE_REPEAT_RUN = re.compile(r"(.{1,3}?)\1+", flags = re.IGNORECASE)
+    # 行级余量必须比流式检测的 SOURCE_REPEAT_MARGIN（16）小，
+    # 否则流式放过去、行级也放过去，失控输出会直接写回文件。
+    REPEAT_SOURCE_SCALE: int = 2
+    REPEAT_SOURCE_MARGIN: int = 4
+    # 拟声/纯重复：可选 1 个前缀 + 1~3 字符单元至少再重复 2 次 + 可选 1 个后缀。
+    RE_ONOMATOPOEIA = re.compile(r"^.?(?P<u>.{1,3})(?P=u){2,}.?$", flags = re.IGNORECASE)
     # 代码/条件表达式（不应要求“必须翻译”）。只认真正的比较/逻辑运算符：
     # 自然语言里的 and/or/not 是常见单词（如 “not ugly”、“and then”），
     # 不能据此把整句判成结构文本而跳过翻译。
@@ -207,8 +215,12 @@ class ResponseChecker(Base):
             dst_compare = self.normalize_for_compare(dst)
             src_nontranslatable_hint = src_compare
 
-            # 当原文中不包含重复文本但是译文中包含重复文本时，判断为 退化
-            if __class__.RE_DEGRADATION.search(src_compare) == None and __class__.RE_DEGRADATION.search(dst_compare) != None:
+            # 译文仍须达到 RE_DEGRADATION（≥17 次重复）才可能是退化；
+            # 若该重复能被原文解释（复现或扩写到 2 倍 +4 字符），则不算退化。
+            if (
+                __class__.RE_DEGRADATION.search(dst_compare) != None
+                and self.is_repeat_explained_by_source(src_compare, dst_compare) == False
+            ):
                 checks.append(__class__.Error.LINE_ERROR_DEGRADATION)
                 continue
 
@@ -497,7 +509,49 @@ class ResponseChecker(Base):
         """判断相似文本是否可接受为原样保留。"""
         if self.is_structural_text(src):
             return True
+        # 拟声/纯重复条目没有可翻译语义，模型原样返回应视为保留而不是漏翻。
+        if self.is_onomatopoeia_text(src):
+            return True
         return self.is_explicit_proper_noun(src, dst, item)
+
+    @classmethod
+    def longest_repeat_chars(cls, text) -> int:
+        """返回 RE_REPEAT_RUN 在 text 里最长匹配的字符数；非 str 或没有匹配返回 0。"""
+        if not isinstance(text, str):
+            return 0
+
+        longest = 0
+        for matched in cls.RE_REPEAT_RUN.finditer(text):
+            length = len(matched.group(0))
+            if length > longest:
+                longest = length
+        return longest
+
+    @classmethod
+    def is_repeat_explained_by_source(cls, src, dst) -> bool:
+        """译文最长重复是否能被原文解释（允许扩写到 2 倍 +4 字符）。"""
+        return cls.longest_repeat_chars(dst) <= (
+            cls.longest_repeat_chars(src) * cls.REPEAT_SOURCE_SCALE + cls.REPEAT_SOURCE_MARGIN
+        )
+
+    @classmethod
+    def is_onomatopoeia_text(cls, text) -> bool:
+        """判断是否为拟声/纯重复条目，允许原样保留。"""
+        if not isinstance(text, str):
+            return False
+
+        cleaned = cls.RE_PRESERVE_TOKEN.sub("", text)
+        cleaned = cls.RE_IGNORE_SEGMENTS.sub("", cleaned)
+        cleaned = cleaned.strip()
+        if cleaned == "":
+            return False
+        if any(ch.isspace() for ch in cleaned):
+            return False
+
+        core = "".join(ch for ch in cleaned if ch.isalpha())
+        if core == "":
+            return False
+        return cls.RE_ONOMATOPOEIA.fullmatch(core) is not None
 
     @classmethod
     def is_structural_text(cls, text: str) -> bool:
