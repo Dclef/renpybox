@@ -61,8 +61,9 @@ class CacheItem():
     retry_count: int = 0                                                                        # 重试次数，当前只有单独重试的时候才增加此计数
     metadata: dict[str, Any] = dataclasses.field(default_factory = dict)                         # 条目运行元数据
 
-    # 线程锁
+    # 线程锁与变更序号（不参与序列化/比较；供 CacheDB 增量 UPDATE 识别脏行）
     lock: threading.Lock = dataclasses.field(init = False, repr = False, compare = False, default_factory = threading.Lock)
+    _mutation_seq: int = dataclasses.field(init = False, repr = False, compare = False, default = 0)
 
     # RENPY
     CJK_RANGE: ClassVar[str] = rf"{TextBase.CJK_RANGE}{TextBase.HANGUL_RANGE}{TextBase.HIRAGANA_RANGE}{TextBase.KATAKANA_RANGE}"
@@ -151,6 +152,7 @@ class CacheItem():
     def set_src(self, src: str) -> None:
         with self.lock:
             self.src = src
+            self._mutation_seq += 1
 
     # 获取译文
     def get_dst(self) -> str:
@@ -167,6 +169,7 @@ class CacheItem():
                 self.metadata.pop(__class__.QUALITY_ORIGIN_KEY, None)
                 self.metadata.pop(__class__.MANUAL_CONFIRM_KEY, None)
             self.dst = value
+            self._mutation_seq += 1
 
     # 获取角色姓名原文
     def get_name_src(self) -> str | list[str]:
@@ -177,6 +180,7 @@ class CacheItem():
     def set_name_src(self, name_src: str | list[str]) -> None:
         with self.lock:
             self.name_src = name_src
+            self._mutation_seq += 1
 
     # 获取角色姓名译文
     def get_name_dst(self) -> str | list[str]:
@@ -187,6 +191,7 @@ class CacheItem():
     def set_name_dst(self, name_dst: str | list[str]) -> None:
         with self.lock:
             self.name_dst = name_dst
+            self._mutation_seq += 1
 
     # 获取额外字段原文
     def get_extra_field(self) -> str | dict:
@@ -197,6 +202,7 @@ class CacheItem():
     def set_extra_field(self, extra_field: str | dict) -> None:
         with self.lock:
             self.extra_field = extra_field
+            self._mutation_seq += 1
 
     # 获取标签
     def get_tag(self) -> str:
@@ -207,6 +213,7 @@ class CacheItem():
     def set_tag(self, tag: str) -> None:
         with self.lock:
             self.tag = tag
+            self._mutation_seq += 1
 
     # 获取行号
     def get_row(self) -> int:
@@ -217,6 +224,7 @@ class CacheItem():
     def set_row(self, row: int) -> None:
         with self.lock:
             self.row = row
+            self._mutation_seq += 1
 
     # 获取文件类型
     def get_file_type(self) -> FileType:
@@ -227,6 +235,7 @@ class CacheItem():
     def set_file_type(self, type: FileType) -> None:
         with self.lock:
             self.file_type = type
+            self._mutation_seq += 1
 
     # 获取文件路径
     def get_file_path(self) -> str:
@@ -237,6 +246,7 @@ class CacheItem():
     def set_file_path(self, path: str) -> None:
         with self.lock:
             self.file_path = path
+            self._mutation_seq += 1
 
     # 获取文本类型
     def get_text_type(self) -> TextType:
@@ -247,6 +257,7 @@ class CacheItem():
     def set_text_type(self, type: TextType) -> None:
         with self.lock:
             self.text_type = type
+            self._mutation_seq += 1
 
     # 获取翻译状态
     def get_status(self) -> Base.TranslationStatus:
@@ -261,6 +272,7 @@ class CacheItem():
 
         with self.lock:
             self.status = normalized
+            self._mutation_seq += 1
 
     # 获取重试次数
     def get_retry_count(self) -> int:
@@ -271,6 +283,7 @@ class CacheItem():
     def set_retry_count(self, retry_count: int) -> None:
         with self.lock:
             self.retry_count = retry_count
+            self._mutation_seq += 1
 
     def get_metadata(self) -> dict[str, Any]:
         with self.lock:
@@ -279,6 +292,7 @@ class CacheItem():
     def set_metadata(self, metadata: dict[str, Any]) -> None:
         with self.lock:
             self.metadata = copy.deepcopy(metadata) if isinstance(metadata, dict) else {}
+            self._mutation_seq += 1
 
     def get_quality_origin(self) -> QualityOrigin | None:
         with self.lock:
@@ -296,6 +310,7 @@ class CacheItem():
                 self.metadata.pop(__class__.QUALITY_ORIGIN_KEY, None)
             else:
                 self.metadata[__class__.QUALITY_ORIGIN_KEY] = value
+            self._mutation_seq += 1
 
     def clear_quality_metadata(self) -> None:
         self.set_quality_origin(None)
@@ -321,10 +336,12 @@ class CacheItem():
                 "dst_sha256": __class__._dst_digest(self.dst),
                 "warnings": [str(value) for value in (warnings or ())],
             }
+            self._mutation_seq += 1
 
     def clear_manual_confirm(self) -> None:
         with self.lock:
             self.metadata.pop(__class__.MANUAL_CONFIRM_KEY, None)
+            self._mutation_seq += 1
 
     def set_quality_result(self, dst: str, origin: QualityOrigin | str) -> None:
         value = __class__.QualityOrigin(origin).value
@@ -332,6 +349,7 @@ class CacheItem():
             self.dst = dst if isinstance(dst, str) else str(dst)
             self.status = Base.TranslationStatus.POLISHED
             self.metadata[__class__.QUALITY_ORIGIN_KEY] = value
+            self._mutation_seq += 1
 
     def get_translation_state(self) -> dict[str, Any]:
         with self.lock:
@@ -366,6 +384,7 @@ class CacheItem():
             self.status = Base.normalize_translation_status(incoming["status"])
             self.retry_count = int(incoming["retry_count"])
             self.metadata = copy.deepcopy(incoming["metadata"])
+            self._mutation_seq += 1
             return True
 
     def reset_translation(self, clear_dst: bool = True) -> None:
@@ -377,6 +396,7 @@ class CacheItem():
             self.metadata.pop(__class__.QUALITY_ORIGIN_KEY, None)
             self.metadata.pop(__class__.TRANSLATION_RETRY_KEY, None)
             self.metadata.pop(__class__.MANUAL_CONFIRM_KEY, None)
+            self._mutation_seq += 1
 
     def asdict(self) -> dict[str, Any]:
         with self.lock:
