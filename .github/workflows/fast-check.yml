@@ -61,7 +61,7 @@ jobs:
 
       - name: Install Python test dependencies
         run: |
-          uv venv .venv
+          uv venv --allow-existing .venv
           uv pip install --python .venv/bin/python -r desktop/scripts/requirements-backend.txt ruff pytest pytest-asyncio pytest-xdist
 
       - name: Ruff static check (E9 / F)
