@@ -22,11 +22,22 @@ import type {
   ProjectFileExportResult,
   ProjectFileImportResult,
   ProjectInfo,
+  SdkDetectResponse,
+  SdkLaunchResponse,
+  SdkLintResponse,
+  SdkStatusResponse,
   SettingsResponse,
   StartableProjectStatus,
   StoryBlueprintLabelDetail,
   StoryBlueprintReadiness,
   StoryBlueprintResponse,
+  StudioCreateScriptResponse,
+  StudioImportAssetResponse,
+  StudioOverview,
+  StudioSaveScriptResponse,
+  StudioScaffoldResponse,
+  StudioScriptDetail,
+  StudioUpsertCharacterResponse,
   TokenEstimate,
   TranslationReinjectOptions,
   TranslationResumableInfo,
@@ -783,3 +794,128 @@ export async function importCharactersFile(formData: FormData): Promise<Characte
   }
   return res.json() as Promise<CharacterImportFileResult>;
 }
+
+// ---------- Ren'Py SDK & 创作工作台（Studio） ----------
+
+export function getSdkStatus(params?: { sdk_path?: string; project_path?: string }): Promise<SdkStatusResponse> {
+  const query = new URLSearchParams();
+  if (params?.sdk_path) query.set('sdk_path', params.sdk_path);
+  if (params?.project_path) query.set('project_path', params.project_path);
+  const qs = query.toString();
+  return request<SdkStatusResponse>(`/api/sdk/status${qs ? `?${qs}` : ''}`);
+}
+
+export function detectSdk(body?: { sdk_path?: string; save_to_config?: boolean }): Promise<SdkDetectResponse> {
+  return request<SdkDetectResponse>('/api/sdk/detect', {
+    method: 'POST',
+    body: JSON.stringify({
+      sdk_path: body?.sdk_path ?? '',
+      save_to_config: body?.save_to_config ?? false,
+    }),
+  });
+}
+
+export function runSdkLint(body?: {
+  project_path?: string;
+  sdk_path?: string;
+  prefer_sdk?: boolean;
+  timeout?: number;
+}): Promise<SdkLintResponse> {
+  return request<SdkLintResponse>('/api/sdk/lint', {
+    method: 'POST',
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export function launchSdkProject(body?: {
+  project_path?: string;
+  sdk_path?: string;
+  prefer_sdk?: boolean;
+  warp?: string;
+  language?: string;
+}): Promise<SdkLaunchResponse> {
+  return request<SdkLaunchResponse>('/api/sdk/launch', {
+    method: 'POST',
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export function getStudioOverview(): Promise<StudioOverview> {
+  return request<StudioOverview>('/api/studio/overview');
+}
+
+export function readStudioScript(path: string): Promise<StudioScriptDetail> {
+  const query = new URLSearchParams({ path });
+  return request<StudioScriptDetail>(`/api/studio/script?${query.toString()}`);
+}
+
+export function saveStudioScript(body: {
+  path: string;
+  content: string;
+  expected_mtime?: number | null;
+}): Promise<StudioSaveScriptResponse> {
+  return request<StudioSaveScriptResponse>('/api/studio/script', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export function createStudioScript(body: {
+  path: string;
+  template?: 'chapter' | 'characters' | 'blank';
+  label_name?: string;
+}): Promise<StudioCreateScriptResponse> {
+  return request<StudioCreateScriptResponse>('/api/studio/script', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteStudioScript(path: string): Promise<{ ok: boolean; deleted: string }> {
+  return request<{ ok: boolean; deleted: string }>('/api/studio/script/delete', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+}
+
+export function upsertStudioCharacter(body: {
+  var_name: string;
+  display_name: string;
+  color?: string;
+  image_tag?: string;
+  file_path?: string;
+}): Promise<StudioUpsertCharacterResponse> {
+  return request<StudioUpsertCharacterResponse>('/api/studio/characters', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function importStudioAsset(body: {
+  source_path: string;
+  category: 'images' | 'audio' | 'fonts';
+  target_name?: string;
+  overwrite?: boolean;
+}): Promise<StudioImportAssetResponse> {
+  return request<StudioImportAssetResponse>('/api/studio/assets/import', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function createStudioProject(body: {
+  target_dir: string;
+  title: string;
+  language?: string;
+  width?: number;
+  height?: number;
+  accent_color?: string;
+  overwrite?: boolean;
+  bind_project?: boolean;
+}): Promise<StudioScaffoldResponse> {
+  return request<StudioScaffoldResponse>('/api/studio/scaffold', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+

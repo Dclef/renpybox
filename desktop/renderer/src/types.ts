@@ -456,3 +456,176 @@ export type {
   View,
   Viewport,
 } from './pages/storyBlueprint/storyBlueprintView.mjs';
+
+export interface SdkInfo {
+  sdk_root: string;
+  launcher_exe: string;
+  python_exe: string;
+  renpy_py: string;
+  rapt_root: string;
+  has_rapt: boolean;
+  version: string;
+  valid: boolean;
+  errors: string[];
+}
+
+export interface ProjectRuntimeInfo {
+  source: 'game' | 'sdk' | 'none';
+  project_root: string;
+  python_exe: string;
+  entry_script: string;
+  launcher_exe: string;
+  runnable: boolean;
+  error: string;
+}
+
+export interface SdkStatusResponse {
+  ok: boolean;
+  sdk_path: string;
+  sdk: SdkInfo;
+  runtime: ProjectRuntimeInfo | null;
+}
+
+export interface SdkDetectResponse {
+  ok: boolean;
+  found: boolean;
+  sdk: SdkInfo;
+}
+
+export interface SdkLintIssue {
+  raw: string;
+  file?: string;
+  line?: number;
+  message?: string;
+  type?: string;
+}
+
+export interface SdkLintResponse {
+  ok: boolean;
+  returncode: number;
+  timed_out: boolean;
+  runtime_source: 'game' | 'sdk' | 'none' | string;
+  error: string;
+  output: string;
+  issues: SdkLintIssue[];
+  issue_count: number;
+}
+
+export interface SdkLaunchResponse {
+  ok: boolean;
+  pid: number;
+  runtime_source: 'game' | 'sdk' | string;
+  command: string[];
+  project_root: string;
+}
+
+export interface StudioLabel {
+  id: string;
+  line: number;
+}
+
+export interface StudioScriptSummary {
+  path: string;
+  name: string;
+  size: number;
+  mtime: number;
+  line_count: number;
+  labels: StudioLabel[];
+}
+
+export interface StudioScriptDetail {
+  path: string;
+  content: string;
+  mtime: number;
+  line_count: number;
+  labels: StudioLabel[];
+}
+
+export interface StudioCharacter {
+  var: string;
+  name: string;
+  color: string;
+  image: string;
+  file: string;
+  line?: number;
+}
+
+export interface StudioAssetItem {
+  path: string;
+  name: string;
+  size: number;
+  ext: string;
+  tag?: string;
+}
+
+export interface StudioAssets {
+  images: StudioAssetItem[];
+  audio: StudioAssetItem[];
+  fonts: StudioAssetItem[];
+}
+
+export interface StudioProjectInfo {
+  project_key: string;
+  project_root: string;
+  game_dir: string;
+  tl_dir: string;
+  language: string;
+  name: string;
+}
+
+export interface StudioOverview {
+  ok: boolean;
+  bound: boolean;
+  project: StudioProjectInfo | null;
+  sdk_path: string;
+  sdk: SdkInfo;
+  runtime: ProjectRuntimeInfo | null;
+  scripts: StudioScriptSummary[];
+  characters: StudioCharacter[];
+  assets: StudioAssets;
+}
+
+export interface StudioSaveScriptResponse {
+  ok: boolean;
+  path: string;
+  mtime: number;
+  line_count: number;
+  labels: StudioLabel[];
+}
+
+export interface StudioCreateScriptResponse {
+  ok: boolean;
+  path: string;
+  content: string;
+  mtime: number;
+  line_count: number;
+  labels: StudioLabel[];
+}
+
+export interface StudioUpsertCharacterResponse {
+  ok: boolean;
+  updated: boolean;
+  file: string;
+  line_text: string;
+  character: StudioCharacter;
+}
+
+export interface StudioImportAssetResponse {
+  ok: boolean;
+  category: 'images' | 'audio' | 'fonts';
+  path: string;
+  name: string;
+  size: number;
+  ext: string;
+  tag?: string;
+  snippet: string;
+}
+
+export interface StudioScaffoldResponse {
+  ok: boolean;
+  project_root: string;
+  game_dir: string;
+  files: string[];
+  bound: boolean;
+}
+
