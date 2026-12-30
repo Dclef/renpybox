@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -9,7 +8,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from base.LogManager import LogManager
-
+from module.Renpy.SdkService import RenpySdkService
 from module.Tool.androidProcessOutput import decode_process_output
 
 
@@ -30,12 +29,16 @@ class AndroidBuilder:
         self.logger = LogManager.get()
 
     @property
+    def sdk_info(self):
+        return RenpySdkService.inspect_sdk(self.sdk_root)
+
+    @property
     def renpy_exe(self) -> Path:
-        return self.sdk_root / "renpy.exe"
+        return self.sdk_info.launcher_exe or (self.sdk_root / "renpy.exe")
 
     @property
     def python_exe(self) -> Path:
-        return self.sdk_root / "lib" / "py3-windows-x86_64" / "python.exe"
+        return self.sdk_info.python_exe or (self.sdk_root / "lib" / "py3-windows-x86_64" / "python.exe")
 
     @property
     def rapt_root(self) -> Path:
@@ -64,12 +67,7 @@ class AndroidBuilder:
         return errors
 
     def _creationflags_no_window(self) -> int:
-        if os.name != "nt":
-            return 0
-        try:
-            return subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
-        except Exception:
-            return 0
+        return RenpySdkService.creationflags_no_window()
 
     def _run_process(
         self,
@@ -79,11 +77,7 @@ class AndroidBuilder:
         env: dict[str, str] | None = None,
         on_output: Callable[[str], None] | None = None,
     ) -> int:
-        merged_env = os.environ.copy()
-        merged_env["PYTHONIOENCODING"] = "utf-8"
-        merged_env["PYTHONUTF8"] = "1"
-        if env:
-            merged_env.update(env)
+        merged_env = RenpySdkService.subprocess_env(env)
 
         # 二进制逐行读 stdout：JDK keytool 在中文 Windows 常输出 GBK，不能按 UTF-8 ignore 硬解
         process = subprocess.Popen(

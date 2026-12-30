@@ -2093,15 +2093,17 @@ class ErrorRepairer:
         self, game_path: str, *, checkpoint: Optional[Callable[[], None]] = None,
         timeout: float = LINT_TIMEOUT,
         on_tick: Optional[Callable[[float], None]] = None,
+        sdk_root: Optional[str] = None,
     ) -> Optional[str]:
         """
         执行 Ren'Py 内置 lint 命令
         
         Args:
-            game_path: 游戏可执行文件路径 (.exe)
+            game_path: 游戏可执行文件路径 (.exe) 或源码工程目录
             checkpoint: 取消探针，抛 CancelledError 即中止并杀进程
             timeout: 最长等待秒数（默认 LINT_TIMEOUT=30 分钟，旧版只有 120 秒）
             on_tick: 每秒回调一次已运行秒数，用于刷新进度文案，避免看起来像卡死
+            sdk_root: 可选 Ren'Py SDK 目录；当项目尚未打包成 .exe 时自动回退到 SDK 运行 lint
             
         Returns:
             None 表示执行失败，空字符串表示执行成功且无输出，非空字符串
@@ -2113,8 +2115,34 @@ class ErrorRepairer:
         try:
             python_path = get_python_path_from_game_path(game_path)
             py_path = get_py_path(game_path)
-            game_dir = os.path.dirname(game_path)
-            
+            game_dir = os.path.dirname(game_path) if os.path.isfile(game_path) or game_path.lower().endswith((".exe", ".py")) else game_path
+
+            # 项目无自带运行时且提供了 Ren'Py SDK 时，委托 RenpySdkService 运行 lint
+            if (not python_path or not os.path.isfile(python_path) or not os.path.isfile(py_path)) and sdk_root:
+                from module.Renpy.SdkService import RenpySdkService
+
+                sdk_result = RenpySdkService.run_lint(
+                    game_path,
+                    sdk_root=sdk_root,
+                    prefer_sdk=True,
+                    timeout=timeout,
+                    checkpoint=checkpoint,
+                    on_tick=on_tick,
+                )
+                self.last_lint_exit_code = sdk_result.returncode
+                if sdk_result.error:
+                    self.last_lint_error = sdk_result.error
+                if not sdk_result.ok:
+                    if not any(item.get("file") for item in self.parse_lint_errors(sdk_result.output)):
+                        return None
+                if sdk_result.output.strip():
+                    error_output = os.path.join(game_dir, "lint_errors.txt")
+                    with contextlib.suppress(OSError):
+                        with open(error_output, "w", encoding="utf-8") as f:
+                            f.write(sdk_result.output)
+                    return sdk_result.output
+                return ""
+
             if not python_path or not os.path.isfile(python_path):
                 self.last_lint_error = f"找不到游戏自带的 Python 运行时：{python_path or '（空）'}"
                 self.logger.error(f"找不到游戏 Python: {python_path}")
