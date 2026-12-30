@@ -12,7 +12,6 @@ from __future__ import annotations
 import inspect
 
 from module.Agent.ToolDispatcher import _lazy_tool_handler
-from module.Agent.tools import skill_tools
 
 
 def test_list_skills_tool_runs_through_dispatcher(monkeypatch):

@@ -10,7 +10,7 @@
  *   - 本进程 spawn 出来的 → owned=true，退出时才 taskkill
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,7 @@ const DEFAULT_SIDECAR_DIR = path.join(DESKTOP_ROOT, 'sidecar');
 export const SIDECAR_PORT = Number(process.env.RENPYBOX_SIDECAR_PORT || 9712);
 export const SIDECAR_URL = `http://127.0.0.1:${SIDECAR_PORT}`;
 export const SIDECAR_WS = `ws://127.0.0.1:${SIDECAR_PORT}/ws`;
+export const SIDECAR_TOKEN_FILE = '.sidecar_token';
 
 const MAX_RESTARTS = 3;
 
@@ -69,7 +70,7 @@ function resolvePython(sidecarDir = DEFAULT_SIDECAR_DIR) {
 }
 
 export class Sidecar {
-  constructor({ onLog, sidecarDir = DEFAULT_SIDECAR_DIR, pythonRoot, appRoot, resourceRoot, backendExecutable, expectedAppVersion, allowReuse = true } = {}) {
+  constructor({ onLog, sidecarDir = DEFAULT_SIDECAR_DIR, pythonRoot, appRoot, resourceRoot, backendExecutable, expectedAppVersion, allowReuse = true, authToken = '' } = {}) {
     this.proc = null;
     this.owned = false;
     this.onLog = onLog || (() => {});
@@ -80,6 +81,8 @@ export class Sidecar {
     this.backendExecutable = backendExecutable;
     this.expectedAppVersion = expectedAppVersion;
     this.allowReuse = allowReuse;
+    this.authToken = String(authToken || '').trim();
+    this.tokenFilePath = null;
     this.startPromise = null;
     this.stopPromise = null;
     this.starting = false;
@@ -91,6 +94,31 @@ export class Sidecar {
     this.stopping = false;
     this.restartTimer = null;
     this.lastFailure = null;
+  }
+
+  writeTokenFile() {
+    if (!this.authToken) return;
+    const root = typeof this.appRoot === 'function' ? this.appRoot() : this.appRoot;
+    if (!root) return;
+    const target = path.join(root, SIDECAR_TOKEN_FILE);
+    try {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(target, `${this.authToken}\n`, { encoding: 'utf8', mode: 0o600 });
+      this.tokenFilePath = target;
+    } catch {
+      // 落盘失败不阻塞 sidecar 启动（渲染进程仍通过 env/preload 持有令牌）
+    }
+  }
+
+  clearTokenFile() {
+    if (!this.tokenFilePath) return;
+    const target = this.tokenFilePath;
+    this.tokenFilePath = null;
+    try {
+      rmSync(target, { force: true });
+    } catch {
+      // 忽略清理错误
+    }
   }
 
   async probe() {
@@ -219,6 +247,7 @@ export class Sidecar {
 
     this.onLog(`[sidecar] 启动 ${python} ${args.join(' ')}`);
     if (this.stopping) throw new Error('sidecar 已停止');
+    this.writeTokenFile();
     const child = this.proc = spawn(python, args, {
       cwd: this.backendExecutable ? (typeof this.appRoot === 'function' ? this.appRoot() : this.appRoot) || path.dirname(python) : this.pythonRoot,
       windowsHide: true,
@@ -228,6 +257,7 @@ export class Sidecar {
         RENPYBOX_SIDECAR_PORT: String(SIDECAR_PORT),
         QT_QPA_PLATFORM: process.env.QT_QPA_PLATFORM || 'offscreen',
         PYTHONUTF8: '1',
+        ...(this.authToken ? { RENPYBOX_SIDECAR_TOKEN: this.authToken } : {}),
         ...(this.backendExecutable ? { PYTHONPATH: '', PYTHONHOME: '' } : { PYTHONPATH: [this.pythonRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) }),
         ...(this.appRoot ? { RENPYBOX_APP_ROOT: typeof this.appRoot === 'function' ? this.appRoot() : this.appRoot } : {}),
         ...(this.resourceRoot ? { RENPYBOX_RESOURCE_ROOT: typeof this.resourceRoot === 'function' ? this.resourceRoot() : this.resourceRoot } : {}),
@@ -324,6 +354,7 @@ export class Sidecar {
       this.onLog('[sidecar] 未接管生命周期，退出时保留后端供网页/其它客户端继续使用');
       return;
     }
+    this.clearTokenFile();
     const child = this.proc;
     const pid = child?.pid;
     if (!pid) return;

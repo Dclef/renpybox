@@ -10,12 +10,11 @@
 from __future__ import annotations
 
 import os
-import platform
 import queue
 import subprocess
 import threading
 import time
-from typing import Callable, List, Optional, Union
+from typing import Callable, List, Optional
 
 from base.LogManager import LogManager
 

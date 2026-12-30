@@ -288,7 +288,10 @@ class RenpyProjectPaths:
                         relative_parts = ()
                     if relative_parts:
                         inferred_language = relative_parts[0]
-                    if tl_cursor.parent.name.casefold() == "game":
+                    if (
+                        tl_cursor.parent.name.casefold() == "game"
+                        and not (tl_cursor.parent / "game").is_dir()
+                    ):
                         project_root = tl_cursor.parent.parent
                     else:
                         project_root = tl_cursor.parent
@@ -296,10 +299,10 @@ class RenpyProjectPaths:
                 if tl_cursor.parent == tl_cursor:
                     break
                 tl_cursor = tl_cursor.parent
-        if project_root is None and path.name.casefold() == "game":
-            project_root = path.parent
         if project_root is None and (path / "game").is_dir():
             project_root = path
+        if project_root is None and path.name.casefold() == "game":
+            project_root = path.parent
         if project_root is None:
             # 允许不存在的项目目录，便于用户先选择路径再创建输出目录。
             project_root = path

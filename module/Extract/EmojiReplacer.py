@@ -8,11 +8,10 @@ import os
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Tuple
 
-import pandas as pd
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 
-from module.Tool.AssetSuiteOps import (AssetSuiteCancelled, backup_directory_safe, raise_if_cancelled, sanitize_excel_text, write_text_cell, ensure_write_path, _atomic_save_workbook, _read_text_bytes, _atomic_write_bytes)
+from module.Tool.AssetSuiteOps import (AssetSuiteCancelled, backup_directory_safe, raise_if_cancelled, write_text_cell, ensure_write_path, _atomic_save_workbook, _read_text_bytes, _atomic_write_bytes)
 
 # 内置 Emoji 库
 GRS_EMBEDDED_EMOJIS: List[str] = [
@@ -171,11 +170,19 @@ def load_replacement_map(xlsx_path: Path) -> Dict[str, str]:
     """从 Excel 加载替换映射表。"""
     if not xlsx_path.exists():
         raise FileNotFoundError(f"未找到替换表: {xlsx_path}")
-    df = pd.read_excel(xlsx_path, header=None)
-    if df.shape[1] < 2:
+    wb = load_workbook(xlsx_path, read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        rows = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
+    max_cols = max((len(row) for row in rows), default=0)
+    if max_cols < 2:
         raise ValueError("替换表至少需要两列数据")
     mapping: Dict[str, str] = {}
-    for _, row in df.iterrows():
+    for row in rows:
+        if len(row) < 2 or row[0] is None or row[1] is None:
+            continue
         key = str(row[0]).strip()
         value = str(row[1]).strip()
         if key and value and key != "nan" and value != "nan":

@@ -7,7 +7,7 @@
  */
 import { useId, useState } from 'react';
 
-import { apiBase } from '../../api';
+import { apiAssetUrl } from '../../api';
 import { fallbackColor, firstLetter, type CharacterAvatar } from './relationGraph';
 
 type AvatarInput = Partial<CharacterAvatar> | null | undefined;
@@ -22,7 +22,7 @@ function avatarPath(avatar: AvatarInput): string {
 export function avatarUrl(avatar: AvatarInput): string {
   const relative = avatarPath(avatar);
   if (!relative) return '';
-  return `${apiBase()}/api/proofreading/asset?path=${encodeURIComponent(relative)}`;
+  return apiAssetUrl(`/api/proofreading/asset?path=${encodeURIComponent(relative)}`);
 }
 
 interface FrameConfig { sideByHeight: number; sideWidthRatio: number; top: number }

@@ -72,6 +72,8 @@ class CacheManager(Base):
         # 某个缓存目录的 SQLite 读取失败且 JSON 回退成功后，当前实例后续
         # 的保存与重置都继续使用 JSON，避免坏 cache.db 再次遮蔽有效缓存。
         self._json_fallback_paths: set[str] = set()
+        # 按 db_path 记住最近至多 2 个库的行级增量快照，避免 15 秒自动保存与单行校对每次全表重写。
+        self._sqlite_incremental_states: dict[str, dict] = {}
 
         # 初始化
         self.require_flag: bool = False
@@ -202,8 +204,80 @@ class CacheManager(Base):
     def _get_cache_path_key(self, output_folder: str) -> str:
         return os.path.normcase(os.path.abspath(output_folder))
 
+    def _invalidate_incremental_state(self, db_path: str | None = None) -> None:
+        if db_path is None:
+            self._sqlite_incremental_states.clear()
+            return
+        self._sqlite_incremental_states.pop(self._get_cache_path_key(db_path), None)
+
+    def _remember_incremental_state(self, db_path: str, state: dict) -> None:
+        key = self._get_cache_path_key(db_path)
+        self._sqlite_incremental_states.pop(key, None)
+        while len(self._sqlite_incremental_states) >= 2:
+            oldest = next(iter(self._sqlite_incremental_states))
+            self._sqlite_incremental_states.pop(oldest, None)
+        self._sqlite_incremental_states[key] = state
+
+    def _save_sqlite_translation_cache(
+        self,
+        db_path: str,
+        project: CacheProject,
+        items: list[CacheItem],
+    ) -> None:
+        """优先执行行级增量 SQLite UPDATE；条目集合变化或外部写入时自动退回全量写入。"""
+        store = __class__.open_store(db_path)
+        state_key = self._get_cache_path_key(db_path)
+        state = self._sqlite_incremental_states.get(state_key)
+
+        if (
+            state is not None
+            and isinstance(items, list)
+            and len(items) == len(state["item_ids"])
+            and [id(item) for item in items] == state["item_ids"]
+        ):
+            saved_seqs: list[int] = state["seqs"]
+            dirty_indices = [
+                index
+                for index, item in enumerate(items)
+                if int(getattr(item, "_mutation_seq", 0)) != saved_seqs[index]
+            ]
+            if not dirty_indices:
+                if store.update_translation_cache_incremental(
+                    project,
+                    [],
+                    expected_digest = state["items_digest"],
+                    new_digest = state["items_digest"],
+                ):
+                    return
+            else:
+                updated_chunks = list(state["digest_chunks"])
+                updated_seqs = list(saved_seqs)
+                row_updates: list[tuple[int, str]] = []
+                for index in dirty_indices:
+                    row_json, digest_bytes, seq = CacheDB._serialize_item(items[index])
+                    row_updates.append((index + 1, row_json))
+                    updated_chunks[index] = digest_bytes
+                    updated_seqs[index] = seq
+                new_digest = CacheDB.compute_digest_from_chunks(updated_chunks)
+                if store.update_translation_cache_incremental(
+                    project,
+                    row_updates,
+                    expected_digest = state["items_digest"],
+                    new_digest = new_digest,
+                ):
+                    state["seqs"] = updated_seqs
+                    state["digest_chunks"] = updated_chunks
+                    state["items_digest"] = new_digest
+                    return
+            self._invalidate_incremental_state(db_path)
+
+        items_list = items if isinstance(items, list) else list(items)
+        new_state = store.set_translation_cache_with_state(project, items_list)
+        self._remember_incremental_state(db_path, new_state)
+
     def _mark_json_fallback(self, output_folder: str) -> None:
         self._json_fallback_paths.add(self._get_cache_path_key(output_folder))
+        self._invalidate_incremental_state(self._get_db_path(output_folder))
 
     def _should_use_sqlite(self, output_folder: str) -> bool:
         if self._get_cache_path_key(output_folder) in self._json_fallback_paths:
@@ -231,7 +305,9 @@ class CacheManager(Base):
         return store.get_project()
 
     def _save_items_to_sqlite(self, output_path: str, items: list[CacheItem]) -> None:
-        store = __class__.open_store(self._get_db_path(output_path))
+        db_path = self._get_db_path(output_path)
+        self._invalidate_incremental_state(db_path)
+        store = __class__.open_store(db_path)
         store.set_items(items)
 
     def _save_project_to_sqlite(self, output_path: str, project: CacheProject) -> None:
@@ -321,12 +397,9 @@ class CacheManager(Base):
         # 优先写入 SQLite 缓存
         if self._should_use_sqlite(output_folder):
             with __class__.LOCK:
+                db_path = self._get_db_path(output_folder)
                 try:
-                    db_path = self._get_db_path(output_folder)
-                    __class__.open_store(db_path).set_translation_cache(
-                        project,
-                        items,
-                    )
+                    self._save_sqlite_translation_cache(db_path, project, items)
                     __class__._sync_bound_store_meta(db_path)
                     if strict:
                         saved_project = __class__.open_store(db_path).get_project()
@@ -336,6 +409,7 @@ class CacheManager(Base):
                     self.last_require_time = time.time()
                     return True
                 except Exception as e:
+                    self._invalidate_incremental_state(db_path)
                     self.debug(Localizer.get().log_write_cache_file_fail, e)
                     if strict:
                         raise RuntimeError(f"SQLite 缓存保存失败：{e}") from e
@@ -673,8 +747,9 @@ class CacheManager(Base):
 
             if output_path:
                 if self._should_use_sqlite(output_path):
+                    db_path = self._get_db_path(output_path)
+                    self._invalidate_incremental_state(db_path)
                     try:
-                        db_path = self._get_db_path(output_path)
                         store = __class__.open_store(db_path)
                         reset_project = store.reset_translation_run(
                             self.project,

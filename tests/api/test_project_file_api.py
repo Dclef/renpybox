@@ -24,7 +24,7 @@ from module.Engine.Translator.ProjectAssetsRepository import ProjectAssetsReposi
 from module.Engine.Translator.TranslationTaskContext import ProjectAssets, TermAsset
 from module.Localizer.Localizer import Localizer
 from module.Project.ProjectFile import ProjectFile, ProjectFileError
-from module.Renpy.ProjectPaths import RenpyProjectPaths, resolve_translation_output
+from module.Renpy.ProjectPaths import RenpyProjectPaths
 
 
 @pytest.fixture(autouse = True)

@@ -169,6 +169,35 @@ def _query_params(arguments: JsonDict, keys: tuple[str, ...]) -> JsonDict:
     return params
 
 
+def _sidecar_token_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    app_root_env = str(os.environ.get("RENPYBOX_APP_ROOT") or "").strip()
+    if app_root_env:
+        candidates.append(Path(app_root_env) / ".sidecar_token")
+    appdata = str(os.environ.get("APPDATA") or "").strip()
+    if appdata:
+        candidates.append(Path(appdata) / "RenpyBox" / ".sidecar_token")
+    candidates.append(_repo_root() / ".sidecar_token")
+    return candidates
+
+
+def api_token() -> str:
+    """读取 sidecar 访问令牌：环境变量优先，其次读取桌面端落盘的 .sidecar_token。"""
+    for env_name in ("RENPYBOX_API_TOKEN", "RENPYBOX_SIDECAR_TOKEN"):
+        value = str(os.environ.get(env_name) or "").strip()
+        if value:
+            return value
+    for path in _sidecar_token_candidates():
+        try:
+            if path.is_file():
+                token = path.read_text(encoding="utf-8").strip()
+                if token:
+                    return token
+        except OSError:
+            continue
+    return ""
+
+
 class RenpyBoxMcpServer:
     """JSON-RPC dispatcher plus HTTP forwarding for the first-batch tools."""
 
@@ -177,10 +206,16 @@ class RenpyBoxMcpServer:
         *,
         client: httpx.Client | None = None,
         base_url: str | None = None,
+        token: str | None = None,
     ) -> None:
         self.base_url = (base_url or api_base_url()).rstrip("/")
+        self._explicit_token = token
         self._owns_client = client is None
         self.client = client or httpx.Client(base_url=self.base_url, timeout=HTTP_TIMEOUT_S)
+
+    def _auth_headers(self) -> dict[str, str]:
+        resolved = self._explicit_token if self._explicit_token is not None else api_token()
+        return {"X-RenpyBox-Token": resolved} if resolved else {}
 
     def close(self) -> None:
         if self._owns_client:
@@ -279,12 +314,14 @@ class RenpyBoxMcpServer:
         json_body: JsonDict | None = None,
         params: JsonDict | None = None,
     ) -> JsonDict:
+        headers = self._auth_headers()
         try:
             response = self.client.request(
                 method,
                 path,
                 json=json_body,
                 params=params,
+                headers=headers or None,
             )
         except httpx.ConnectError as exc:
             return _error_result(f"连接失败: {exc}")

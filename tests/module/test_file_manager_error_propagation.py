@@ -25,19 +25,9 @@ def test_writeback_reports_errors_after_running_remaining_writers(tmp_path, monk
     calls: list[str] = []
     writer_names = (
         "RENPYTRANSLATIONSJSON",
-        "MD",
-        "TXT",
-        "ASS",
-        "SRT",
-        "EPUB",
-        "XLSX",
-        "WOLFXLSX",
         "RENPYHOOK",
         "RENPYSOURCE",
         "RENPY",
-        "TRANS",
-        "KVJSON",
-        "MESSAGEJSON",
     )
 
     class DummyWriter:
@@ -46,7 +36,7 @@ def test_writeback_reports_errors_after_running_remaining_writers(tmp_path, monk
 
         def write_to_path(self, _items):
             calls.append(self.name)
-            if self.name == "TXT":
+            if self.name == "RENPYHOOK":
                 raise OSError("fictional writer failure")
 
     for name in writer_names:
@@ -60,7 +50,7 @@ def test_writeback_reports_errors_after_running_remaining_writers(tmp_path, monk
     # 诊断明细必须落在临时目录：默认 Config() 会把 writeback_failures.json
     # 写进仓库的 output/，让每次跑测试都留下残留文件。
     config.output_folder = str(tmp_path / "output")
-    with pytest.raises(RuntimeError, match="TXT.*fictional writer failure"):
+    with pytest.raises(RuntimeError, match="RENPYHOOK.*fictional writer failure"):
         FileManager(config).write_to_path([])
 
     assert calls == list(writer_names)
@@ -72,17 +62,7 @@ def test_read_reports_partial_failure_instead_of_returning_incomplete_project(
     calls: list[str] = []
     reader_names = (
         "RENPYTRANSLATIONSJSON",
-        "MD",
-        "TXT",
-        "ASS",
-        "SRT",
-        "EPUB",
-        "XLSX",
-        "WOLFXLSX",
         "RENPY",
-        "TRANS",
-        "KVJSON",
-        "MESSAGEJSON",
     )
 
     class DummyReader:
@@ -91,7 +71,7 @@ def test_read_reports_partial_failure_instead_of_returning_incomplete_project(
 
         def read_from_path(self, _paths):
             calls.append(self.name)
-            if self.name == "TXT":
+            if self.name == "RENPYTRANSLATIONSJSON":
                 raise OSError("fictional reader failure")
             return []
 
@@ -104,7 +84,7 @@ def test_read_reports_partial_failure_instead_of_returning_incomplete_project(
 
     config = Config()
     config.input_folder = str(tmp_path)
-    with pytest.raises(RuntimeError, match="TXT.*fictional reader failure"):
+    with pytest.raises(RuntimeError, match="RENPYTRANSLATIONSJSON.*fictional reader failure"):
         FileManager(config).read_from_path()
 
     assert calls == list(reader_names)

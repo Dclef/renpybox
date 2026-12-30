@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from api.routes.workbench import (
     _apply_clean,
-    _apply_relation_infer,
     _collect_cooccurrence_pairs,
     _collect_rule_edges,
     _group_rule_edges,

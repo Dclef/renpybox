@@ -83,10 +83,36 @@ export function apiBase(): string {
   return protocol === 'file:' || !host ? SIDECAR_ORIGIN : '';
 }
 
+export function sidecarToken(): string {
+  return typeof window !== 'undefined' ? String(window.renpy?.sidecarToken || '').trim() : '';
+}
+
+export function authHeaders(): Record<string, string> {
+  const token = sidecarToken();
+  return token ? { 'X-RenpyBox-Token': token } : {};
+}
+
+/** 媒体/图片只读资源地址：打包后 <img> 无法带自定义请求头，按需追加 query 令牌。 */
+export function apiAssetUrl(pathWithQuery: string): string {
+  const base = `${apiBase()}${pathWithQuery}`;
+  const token = sidecarToken();
+  if (!token) return base;
+  const separator = base.includes('?') ? '&' : '?';
+  return `${base}${separator}token=${encodeURIComponent(token)}`;
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const token = sidecarToken();
+  if (token && !headers.has('X-RenpyBox-Token')) {
+    headers.set('X-RenpyBox-Token', token);
+  }
   const res = await fetch(`${apiBase()}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
     ...init,
+    headers,
   });
   if (!res.ok) {
     throw new ApiError(res.status, await readErrorDetail(res));
@@ -149,7 +175,11 @@ export async function uploadAgentImage(sessionId: string, file: Blob, filename =
   const body = new FormData();
   body.append('session_id', sessionId);
   body.append('file', file, filename);
-  const res = await fetch(`${apiBase()}/api/agent/upload`, { method: 'POST', body });
+  const res = await fetch(`${apiBase()}/api/agent/upload`, {
+    method: 'POST',
+    body,
+    headers: authHeaders(),
+  });
   if (!res.ok) throw new ApiError(res.status, await readErrorDetail(res));
   return (await res.json()) as AgentUploadResult;
 }
@@ -571,7 +601,7 @@ export function getStoryBlueprintReadiness(): Promise<StoryBlueprintReadiness> {
 
 /** 卡片缩略图地址：path 是 game/ 下的相对路径，安全校验在后端 asset 接口。 */
 export function blueprintAssetUrl(path: string): string {
-  return `${apiBase()}/api/story-blueprint/asset?path=${encodeURIComponent(path)}`;
+  return apiAssetUrl(`/api/story-blueprint/asset?path=${encodeURIComponent(path)}`);
 }
 
 /** 一个 label 的逐行明细：行号、说话人、原文、缓存译文与状态。 */
@@ -739,6 +769,7 @@ export async function importCharactersFile(formData: FormData): Promise<Characte
   const res = await fetch(`${apiBase()}/api/workbench/characters/import-file`, {
     method: 'POST',
     body: formData,
+    headers: authHeaders(),
   });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;

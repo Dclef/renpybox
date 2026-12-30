@@ -890,7 +890,8 @@ async def _start_font_job(
 
     async def worker(_: Job) -> dict:
         try:
-            check_cancel()
+            if job.cancel_event.is_set():
+                raise asyncio.CancelledError()
             future = loop.run_in_executor(None, run_compute)
             try:
                 result = await asyncio.shield(future)

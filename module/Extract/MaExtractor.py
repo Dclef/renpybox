@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import re
 from dataclasses import dataclass, field
@@ -25,10 +26,10 @@ from base.LogManager import LogManager
 from module.Config import Config
 from module.Text.SkipRules import filter_extracted_strings
 
-try:  # pandas / openpyxl 为可选依赖
-    import pandas as _pd  # type: ignore
-except Exception:  # pragma: no cover - 环境缺少 pandas 时记录日志并退化
-    _pd = None
+try:  # openpyxl 为可选依赖
+    from openpyxl import Workbook as _Workbook
+except Exception:  # pragma: no cover - 环境缺少 openpyxl 时记录日志并退化
+    _Workbook = None
 
 
 @dataclass
@@ -290,30 +291,34 @@ class MaExtractor:
             file_path.unlink(missing_ok=True)
             return file_path
 
-        if _pd is None:
-            # 退化为 csv
-            lines = [",".join(headers)]
-            for value in strings:
-                row = [value, "", "character" if (is_name_file and len(headers) > 2) else ""]
-                lines.append(",".join(row))
-            file_path.with_suffix(".csv").write_text("\n".join(lines), encoding="utf-8")
-            self.logger.warning("缺少 pandas/openpyxl，已退化为 CSV: %s", file_path.with_suffix(".csv"))
-            return file_path.with_suffix(".csv")
+        include_desc = is_name_file and len(headers) > 2
+        rows = [
+            [value, "", "character"] if include_desc else [value, ""]
+            for value in strings
+        ]
 
-        data: Dict[str, List[str]] = {}
-        data[headers[0]] = strings
-        data[headers[1]] = ["" for _ in strings]
-        if is_name_file and len(headers) > 2:
-            data[headers[2]] = ["character" for _ in strings]
+        def _write_csv(target: Path) -> Path:
+            with target.open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(list(headers))
+                writer.writerows(rows)
+            return target
 
-        df = _pd.DataFrame(data)
+        if _Workbook is None:
+            csv_path = _write_csv(file_path.with_suffix(".csv"))
+            self.logger.warning("缺少 openpyxl，已退化为 CSV: %s", csv_path)
+            return csv_path
+
         try:
-            df.to_excel(file_path, index=False, header=True, engine="openpyxl")
+            workbook = _Workbook()
+            sheet = workbook.active
+            sheet.append(list(headers))
+            for row in rows:
+                sheet.append(row)
+            workbook.save(file_path)
         except Exception as exc:
             self.logger.warning("写入 Excel 失败 (%s)，尝试 CSV: %s", exc, file_path)
-            csv_path = file_path.with_suffix(".csv")
-            df.to_csv(csv_path, index=False, header=True, encoding="utf-8-sig")
-            return csv_path
+            return _write_csv(file_path.with_suffix(".csv"))
         return file_path
 
     def _save_deleted_strings(self, strings: Iterable[str], output_file: Path) -> None:

@@ -145,8 +145,6 @@ def test_empty_rules_remove_report_only_after_hook_removal(tmp_path, monkeypatch
 
 def test_diagnostic_json_is_not_interpreted_as_translation_input(tmp_path):
     from module.Config import Config
-    from module.File.KVJSON import KVJSON
-    from module.File.MESSAGEJSON import MESSAGEJSON
     from module.File.RENpyTranslationsJSON import RENPYTRANSLATIONSJSON
 
     output = tmp_path / "replace_text_auto.rpy"
@@ -155,8 +153,6 @@ def test_diagnostic_json_is_not_interpreted_as_translation_input(tmp_path):
     config.input_folder = str(tmp_path)
     config.output_folder = str(tmp_path / "output")
     paths = [str(output.with_suffix(generator.REPLACE_DIAGNOSTICS_SUFFIX))]
-    assert KVJSON(config).read_from_path(paths) == []
-    assert MESSAGEJSON(config).read_from_path(paths) == []
     assert RENPYTRANSLATIONSJSON(config).read_from_path(paths) == []
 
 

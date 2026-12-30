@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import threading
@@ -16,10 +15,23 @@ from typing import Any, Callable
 from base.Base import Base
 from base.LogManager import LogManager
 from module.Secret.SecretStore import SecretStore
-from base.VersionManager import VersionManager
 from module.Agent.AgentImage import AgentImage
 from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
+from module.Engine.LLMTransport import (
+    ANTHROPIC_AGENT_THINKING_BUDGETS,
+    LazyModule as _LazyModule,
+    RE_CLAUDE as _SHARED_RE_CLAUDE,
+    RE_O_SERIES as _SHARED_RE_O_SERIES,
+    attach_http_trace_observer,
+    build_anthropic_thinking_payload,
+    build_google_thinking_config,
+    build_user_agent,
+    close_client_safely,
+    create_observed_httpx_client,
+    is_client_closed,
+    normalize_thinking_level,
+)
 from module.Engine.OpenAIThinking import (
     RE_DOUBAO as _OPENAI_RE_DOUBAO,
     RE_GPT5 as _OPENAI_RE_GPT5,
@@ -30,6 +42,7 @@ from module.Engine.OpenAIThinking import (
     extract_openai_reasoning,
 )
 from module.Localizer.Localizer import Localizer
+from module.ProxySettings import resolve_proxy_url
 
 
 TextDeltaCallback = Callable[[str], None]
@@ -89,28 +102,10 @@ def _openai_message(message: dict[str, Any]) -> dict[str, Any]:
     return converted
 
 
-THINKING_LEVELS = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"}
-
 # Agent 的输出预算与翻译任务的行数上限无关：一次 write_translation_batch 要吐
 # 一整批 JSON，被 token_threshold（默认 20 行）压到 1024 会直接截断参数，
 # 表现成「缺少必填参数：translations」并且模型反复重试也修不好。
 AGENT_MIN_OUTPUT_TOKENS = 8192
-
-
-class _LazyModule:
-    """首次访问属性时再加载供应商 SDK，避免打开 Agent 页面时阻塞启动。"""
-
-    def __init__(self, module_name: str) -> None:
-        self._module_name = module_name
-        self._module: Any | None = None
-
-    def _load(self) -> Any:
-        if self._module is None:
-            self._module = importlib.import_module(self._module_name)
-        return self._module
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._load(), name)
 
 
 # 保留模块级名称，兼容已有测试和外部调用方的补丁入口；实际导入延迟到请求发送时。
@@ -126,6 +121,8 @@ class AgentRequester:
 
     CLIENT_REGISTRY: dict[tuple[str, str, str, int, int], Any] = {}
     CLIENT_LOCK = threading.RLock()
+    # 上一次建连使用的代理地址；配置变更时废弃旧连接池，使网络代理对 Agent 同样生效。
+    _last_proxy_url: str = ""
     MAX_RETRY = 2
     # 限流退避：按尝试次序取用。只对限流生效，普通失败仍然立即重试 ——
     # 网络抖动等故障等待没有意义，反而拖慢用户可见的失败时间。
@@ -151,16 +148,13 @@ class AgentRequester:
         re.IGNORECASE,
     )
     RE_SECRET = re.compile(r"sk-[A-Za-z0-9_-]{6,}")
-    RE_O_SERIES = re.compile(r"o\d(?:$|-)", re.IGNORECASE)
+    RE_O_SERIES = _SHARED_RE_O_SERIES
     RE_GPT5 = _OPENAI_RE_GPT5
     RE_QWEN3_5 = _OPENAI_RE_QWEN3_5
     RE_QWEN3 = _OPENAI_RE_QWEN3
     RE_DOUBAO = _OPENAI_RE_DOUBAO
     RE_THINKING = _OPENAI_RE_THINKING
-    RE_CLAUDE = tuple(
-        re.compile(name, re.IGNORECASE)
-        for name in ("claude-3-7-sonnet", "claude-opus-4-0", "claude-sonnet-4-0")
-    )
+    RE_CLAUDE = _SHARED_RE_CLAUDE
 
     def __init__(
         self,
@@ -193,12 +187,7 @@ class AgentRequester:
     @staticmethod
     def _normalize_thinking_level(value: Any) -> str:
         """兼容平台旧布尔值与新档位结构，非法值保持关闭。"""
-        if isinstance(value, dict):
-            value = value.get("level", "OFF")
-        elif value is True:
-            value = "HIGH"
-        level = str(value or "OFF").upper().strip()
-        return level if level in THINKING_LEVELS else "OFF"
+        return normalize_thinking_level(value)
 
     @staticmethod
     def _value(value: Any, name: str, default: Any = None) -> Any:
@@ -307,30 +296,30 @@ class AgentRequester:
 
     @classmethod
     def _close_client(cls, client: Any) -> None:
-        try:
-            close = getattr(client, "close", None)
-            if callable(close):
-                close()
-        except Exception:
-            pass
+        close_client_safely(client)
 
     def _get_client(self) -> Any:
         key = self._client_key()
+        proxy_url = resolve_proxy_url(self.config)
+        # 代理地址变化时作废旧连接池，避免改了网络代理设置后 Agent 仍走旧连接。
+        if self.__class__._last_proxy_url != (proxy_url or ""):
+            self.__class__._last_proxy_url = proxy_url or ""
+            self.__class__.close_all_clients()
+
         with self.CLIENT_LOCK:
             cached = self.CLIENT_REGISTRY.get(key)
             if cached is not None:
-                try:
-                    from module.Engine.LlmTrace import attach_sdk_http_observer
-
-                    attach_sdk_http_observer(cached)
-                except Exception:
-                    pass
-                return cached
+                if is_client_closed(cached):
+                    self.CLIENT_REGISTRY.pop(key, None)
+                else:
+                    attach_http_trace_observer(cached)
+                    return cached
 
         timeout = self._timeout()
         url = str(self.platform.get("api_url") or "")
         api_key = self._api_key()
         api_format = self._api_format()
+        http_client = create_observed_httpx_client(proxy_url, timeout)
         if api_format == str(Base.APIFormat.GOOGLE).casefold():
             client = genai.Client(
                 api_key=api_key,
@@ -338,8 +327,9 @@ class AgentRequester:
                     base_url=url,
                     timeout=timeout * 1000,
                     headers={
-                        "User-Agent": f"RenpyBox/{VersionManager.get().get_version()} (https://github.com/dclef/RenpyBox",
+                        "User-Agent": build_user_agent(),
                     },
+                    httpx_client=http_client,
                 ),
             )
         elif api_format == str(Base.APIFormat.ANTHROPIC).casefold():
@@ -348,6 +338,7 @@ class AgentRequester:
                 api_key=api_key,
                 timeout=httpx.Timeout(read=timeout, pool=8.0, write=8.0, connect=8.0),
                 max_retries=1,
+                http_client=http_client,
             )
         else:
             client = openai.OpenAI(
@@ -355,27 +346,23 @@ class AgentRequester:
                 api_key=api_key,
                 timeout=httpx.Timeout(read=timeout, pool=8.0, write=8.0, connect=8.0),
                 max_retries=1,
+                http_client=http_client,
             )
 
+        duplicate: Any = None
         with self.CLIENT_LOCK:
             existing = self.CLIENT_REGISTRY.get(key)
-            if existing is not None:
-                self._close_client(client)
-                try:
-                    from module.Engine.LlmTrace import attach_sdk_http_observer
+            if existing is not None and not is_client_closed(existing):
+                duplicate = client
+            else:
+                self.CLIENT_REGISTRY[key] = client
+                attach_http_trace_observer(client)
+                return client
 
-                    attach_sdk_http_observer(existing)
-                except Exception:
-                    pass
-                return existing
-            self.CLIENT_REGISTRY[key] = client
-            try:
-                from module.Engine.LlmTrace import attach_sdk_http_observer
-
-                attach_sdk_http_observer(client)
-            except Exception:
-                pass
-            return client
+        if duplicate is not None:
+            self._close_client(duplicate)
+        attach_http_trace_observer(existing)
+        return existing
 
     @classmethod
     def close_all_clients(cls) -> None:
@@ -1100,36 +1087,7 @@ class AgentRequester:
     @classmethod
     def _google_thinking_config(cls, model: str, level: str) -> Any:
         """构造 Gemini 思考配置；未知模型不强行注入供应商私有字段。"""
-        lowered = model.casefold()
-        known = any(token in lowered for token in ("gemini-2.5", "gemini-3"))
-        if not known:
-            return None
-
-        budgets = {"OFF": 0, "LOW": 384, "MEDIUM": 768, "HIGH": 1024, "MAX": 1024}
-        budget = budgets.get(level, 0)
-        thinking_config_type = getattr(types, "ThinkingConfig", None)
-        if not callable(thinking_config_type):
-            return {"thinking_budget": budget, "include_thoughts": level != "OFF"}
-
-        thinking_level_enum = getattr(types, "ThinkingLevel", None)
-        if level != "OFF" and thinking_level_enum is not None:
-            enum_name = "HIGH" if level == "MAX" else level
-            enum_value = getattr(thinking_level_enum, enum_name, None)
-            if enum_value is not None:
-                try:
-                    return thinking_config_type(
-                        thinking_level=enum_value,
-                        include_thoughts=True,
-                    )
-                except Exception:
-                    pass
-        try:
-            return thinking_config_type(
-                thinking_budget=budget,
-                include_thoughts=level != "OFF",
-            )
-        except Exception:
-            return {"thinking_budget": budget, "include_thoughts": level != "OFF"}
+        return build_google_thinking_config(types, model, level, mode="agent")
 
     def _request_openai(
         self,
@@ -1366,7 +1324,7 @@ class AgentRequester:
         system, converted = self._anthropic_messages(messages)
         model = str(self.platform.get("model") or "")
         # Anthropic 要求 budget_tokens ≥ 1024 且小于 max_tokens，低于下限会被 400 拒绝。
-        thinking_budget = {"LOW": 1024, "MEDIUM": 2048, "HIGH": 4096, "MAX": 8192}.get(
+        thinking_budget = ANTHROPIC_AGENT_THINKING_BUDGETS.get(
             self.thinking_level,
             0,
         )
@@ -1381,12 +1339,13 @@ class AgentRequester:
             payload["tools"] = [tool.anthropic_schema() for tool in tools]
         if system:
             payload["system"] = system
-        if any(pattern.search(model) for pattern in self.RE_CLAUDE):
-            payload["thinking"] = (
-                {"type": "disabled"}
-                if self.thinking_level == "OFF"
-                else {"type": "enabled", "budget_tokens": thinking_budget}
-            )
+        thinking_payload = build_anthropic_thinking_payload(
+            model,
+            self.thinking_level,
+            budgets=ANTHROPIC_AGENT_THINKING_BUDGETS,
+        )
+        if thinking_payload is not None:
+            payload["thinking"] = thinking_payload
         if on_text_delta is not None or on_reasoning_delta is not None:
             with client.messages.stream(**payload) as stream:
                 self._consume_http_observation()

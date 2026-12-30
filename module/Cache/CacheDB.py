@@ -77,6 +77,32 @@ class CacheDB(Base):
         return json.dumps(data, ensure_ascii = False, separators = (",", ":"))
 
     @classmethod
+    def _serialize_item(cls, item: CacheItem) -> tuple[str, bytes, int]:
+        """在条目锁内一次性读取全部持久化字段与变更序号，返回 ``(row_json, digest_bytes, mutation_seq)``。"""
+        with item.lock:
+            data = {name: getattr(item, name) for name in cls.ROW_FIELDS}
+            seq = int(getattr(item, "_mutation_seq", 0))
+        return (
+            cls._row_json(data),
+            cls._digest_json(data).encode("utf-8"),
+            seq,
+        )
+
+    @staticmethod
+    def compute_digest_from_chunks(digest_chunks: list[bytes] | tuple[bytes, ...]) -> str:
+        """基于单行规范化 JSON 字节块计算与 ``items_digest()`` 逐字节一致的 SHA-256。"""
+        digest = hashlib.sha256()
+        digest.update(b"[")
+        if digest_chunks:
+            step = 2048
+            for start in range(0, len(digest_chunks), step):
+                if start > 0:
+                    digest.update(b",")
+                digest.update(b",".join(digest_chunks[start : start + step]))
+        digest.update(b"]")
+        return digest.hexdigest()
+
+    @classmethod
     def _iter_item_rows(
         cls,
         items: Iterable[CacheItem],
@@ -226,6 +252,113 @@ class CacheDB(Base):
                     ("items_digest", digest.hexdigest()),
                 )
                 conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    def set_translation_cache_with_state(
+        self,
+        project: CacheProject,
+        items: list[CacheItem],
+    ) -> dict[str, Any]:
+        """全量写入翻译缓存并返回后续行级增量 UPDATE 所需快照（确定性 id = 1..N）。"""
+        project_json = json.dumps(project.asdict(), ensure_ascii = False)
+        item_ids: list[int] = []
+        seqs: list[int] = []
+        digest_chunks: list[bytes] = []
+
+        def _iter_indexed_rows() -> Iterator[tuple[int, str]]:
+            for row_id, item in enumerate(items, 1):
+                if row_id % self.ROW_YIELD_INTERVAL == 0:
+                    time.sleep(0)
+                row_json, digest_bytes, seq = self._serialize_item(item)
+                item_ids.append(id(item))
+                seqs.append(seq)
+                digest_chunks.append(digest_bytes)
+                yield (row_id, row_json)
+
+        with self.lock:
+            conn = self._open()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM items")
+                conn.executemany(
+                    "INSERT INTO items (id, data) VALUES (?, ?)",
+                    _iter_indexed_rows(),
+                )
+                items_digest = self.compute_digest_from_chunks(digest_chunks)
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    ("project", project_json),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    ("items_digest", items_digest),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        return {
+            "item_ids": item_ids,
+            "seqs": seqs,
+            "digest_chunks": digest_chunks,
+            "items_digest": items_digest,
+        }
+
+    def update_translation_cache_incremental(
+        self,
+        project: CacheProject,
+        row_updates: list[tuple[int, str]],
+        *,
+        expected_digest: str,
+        new_digest: str,
+    ) -> bool:
+        """在乐观摘要守卫下仅按行 UPDATE 发生变更的条目，避免全表删插。
+
+        若数据库已被其它实例或外部进程改写导致 ``items_digest`` 不匹配，
+        或待更新行不存在，则回滚并返回 ``False``，交由调用方自动退回全量写入。
+        """
+        if not os.path.isfile(self.db_path):
+            return False
+        project_json = json.dumps(project.asdict(), ensure_ascii = False)
+
+        with self.lock:
+            conn = self._open()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = ?",
+                    ("items_digest",),
+                ).fetchone()
+                if row is None or str(row["value"]) != expected_digest:
+                    conn.rollback()
+                    return False
+
+                if row_updates:
+                    cursor = conn.executemany(
+                        "UPDATE items SET data = ? WHERE id = ?",
+                        [(row_json, row_id) for row_id, row_json in row_updates],
+                    )
+                    if cursor.rowcount != len(row_updates):
+                        conn.rollback()
+                        return False
+
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    ("project", project_json),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    ("items_digest", new_digest),
+                )
+                conn.commit()
+                return True
             except Exception:
                 conn.rollback()
                 raise

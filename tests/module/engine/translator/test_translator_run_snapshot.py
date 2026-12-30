@@ -433,7 +433,10 @@ def test_continue_preserves_prompt_and_refreshes_provider_and_batch_settings(tmp
     input_folder = tmp_path / "input"
     output_folder = tmp_path / "output"
     input_folder.mkdir()
-    (input_folder / "story.txt").write_text("Hello", encoding = "utf-8")
+    (input_folder / "story.rpy").write_text(
+        'translate chinese strings:\n    old "Hello"\n    new ""\n',
+        encoding = "utf-8",
+    )
 
     initial = _config(input_folder, output_folder, model = "old-model", api_key = "old-key")
     initial.token_threshold = 10
@@ -483,8 +486,11 @@ def test_restart_replaces_run_data_but_preserves_project_assets_and_candidates(t
     input_folder = tmp_path / "input"
     output_folder = tmp_path / "output"
     input_folder.mkdir()
-    source_path = input_folder / "story.txt"
-    source_path.write_text("First", encoding = "utf-8")
+    source_path = input_folder / "story.rpy"
+    source_path.write_text(
+        'translate chinese strings:\n    old "First"\n    new ""\n',
+        encoding = "utf-8",
+    )
 
     config = _config(input_folder, output_folder, model = "model", api_key = "key")
     first = _translator()
@@ -505,7 +511,10 @@ def test_restart_replaces_run_data_but_preserves_project_assets_and_candidates(t
         str(output_folder),
     )
 
-    source_path.write_text("Second", encoding = "utf-8")
+    source_path.write_text(
+        'translate chinese strings:\n    old "Second"\n    new ""\n',
+        encoding = "utf-8",
+    )
     config.translation_prompt_mode = Config.PROMPT_MODE_THINK
     restarted = _translator()
     second_context = restarted._initialize_translation_run(

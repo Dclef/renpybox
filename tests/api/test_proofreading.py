@@ -1,4 +1,5 @@
 """校对台真实 JSON/SQLite 往返与项目、版本、忙碌保护；全部写入临时目录。"""
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -220,9 +221,9 @@ def test_issue_filter_confirm_reset_and_export_preserve_boundaries(tmp_path, mon
     manager = CacheManager(service=False)
     manager.set_project(CacheProject(id="parity", extras={"progress": {"fallback_line_count": 2}}))
     manager.set_items([
-        CacheItem(src="Hello", dst="你好", file_type=CacheItem.FileType.TXT, file_path="story.txt", status=Base.TranslationStatus.TRANSLATED,
+        CacheItem(src="Hello", dst="你好", file_type=CacheItem.FileType.RENPYTRANSLATIONSJSON, file_path="story.rpy", status=Base.TranslationStatus.TRANSLATED,
                   retry_count=ResponseChecker.RETRY_COUNT_THRESHOLD, metadata={CacheItem.TRANSLATION_RETRY_KEY: {"reasons": ["FAIL_LINE_COUNT"]}}),
-        CacheItem(src="Goodbye", dst="再见", file_type=CacheItem.FileType.TXT, file_path="story.txt", status=Base.TranslationStatus.TRANSLATED),
+        CacheItem(src="Goodbye", dst="再见", file_type=CacheItem.FileType.RENPYTRANSLATIONSJSON, file_path="story.rpy", status=Base.TranslationStatus.TRANSLATED),
     ])
     manager.save_to_file(manager.get_project(), manager.get_items(), config.output_folder, strict=True)
     app = FastAPI()
@@ -258,8 +259,8 @@ def test_issue_filter_confirm_reset_and_export_preserve_boundaries(tmp_path, mon
     assert client.post("/api/proofreading/export", json={"cache_token": "0" * 64}).status_code == 409
     result = client.post("/api/proofreading/export", json=token)
     assert result.status_code == 200, result.text
-    written = list(Path(config.output_folder).rglob("*.txt"))
-    assert any(path.read_text(encoding="utf-8") == "你好\n再见" for path in written)
+    exported = json.loads((Path(config.output_folder) / "translations_engine_output.json").read_text(encoding="utf-8"))
+    assert [entry["translation"] for entry in exported["translations"]["story.rpy"]] == ["你好", "再见"]
 
     # 保存失败时不能执行写文件；文件导出失败也必须返回错误，并释放引擎。
     with monkeypatch.context() as patch:

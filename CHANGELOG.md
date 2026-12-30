@@ -2,6 +2,26 @@
 
 <!-- 发版时，请同步更新 base/Version.py、version.txt、desktop/package.json 与锁文件，并在本文件顶部添加对应版本。 -->
 
+## v0.10.3 - 2026-12-30（桌面版）
+
+### 新增
+
+- 适配 Ollama 思考控制并支持平台级思考参数格式配置（#31）：翻译与 Agent 通道共用 OpenAI 兼容思考参数与推理字段提取逻辑
+- 抽取统一的 `RenpySdkService` 与 `/api/sdk` 接口：支持跨平台 SDK 状态检测/自动扫描、无 `.exe` 源码项目回退 SDK 运行 Lint、指定 `--warp` 与语言启动试玩，以及创建可运行的 Ren'Py 8 最小项目骨架
+
+### 优化
+
+- 工程与安装包大瘦身：彻底聚焦 Ren'Py，移除未打包的 105MB spaCy NER 模型、废弃资产、非 Ren'Py 通用格式代码以及 `pandas`/`numpy` 依赖（改用轻量 `openpyxl` + 标准库 `csv`，Ren'Py JSON 与 Excel 导入导出完全保留）
+- SQLite 翻译缓存实现行级增量 `UPDATE`（零表结构变更、完全兼容现有 `cache.db` 与 `.rbox`）：15 秒自动保存与单行校对不再全表删插，20,000 行项目实测保存提速约 22 倍
+- 本地 sidecar 安全加固：新增一次性 256-bit `X-RenpyBox-Token` 纯 ASGI 中间件与 WebSocket 令牌校验，收紧 CORS 为本地白名单；桌面端与 MCP Server（`scripts/renpybox_mcp/`）自动透传令牌
+- 收口翻译与 Agent 共用的 `LLMTransport` 传输底座，清理约 1,569 个未引用中英文本地化死键，并新增独立轻量 Linux 快速检查工作流（`.github/workflows/fast-check.yml`）
+
+### 修复
+
+- 修复 Agent 通道未接入「网络代理」设置的问题：现在 Agent 对 OpenAI / Anthropic / Google 均遵循应用网络代理并在切换代理时自动重建连接池
+- 修复项目根目录本身命名为 `Game`（内含 `game/` 子目录）时路径解析被误剥离到父级目录的问题
+- 修复 `ruff` 全部 33 处静态告警（含 3 处未定义变量隐患）、`RENpyTranslationsJSON` 引用失效枚举类型、多处 `User-Agent` 拼写缺右括号，以及后台路由协程在事件循环线程中同步获取缓存锁的竞态问题
+
 ## v0.10.2 - 2026-12-27（桌面版）
 
 ### 修复

@@ -110,6 +110,11 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2026-12-30 v0.10.3:
+  - Thinking control & Agent proxy: added Ollama thinking control and per-platform thinking parameter formats (#31); fixed Agent requests ignoring the app's Network Proxy setting and unified the shared `LLMTransport` layer across translation and Agent channels.
+  - Slimming & performance: focused strictly on Ren'Py by removing 105MB of unused NER models, non-Ren'Py format handlers, and `pandas`/`numpy` dependencies (all Ren'Py JSON and Excel import/export features remain intact); upgraded SQLite cache persistence to row-level incremental `UPDATE`, speeding up autosaves and proofreading writes by ~22x on large projects.
+  - Security & SDK foundation: added a per-launch 256-bit `X-RenpyBox-Token` ASGI auth middleware, WebSocket token check, and strict local CORS allowlist (with automatic Electron & MCP token wiring); introduced unified `RenpySdkService` and `/api/sdk` endpoints for SDK detection, source-project lint fallback, playtest launch, and Ren'Py 8 project scaffolding.
+
 - 2026-12-27 v0.10.2:
   - Fixed false stream-degradation detection when source lines contain long repeated characters or onomatopoeia; pure onomatopoeia lines no longer fail similarity checks and retry indefinitely.
 

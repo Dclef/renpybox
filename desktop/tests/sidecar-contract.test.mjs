@@ -165,3 +165,25 @@ test('backend output retains every line and UTF-8 across data chunks', async (t)
   assert.ok(f.logs.some((entry) => entry.endsWith('完整中文日志')));
   assert.ok(f.logs.every((entry) => !entry.includes('�')));
 });
+
+test('authToken is passed via env, written to .sidecar_token, and cleaned up on stop', async (t) => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renpybox-token-'));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const token = 'per-launch-secret-token-abc';
+  const f = fixture(t, { appRoot: tempRoot, allowReuse: false, authToken: token });
+  mockHealth(t, () => (
+    f.children.length
+      ? health({ pid: f.children[0].pid, config_path: path.join(tempRoot, 'config.json') })
+      : null
+  ));
+  await f.sidecar.start();
+  const launch = f.spawned[0];
+  assert.equal(launch.spawnOptions.env.RENPYBOX_SIDECAR_TOKEN, token);
+  const tokenFile = path.join(tempRoot, '.sidecar_token');
+  assert.equal(fs.existsSync(tokenFile), true);
+  assert.equal(fs.readFileSync(tokenFile, 'utf8').trim(), token);
+  await f.sidecar.stop();
+  assert.equal(fs.existsSync(tokenFile), false);
+});

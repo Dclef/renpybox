@@ -43,6 +43,7 @@ export interface DesktopAppInfo {
 interface RenpyBridge {
   sidecar: () => Promise<unknown>;
   sidecarPort: number;
+  sidecarToken?: string;
   appInfo: () => Promise<DesktopAppInfo>;
   changelog: () => Promise<string>;
   /** 在应用内打开运行日志窗口。 */

@@ -24,6 +24,12 @@ IDLE_DRAIN_INTERVAL = 0.2
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    from api.auth import verify_sidecar_websocket
+
+    if not verify_sidecar_websocket(websocket):
+        await websocket.close(code = 4401, reason = "Unauthorized")
+        return
+
     await websocket.accept()
 
     hub = websocket.app.state.hub

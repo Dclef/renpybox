@@ -76,9 +76,9 @@ class RENPYTRANSLATIONSJSON(Base):
                                     "name_dst": None,
                                     "extra_field": entry,
                                     "row": len(items),
-                                    "file_type": CacheItem.FileType.KVJSON,
+                                    "file_type": CacheItem.FileType.RENPYTRANSLATIONSJSON,
                                     "file_path": file_name,
-                                    "text_type": CacheItem.TextType.JSON,
+                                    "text_type": CacheItem.TextType.RENPY,
                                     "status": status,
                                 }
                             )
@@ -88,8 +88,12 @@ class RENPYTRANSLATIONSJSON(Base):
         return items
 
     def write_to_path(self, items: List[CacheItem]) -> None:
-        # 只写回通过本格式解析出来的条目
-        target_items = [item for item in items if item.get_file_type() == CacheItem.FileType.KVJSON]
+        # 只写回通过本格式解析出来的条目（兼容旧缓存里沿用 KVJSON 的条目）
+        target_items = [
+            item
+            for item in items
+            if item.get_file_type() == CacheItem.FileType.RENPYTRANSLATIONSJSON
+        ]
         if not target_items:
             return
 

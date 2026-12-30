@@ -729,8 +729,6 @@ async def continue_preview(request: Request, body: PreviewBody) -> dict:
                 if submitted != profile:
                     raise RuleError("preview_required")
             scan: RuleScan = session["scan"]
-            covered = session.get("covered", set())
-            declined = session.get("declined", set())
             root_s, base_s, category = str(root), str(base), body.category
             owner_at_start = _owner_identity(request.app.state.config)
         except RuleError as exc:

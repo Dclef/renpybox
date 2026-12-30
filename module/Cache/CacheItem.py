@@ -31,28 +31,15 @@ class CacheItem():
     class FileType(StrEnum):
 
         NONE = "NONE"                              # 无类型
-        MD = "MD"                                  # .md Markdown
-        TXT = "TXT"                                # .txt 文本文件
-        SRT = "SRT"                                # .srt 字幕文件
-        ASS = "ASS"                                # .ass 字幕文件
-        EPUB = "EPUB"                              # .epub
-        XLSX = "XLSX"                              # .xlsx Translator++ SExtractor
-        WOLFXLSX = "WOLFXLSX"                      # .xlsx WOLF 官方翻译工具导出文件
-        RENPY = "RENPY"                            # .rpy RenPy
+        RENPY = "RENPY"                            # .rpy Ren'Py TL
         RENPYSOURCE = "RENPYSOURCE"                # .rpy 源码翻译
         RENPYHOOK = "RENPYHOOK"                    # Ren'Py replace_text 补全
-        TRANS = "TRANS"                            # .trans Translator++
-        KVJSON = "KVJSON"                          # .json MTool
-        MESSAGEJSON = "MESSAGEJSON"                # .json SExtractor
+        RENPYTRANSLATIONSJSON = "RENPYTRANSLATIONSJSON"  # RenpyBox translations JSON
 
     class TextType(StrEnum):
 
         NONE = "NONE"                              # 无类型，即纯文本
-        MD = "MD"                                  # Markdown
-        KAG = "KAG"                                # KAG 游戏文本
-        WOLF = "WOLF"                              # WOLF 游戏文本
         RENPY = "RENPY"                            # RENPY 游戏文本
-        RPGMAKER = "RPGMAKER"                      # RPGMAKER 游戏文本
 
     class QualityOrigin(StrEnum):
 
@@ -74,14 +61,9 @@ class CacheItem():
     retry_count: int = 0                                                                        # 重试次数，当前只有单独重试的时候才增加此计数
     metadata: dict[str, Any] = dataclasses.field(default_factory = dict)                         # 条目运行元数据
 
-    # 线程锁
+    # 线程锁与变更序号（不参与序列化/比较；供 CacheDB 增量 UPDATE 识别脏行）
     lock: threading.Lock = dataclasses.field(init = False, repr = False, compare = False, default_factory = threading.Lock)
-
-    # WOLF
-    REGEX_WOLF: ClassVar[tuple[re.Pattern]] = (
-        re.compile(r"@\d+", flags = re.IGNORECASE),                                             # 角色 ID
-        re.compile(r"\\[cus]db\[.+?:.+?:.+?\]", flags = re.IGNORECASE),                         # 数据库变量 \cdb[0:1:2]
-    )
+    _mutation_seq: int = dataclasses.field(init = False, repr = False, compare = False, default = 0)
 
     # RENPY
     CJK_RANGE: ClassVar[str] = rf"{TextBase.CJK_RANGE}{TextBase.HANGUL_RANGE}{TextBase.HIRAGANA_RANGE}{TextBase.KATAKANA_RANGE}"
@@ -92,13 +74,6 @@ class CacheItem():
         # 1. (?<!\[) 避免匹配 `[[...` 中的第二个 `[`
         # 2. (?!\]) 避免匹配 `...]]` 中的第一个 `]`
         re.compile(r"(?<!\[)\[[^\[" + CJK_RANGE + r"]*?\](?!\])", flags = re.IGNORECASE),      # [renpy.version_only]
-    )
-
-    # RPGMaker
-    REGEX_RPGMaker: ClassVar[tuple[re.Pattern]] = (
-        re.compile(r"en\(.{0,8}[vs]\[\d+\].{0,16}\)", flags = re.IGNORECASE),                    # en(!s[982]) en(v[982] >= 1)
-        re.compile(r"if\(.{0,8}[vs]\[\d+\].{0,16}\)", flags = re.IGNORECASE),                    # if(!s[982]) if(v[982] >= 1)
-        re.compile(r"[/\\][a-z]{1,8}[<\[][a-z\d]{0,16}[>\]]", flags = re.IGNORECASE),            # /c[xy12] \bc[xy12] <\bc[xy12]>
     )
 
     QUALITY_ORIGIN_KEY: ClassVar[str] = "quality_origin"
@@ -129,24 +104,44 @@ class CacheItem():
         filtered_data = {k: v for k, v in data.items() if k in class_fields}
         return cls(**filtered_data)
 
+    @classmethod
+    def _normalize_file_type(cls, value: Any) -> "CacheItem.FileType":
+        if isinstance(value, cls.FileType):
+            return value
+        text = str(value or "").strip().upper()
+        # 兼容旧缓存中 RENpyTranslationsJSON 借用 KVJSON 的条目
+        if text == "KVJSON":
+            return cls.FileType.RENPYTRANSLATIONSJSON
+        try:
+            return cls.FileType(text)
+        except ValueError:
+            return cls.FileType.NONE
+
+    @classmethod
+    def _normalize_text_type(cls, value: Any) -> "CacheItem.TextType":
+        if isinstance(value, cls.TextType):
+            return value
+        text = str(value or "").strip().upper()
+        try:
+            return cls.TextType(text)
+        except ValueError:
+            return cls.TextType.NONE
+
     def __post_init__(self) -> None:
         status = Base.normalize_translation_status(self.status)
         if not Base.is_item_status(status):
             raise ValueError(f"Invalid cache item status: {status.value}")
         self.status = status
+        self.file_type = __class__._normalize_file_type(self.file_type)
+        self.text_type = __class__._normalize_text_type(self.text_type)
         self.metadata = copy.deepcopy(self.metadata) if isinstance(self.metadata, dict) else {}
 
-        # 如果文件类型是 XLSX、TRANS、KVJSON、MESSAGEJSON，且没有文本类型，则判断实际的文本类型
         if (
-            self.get_file_type() in (__class__.FileType.XLSX, __class__.FileType.KVJSON, __class__.FileType.MESSAGEJSON)
+            self.get_file_type() == __class__.FileType.RENPYTRANSLATIONSJSON
             and self.get_text_type() == __class__.TextType.NONE
+            and any(v.search(self.get_src()) is not None for v in __class__.REGEX_RENPY)
         ):
-            if any(v.search(self.get_src()) is not None for v in __class__.REGEX_WOLF):
-                self.set_text_type(__class__.TextType.WOLF)
-            elif any(v.search(self.get_src()) is not None for v in __class__.REGEX_RPGMaker):
-                self.set_text_type(__class__.TextType.RPGMAKER)
-            elif any(v.search(self.get_src()) is not None for v in __class__.REGEX_RENPY):
-                self.set_text_type(__class__.TextType.RENPY)
+            self.set_text_type(__class__.TextType.RENPY)
 
     # 获取原文
     def get_src(self) -> str:
@@ -157,6 +152,7 @@ class CacheItem():
     def set_src(self, src: str) -> None:
         with self.lock:
             self.src = src
+            self._mutation_seq += 1
 
     # 获取译文
     def get_dst(self) -> str:
@@ -173,6 +169,7 @@ class CacheItem():
                 self.metadata.pop(__class__.QUALITY_ORIGIN_KEY, None)
                 self.metadata.pop(__class__.MANUAL_CONFIRM_KEY, None)
             self.dst = value
+            self._mutation_seq += 1
 
     # 获取角色姓名原文
     def get_name_src(self) -> str | list[str]:
@@ -183,6 +180,7 @@ class CacheItem():
     def set_name_src(self, name_src: str | list[str]) -> None:
         with self.lock:
             self.name_src = name_src
+            self._mutation_seq += 1
 
     # 获取角色姓名译文
     def get_name_dst(self) -> str | list[str]:
@@ -193,6 +191,7 @@ class CacheItem():
     def set_name_dst(self, name_dst: str | list[str]) -> None:
         with self.lock:
             self.name_dst = name_dst
+            self._mutation_seq += 1
 
     # 获取额外字段原文
     def get_extra_field(self) -> str | dict:
@@ -203,6 +202,7 @@ class CacheItem():
     def set_extra_field(self, extra_field: str | dict) -> None:
         with self.lock:
             self.extra_field = extra_field
+            self._mutation_seq += 1
 
     # 获取标签
     def get_tag(self) -> str:
@@ -213,6 +213,7 @@ class CacheItem():
     def set_tag(self, tag: str) -> None:
         with self.lock:
             self.tag = tag
+            self._mutation_seq += 1
 
     # 获取行号
     def get_row(self) -> int:
@@ -223,6 +224,7 @@ class CacheItem():
     def set_row(self, row: int) -> None:
         with self.lock:
             self.row = row
+            self._mutation_seq += 1
 
     # 获取文件类型
     def get_file_type(self) -> FileType:
@@ -233,6 +235,7 @@ class CacheItem():
     def set_file_type(self, type: FileType) -> None:
         with self.lock:
             self.file_type = type
+            self._mutation_seq += 1
 
     # 获取文件路径
     def get_file_path(self) -> str:
@@ -243,6 +246,7 @@ class CacheItem():
     def set_file_path(self, path: str) -> None:
         with self.lock:
             self.file_path = path
+            self._mutation_seq += 1
 
     # 获取文本类型
     def get_text_type(self) -> TextType:
@@ -253,6 +257,7 @@ class CacheItem():
     def set_text_type(self, type: TextType) -> None:
         with self.lock:
             self.text_type = type
+            self._mutation_seq += 1
 
     # 获取翻译状态
     def get_status(self) -> Base.TranslationStatus:
@@ -267,6 +272,7 @@ class CacheItem():
 
         with self.lock:
             self.status = normalized
+            self._mutation_seq += 1
 
     # 获取重试次数
     def get_retry_count(self) -> int:
@@ -277,6 +283,7 @@ class CacheItem():
     def set_retry_count(self, retry_count: int) -> None:
         with self.lock:
             self.retry_count = retry_count
+            self._mutation_seq += 1
 
     def get_metadata(self) -> dict[str, Any]:
         with self.lock:
@@ -285,6 +292,7 @@ class CacheItem():
     def set_metadata(self, metadata: dict[str, Any]) -> None:
         with self.lock:
             self.metadata = copy.deepcopy(metadata) if isinstance(metadata, dict) else {}
+            self._mutation_seq += 1
 
     def get_quality_origin(self) -> QualityOrigin | None:
         with self.lock:
@@ -302,6 +310,7 @@ class CacheItem():
                 self.metadata.pop(__class__.QUALITY_ORIGIN_KEY, None)
             else:
                 self.metadata[__class__.QUALITY_ORIGIN_KEY] = value
+            self._mutation_seq += 1
 
     def clear_quality_metadata(self) -> None:
         self.set_quality_origin(None)
@@ -327,10 +336,12 @@ class CacheItem():
                 "dst_sha256": __class__._dst_digest(self.dst),
                 "warnings": [str(value) for value in (warnings or ())],
             }
+            self._mutation_seq += 1
 
     def clear_manual_confirm(self) -> None:
         with self.lock:
             self.metadata.pop(__class__.MANUAL_CONFIRM_KEY, None)
+            self._mutation_seq += 1
 
     def set_quality_result(self, dst: str, origin: QualityOrigin | str) -> None:
         value = __class__.QualityOrigin(origin).value
@@ -338,6 +349,7 @@ class CacheItem():
             self.dst = dst if isinstance(dst, str) else str(dst)
             self.status = Base.TranslationStatus.POLISHED
             self.metadata[__class__.QUALITY_ORIGIN_KEY] = value
+            self._mutation_seq += 1
 
     def get_translation_state(self) -> dict[str, Any]:
         with self.lock:
@@ -372,6 +384,7 @@ class CacheItem():
             self.status = Base.normalize_translation_status(incoming["status"])
             self.retry_count = int(incoming["retry_count"])
             self.metadata = copy.deepcopy(incoming["metadata"])
+            self._mutation_seq += 1
             return True
 
     def reset_translation(self, clear_dst: bool = True) -> None:
@@ -383,6 +396,7 @@ class CacheItem():
             self.metadata.pop(__class__.QUALITY_ORIGIN_KEY, None)
             self.metadata.pop(__class__.TRANSLATION_RETRY_KEY, None)
             self.metadata.pop(__class__.MANUAL_CONFIRM_KEY, None)
+            self._mutation_seq += 1
 
     def asdict(self) -> dict[str, Any]:
         with self.lock:

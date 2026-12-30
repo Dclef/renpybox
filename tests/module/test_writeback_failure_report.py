@@ -22,19 +22,9 @@ from module.File.FileManager import FileManager
 
 WRITER_NAMES = (
     "RENPYTRANSLATIONSJSON",
-    "MD",
-    "TXT",
-    "ASS",
-    "SRT",
-    "EPUB",
-    "XLSX",
-    "WOLFXLSX",
     "RENPYHOOK",
     "RENPYSOURCE",
     "RENPY",
-    "TRANS",
-    "KVJSON",
-    "MESSAGEJSON",
 )
 
 

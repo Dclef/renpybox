@@ -579,10 +579,6 @@ class TextProcessor(Base):
         # 行内保护只使用“安全占位模式”，避免把 \\s 这类宽泛规则（会匹配空格）替换成占位符。
         if text_type == CacheItem.TextType.RENPY:
             patterns.extend([v.pattern for v in CacheItem.REGEX_RENPY])
-        elif text_type == CacheItem.TextType.WOLF:
-            patterns.extend([v.pattern for v in CacheItem.REGEX_WOLF])
-        elif text_type == CacheItem.TextType.RPGMAKER:
-            patterns.extend([v.pattern for v in CacheItem.REGEX_RPGMaker])
 
         # 自定义禁翻规则按开关叠加。
         if self.config.text_preserve_enable == True:
@@ -679,10 +675,6 @@ class TextProcessor(Base):
                     )
                     if rule is not None:
                         self.samples.extend([v.group(0) for v in rule.finditer(src)])
-
-                    # 补充
-                    if text_type == CacheItem.TextType.MD:
-                        self.samples.append("Markdown Code")
 
                     # 保存结果
                     self.srcs.append(src)

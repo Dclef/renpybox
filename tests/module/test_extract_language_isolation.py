@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import os
-import struct
-import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 
 from module.Extract import UnifiedExtractor as ux
 from module.Renpy import renpy_extract as rx
