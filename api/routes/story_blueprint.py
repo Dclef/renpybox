@@ -43,6 +43,12 @@ _SCAN_MEMO: dict[tuple, tuple[float, dict]] = {}
 _SCAN_TTL = 30.0
 
 
+def invalidate_scan_cache() -> None:
+    """脚本在创作工作台改动后清空蓝图扫描缓存，确保切到蓝图页立即看到最新节点。"""
+    with _SCAN_LOCK:
+        _SCAN_MEMO.clear()
+
+
 def _context(request: Request) -> tuple[object, RenpyProjectPaths]:
     config = copy.deepcopy(request.app.state.config)
     paths = RenpyProjectPaths.from_config(config)

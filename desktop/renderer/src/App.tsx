@@ -31,6 +31,7 @@ import { ToolBoxPage } from './pages/ToolBoxPage';
 import { TranslationPage } from './pages/TranslationPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import { StoryBlueprintPage } from './pages/StoryBlueprintPage';
+import { StudioPage } from './pages/StudioPage';
 import { ProofreadingPage } from './pages/ProofreadingPage';
 import { GlossaryPage } from './pages/GlossaryPage';
 import { PreservePage } from './pages/PreservePage';
@@ -428,6 +429,8 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
         return <WorkbenchPage state={state} onDirtyChange={setDirty} onNavigate={navigate} />;
       case 'story-blueprint':
         return <StoryBlueprintPage state={state} onNavigate={navigate} />;
+      case 'studio':
+        return <StudioPage state={state} onDirtyChange={setDirty} onNavigate={navigate} />;
       case 'agent':
         return <AgentPage state={state} onOpenPlatforms={() => navigate('platform')} />;
       case 'platform':

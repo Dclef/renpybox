@@ -82,10 +82,12 @@ jobs:
             tests/api/test_html_import.py \
             tests/api/test_game_mod.py \
             tests/api/test_sdk_api.py \
+            tests/api/test_studio_api.py \
             tests/scripts/test_renpybox_mcp.py \
             tests/module/test_localizer_coverage.py \
             tests/module/test_project_paths.py \
             tests/module/test_renpy_sdk_service.py \
+            tests/module/test_studio_service.py \
             tests/module/test_llm_transport.py \
             tests/module/test_task_requester.py \
             tests/module/agent/test_agent_requester.py \

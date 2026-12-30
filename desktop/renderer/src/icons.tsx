@@ -13,6 +13,7 @@ import type { SVGProps } from 'react';
 import {
   BookOpenText,
   Bot,
+  Clapperboard,
   FolderCog,
   Info,
   Languages,
@@ -94,6 +95,7 @@ export type NavIconName =
   | 'Languages'
   | 'SpellCheck'
   | 'Bot'
+  | 'Clapperboard'
   | 'FolderCog'
   | 'Plug'
   | 'Wrench'
@@ -108,6 +110,7 @@ export const NAV_ICONS: Record<NavIconName, LucideIcon> = {
   Languages,
   SpellCheck,
   Bot,
+  Clapperboard,
   FolderCog,
   Plug,
   Wrench,

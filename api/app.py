@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from api.events import EventBridge
 from api.hub import ConnectionHub
 from api.jobs import JobManager
-from api.routes import agent, android_build, archive, asset_suite, error_repair, extract_json, extract_to_tl, font_tools, formatter, game_mod, glossary, hook_translate, html_import, jobs, language_tools, lexicon, onekey, platforms, proofreading, project, rpy_extraction, sdk, settings, story_blueprint, system, translation, translation_reuse, update, workbench, ws
+from api.routes import agent, android_build, archive, asset_suite, error_repair, extract_json, extract_to_tl, font_tools, formatter, game_mod, glossary, hook_translate, html_import, jobs, language_tools, lexicon, onekey, platforms, proofreading, project, rpy_extraction, sdk, settings, story_blueprint, studio, system, translation, translation_reuse, update, workbench, ws
 from api.routes.ws import drain_loop
 
 
@@ -129,6 +129,7 @@ def create_app() -> FastAPI:
     app.include_router(formatter.router)
     app.include_router(android_build.router)
     app.include_router(sdk.router)
+    app.include_router(studio.router)
     app.include_router(html_import.router)
     app.include_router(game_mod.router)
     app.include_router(jobs.router)
