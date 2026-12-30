@@ -60,7 +60,8 @@ a = Analysis(
     excludes=["PyQt5", "PyQt6", "PySide2", "PySide6", "qfluentwidgets",
               "frontend", "widget", "tkinter", "IPython", "notebook",
               "pytest", "torch", "tensorflow", "transformers", "spacy",
-              "scipy", "matplotlib", "sklearn", "pyarrow", "tables"],
+              "scipy", "matplotlib", "sklearn", "pyarrow", "tables",
+              "pandas", "numpy"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

@@ -1,11 +1,9 @@
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from base.Base import Base
 from module.Cache.CacheItem import CacheItem
-from module.File.TRANS.TRANS import TRANS
 
 
 def test_polished_is_an_item_only_completed_status() -> None:
@@ -84,58 +82,21 @@ def test_translation_copy_commits_only_when_original_state_is_unchanged() -> Non
     assert item.get_dst() == "user edit"
 
 
-def test_trans_deduplication_reuses_polished_translation(tmp_path) -> None:
-    output_path = tmp_path / "output"
-    rel_path = "project.trans"
-    temp_path = output_path / "cache" / "temp" / rel_path
-    temp_path.parent.mkdir(parents=True)
-    temp_path.write_text(
-        json.dumps(
-            {
-                "project": {
-                    "gameEngine": "",
-                    "files": {
-                        "script.txt": {
-                            "tags": [[], []],
-                            "data": [["same", ""], ["same", ""]],
-                            "context": [[], []],
-                            "parameters": [[], []],
-                        }
-                    },
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+def test_legacy_non_renpy_file_and_text_types_deserialize_safely() -> None:
+    legacy_kv = CacheItem.from_dict({
+        "src": "Hello [player]",
+        "dst": "你好 [player]",
+        "file_type": "KVJSON",
+        "text_type": "NONE",
+    })
+    assert legacy_kv.get_file_type() == CacheItem.FileType.RENPYTRANSLATIONSJSON
+    assert legacy_kv.get_text_type() == CacheItem.TextType.RENPY
 
-    common = {
-        "src": "same",
-        "tag": "script.txt",
-        "file_type": CacheItem.FileType.TRANS,
-        "file_path": rel_path,
-        "extra_field": {"tag": [], "context": [], "parameter": []},
-    }
-    polished = CacheItem(
-        **common,
-        row=0,
-        dst="polished translation",
-        status=Base.TranslationStatus.POLISHED,
-    )
-    duplicated = CacheItem(
-        **common,
-        row=1,
-        status=Base.TranslationStatus.DUPLICATED,
-    )
-    config = SimpleNamespace(
-        input_folder=str(tmp_path / "input"),
-        output_folder=str(output_path),
-        source_language=None,
-        target_language=None,
-        deduplication_in_trans=True,
-    )
-
-    TRANS(config).write_to_path([polished, duplicated])
-
-    written = json.loads((output_path / rel_path).read_text(encoding="utf-8"))
-    assert duplicated.get_dst() == "polished translation"
-    assert written["project"]["files"]["script.txt"]["data"][1][1] == "polished translation"
+    legacy_other = CacheItem.from_dict({
+        "src": "plain text",
+        "dst": "纯文本",
+        "file_type": "EPUB",
+        "text_type": "RPGMAKER",
+    })
+    assert legacy_other.get_file_type() == CacheItem.FileType.NONE
+    assert legacy_other.get_text_type() == CacheItem.TextType.NONE

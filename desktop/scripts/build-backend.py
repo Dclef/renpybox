@@ -19,7 +19,7 @@ MANIFEST = RUNTIME / "backend" / "build-manifest.json"
 REQUIRED = ("PyInstaller", "fastapi", "uvicorn", "opencc", "translators",
             "pygtrans", "openpyxl", "yaml", "lxml", "bs4", "tiktoken",
             "regex", "json_repair", "rich", "httpx", "openai", "anthropic",
-            "google.genai", "unrpa", "pandas", "websockets", "truststore")
+            "google.genai", "unrpa", "websockets", "truststore")
 PRIVATE_NAMES = {"config.json", "secrets.json", "credentials.json", "build_sanitized_config.json"}
 
 

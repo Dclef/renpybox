@@ -11,20 +11,10 @@ from module.Engine.Engine import Engine
 from module.Cache.CacheItem import CacheItem
 from module.Cache.CacheProject import CacheProject
 from module.Config import Config
-from module.File.ASS import ASS
 from module.File.AtomicWrite import atomic_write_text
-from module.File.EPUB import EPUB
-from module.File.KVJSON import KVJSON
-from module.File.MD import MD
-from module.File.MESSAGEJSON import MESSAGEJSON
 from module.File.RENPY import RENPY
 from module.File.RENPYHOOK import RENPYHOOK
 from module.File.RENPYSOURCE import RENPYSOURCE
-from module.File.SRT import SRT
-from module.File.TRANS.TRANS import TRANS
-from module.File.TXT import TXT
-from module.File.WOLFXLSX import WOLFXLSX
-from module.File.XLSX import XLSX
 from module.File.RENpyTranslationsJSON import RENPYTRANSLATIONSJSON
 from module.Localizer.Localizer import Localizer
 from module.OpenCCHelper import OpenCCHelper
@@ -192,19 +182,9 @@ class FileManager(Base):
                     self.error(f"{parser_name} 读取失败", exc)
                     read_errors.append(f"{parser_name}: {exc}")
 
-            # 优先处理 translations JSON（避免被其他 json 解析器抢先处理）
+            # RenpyBox 专注 Ren'Py 格式：仅解析 translations JSON 与 .rpy
             read_if_active("RENPYTRANSLATIONSJSON", RENPYTRANSLATIONSJSON(self.config), ".json")
-            read_if_active("MD", MD(self.config), ".md")
-            read_if_active("TXT", TXT(self.config), ".txt")
-            read_if_active("ASS", ASS(self.config), ".ass")
-            read_if_active("SRT", SRT(self.config), ".srt")
-            read_if_active("EPUB", EPUB(self.config), ".epub")
-            read_if_active("XLSX", XLSX(self.config), ".xlsx")
-            read_if_active("WOLFXLSX", WOLFXLSX(self.config), ".xlsx")
             read_if_active("RENPY", RENPY(self.config), ".rpy")
-            read_if_active("TRANS", TRANS(self.config), ".trans")
-            read_if_active("KVJSON", KVJSON(self.config), ".json")
-            read_if_active("MESSAGEJSON", MESSAGEJSON(self.config), ".json")
             if read_errors:
                 raise RuntimeError("部分输入文件读取失败：" + "；".join(read_errors))
         except Exception as e:
@@ -285,19 +265,9 @@ class FileManager(Base):
         items_to_write = self._prepare_items_for_write(items)
         writers = (
             ("RENPYTRANSLATIONSJSON", RENPYTRANSLATIONSJSON(self.config)),
-            ("MD", MD(self.config)),
-            ("TXT", TXT(self.config)),
-            ("ASS", ASS(self.config)),
-            ("SRT", SRT(self.config)),
-            ("EPUB", EPUB(self.config)),
-            ("XLSX", XLSX(self.config)),
-            ("WOLFXLSX", WOLFXLSX(self.config)),
             ("RENPYHOOK", RENPYHOOK(self.config)),
             ("RENPYSOURCE", RENPYSOURCE(self.config)),
             ("RENPY", RENPY(self.config)),
-            ("TRANS", TRANS(self.config)),
-            ("KVJSON", KVJSON(self.config)),
-            ("MESSAGEJSON", MESSAGEJSON(self.config)),
         )
         failures: list[dict] = []
         for writer_name, writer in writers:

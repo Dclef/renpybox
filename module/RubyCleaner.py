@@ -39,11 +39,7 @@ class RubyCleaner:
             text = re.sub(pattern, replacement, text)
 
         # 激进模式额外应用规则
-        if text_type not in (
-            CacheItem.TextType.WOLF,
-            CacheItem.TextType.RPGMAKER,
-            CacheItem.TextType.RENPY,
-        ):
+        if text_type != CacheItem.TextType.RENPY:
             for pattern, replacement in cls.AGGRESSIVE_RULES:
                 text = re.sub(pattern, replacement, text)
 

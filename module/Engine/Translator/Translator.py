@@ -6,7 +6,6 @@ import re
 import threading
 import time
 import webbrowser
-from itertools import zip_longest
 
 from rich.progress import TaskID
 
@@ -2223,82 +2222,15 @@ class Translator(Base):
         # 打印日志
         self.info(Localizer.get().translator_language_filter_log.replace("{COUNT}", str(count)))
 
-    # MTool 优化器预处理
+    # MTool 优化器预处理（已移除非 Ren'Py 的 MTool KVJSON 格式，保留兼容空实现）
     def mtool_optimizer_preprocess(self, items: list[CacheItem]) -> None:
-        if len(items) == 0 or self.config.mtool_optimizer_enable == False:
-            return None
+        del items
+        return None
 
-        # 筛选
-        self.print("")
-        count: int = 0
-        items_kvjson: list[CacheItem] = []
-        with ProgressBar(transient = False) as progress:
-            pid = progress.new()
-            for index, item in enumerate(items, 1):
-                if not self._yield_prepare_slice(index):
-                    return None
-                progress.update(pid, advance = 1, total = len(items))
-                if item.get_file_type() == CacheItem.FileType.KVJSON:
-                    items_kvjson.append(item)
-
-        # 按文件路径分组
-        group_by_file_path: dict[str, list[CacheItem]] = {}
-        for item in items_kvjson:
-            group_by_file_path.setdefault(item.get_file_path(), []).append(item)
-
-        # 分别处理每个文件的数据
-        for items_by_file_path in group_by_file_path.values():
-            # 找出子句
-            target = set()
-            for item in items_by_file_path:
-                src = item.get_src()
-                if src.count("\n") > 0:
-                    target.update([line.strip() for line in src.splitlines() if line.strip() != ""])
-
-            # 移除子句
-            for item in items_by_file_path:
-                if item.get_src() in target:
-                    count = count + 1
-                    item.set_status(Base.TranslationStatus.EXCLUDED)
-
-        # 打印日志
-        self.info(Localizer.get().translator_mtool_optimizer_pre_log.replace("{COUNT}", str(count)))
-
-    # MTool 优化器后处理
+    # MTool 优化器后处理（已移除非 Ren'Py 的 MTool KVJSON 格式，保留兼容空实现）
     def mtool_optimizer_postprocess(self, items: list[CacheItem]) -> None:
-        if len(items) == 0 or self.config.mtool_optimizer_enable == False:
-            return None
-
-        # 筛选
-        self.print("")
-        items_kvjson: list[CacheItem] = []
-        with ProgressBar(transient = True) as progress:
-            pid = progress.new()
-            for item in items:
-                progress.update(pid, advance = 1, total = len(items))
-                if item.get_file_type() == CacheItem.FileType.KVJSON:
-                    items_kvjson.append(item)
-
-        # 按文件路径分组
-        group_by_file_path: dict[str, list[CacheItem]] = {}
-        for item in items_kvjson:
-            group_by_file_path.setdefault(item.get_file_path(), []).append(item)
-
-        # 分别处理每个文件的数据
-        for items_by_file_path in group_by_file_path.values():
-            for item in items_by_file_path:
-                src = item.get_src()
-                dst = item.get_dst()
-                if src.count("\n") > 0:
-                    for src_line, dst_line in zip_longest(src.splitlines(), dst.splitlines(), fillvalue = ""):
-                        item_ex = CacheItem.from_dict(item.asdict())
-                        item_ex.set_src(src_line.strip())
-                        item_ex.set_dst(dst_line.strip())
-                        item_ex.set_row(len(items_by_file_path))
-                        items.append(item_ex)
-
-        # 打印日志
-        self.info(Localizer.get().translator_mtool_optimizer_post_log)
+        del items
+        return None
 
     # 检查结果并写入文件
     def check_and_wirte_result(self, items: list[CacheItem]) -> None:

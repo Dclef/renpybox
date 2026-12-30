@@ -496,3 +496,23 @@ def test_guess_language_from_tl_path_requires_existing_tl_parent(tmp_path):
     unknown = tmp_path / "game" / "tl" / "weekend"
     unknown.mkdir(parents=True)
     assert guess_language_from_tl_path(unknown) is None
+
+
+def test_project_directory_named_game_with_child_game_dir(tmp_path):
+    """项目根目录本身名为 Game 且含 game/ 子目录时，不得误剥离为上级目录。"""
+    project = tmp_path / "Game"
+    (project / "game").mkdir(parents=True)
+    custom_tl = project / "tl" / "chinese"
+    custom_tl.mkdir(parents=True)
+
+    from_root = RenpyProjectPaths.from_path(project, "chinese")
+    assert from_root is not None
+    assert from_root.project_root == project
+    assert from_root.game_dir == project / "game"
+
+    from_custom_tl = RenpyProjectPaths.from_path(custom_tl, "chinese")
+    assert from_custom_tl is not None
+    assert from_custom_tl.project_root == project
+    assert from_custom_tl.game_dir == project / "game"
+    assert from_custom_tl.tl_language_dir == custom_tl
+

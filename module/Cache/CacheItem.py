@@ -31,28 +31,15 @@ class CacheItem():
     class FileType(StrEnum):
 
         NONE = "NONE"                              # 无类型
-        MD = "MD"                                  # .md Markdown
-        TXT = "TXT"                                # .txt 文本文件
-        SRT = "SRT"                                # .srt 字幕文件
-        ASS = "ASS"                                # .ass 字幕文件
-        EPUB = "EPUB"                              # .epub
-        XLSX = "XLSX"                              # .xlsx Translator++ SExtractor
-        WOLFXLSX = "WOLFXLSX"                      # .xlsx WOLF 官方翻译工具导出文件
-        RENPY = "RENPY"                            # .rpy RenPy
+        RENPY = "RENPY"                            # .rpy Ren'Py TL
         RENPYSOURCE = "RENPYSOURCE"                # .rpy 源码翻译
         RENPYHOOK = "RENPYHOOK"                    # Ren'Py replace_text 补全
-        TRANS = "TRANS"                            # .trans Translator++
-        KVJSON = "KVJSON"                          # .json MTool
-        MESSAGEJSON = "MESSAGEJSON"                # .json SExtractor
+        RENPYTRANSLATIONSJSON = "RENPYTRANSLATIONSJSON"  # RenpyBox translations JSON
 
     class TextType(StrEnum):
 
         NONE = "NONE"                              # 无类型，即纯文本
-        MD = "MD"                                  # Markdown
-        KAG = "KAG"                                # KAG 游戏文本
-        WOLF = "WOLF"                              # WOLF 游戏文本
         RENPY = "RENPY"                            # RENPY 游戏文本
-        RPGMAKER = "RPGMAKER"                      # RPGMAKER 游戏文本
 
     class QualityOrigin(StrEnum):
 
@@ -77,12 +64,6 @@ class CacheItem():
     # 线程锁
     lock: threading.Lock = dataclasses.field(init = False, repr = False, compare = False, default_factory = threading.Lock)
 
-    # WOLF
-    REGEX_WOLF: ClassVar[tuple[re.Pattern]] = (
-        re.compile(r"@\d+", flags = re.IGNORECASE),                                             # 角色 ID
-        re.compile(r"\\[cus]db\[.+?:.+?:.+?\]", flags = re.IGNORECASE),                         # 数据库变量 \cdb[0:1:2]
-    )
-
     # RENPY
     CJK_RANGE: ClassVar[str] = rf"{TextBase.CJK_RANGE}{TextBase.HANGUL_RANGE}{TextBase.HIRAGANA_RANGE}{TextBase.KATAKANA_RANGE}"
     REGEX_RENPY: ClassVar[tuple[re.Pattern]] = (
@@ -92,13 +73,6 @@ class CacheItem():
         # 1. (?<!\[) 避免匹配 `[[...` 中的第二个 `[`
         # 2. (?!\]) 避免匹配 `...]]` 中的第一个 `]`
         re.compile(r"(?<!\[)\[[^\[" + CJK_RANGE + r"]*?\](?!\])", flags = re.IGNORECASE),      # [renpy.version_only]
-    )
-
-    # RPGMaker
-    REGEX_RPGMaker: ClassVar[tuple[re.Pattern]] = (
-        re.compile(r"en\(.{0,8}[vs]\[\d+\].{0,16}\)", flags = re.IGNORECASE),                    # en(!s[982]) en(v[982] >= 1)
-        re.compile(r"if\(.{0,8}[vs]\[\d+\].{0,16}\)", flags = re.IGNORECASE),                    # if(!s[982]) if(v[982] >= 1)
-        re.compile(r"[/\\][a-z]{1,8}[<\[][a-z\d]{0,16}[>\]]", flags = re.IGNORECASE),            # /c[xy12] \bc[xy12] <\bc[xy12]>
     )
 
     QUALITY_ORIGIN_KEY: ClassVar[str] = "quality_origin"
@@ -129,24 +103,44 @@ class CacheItem():
         filtered_data = {k: v for k, v in data.items() if k in class_fields}
         return cls(**filtered_data)
 
+    @classmethod
+    def _normalize_file_type(cls, value: Any) -> "CacheItem.FileType":
+        if isinstance(value, cls.FileType):
+            return value
+        text = str(value or "").strip().upper()
+        # 兼容旧缓存中 RENpyTranslationsJSON 借用 KVJSON 的条目
+        if text == "KVJSON":
+            return cls.FileType.RENPYTRANSLATIONSJSON
+        try:
+            return cls.FileType(text)
+        except ValueError:
+            return cls.FileType.NONE
+
+    @classmethod
+    def _normalize_text_type(cls, value: Any) -> "CacheItem.TextType":
+        if isinstance(value, cls.TextType):
+            return value
+        text = str(value or "").strip().upper()
+        try:
+            return cls.TextType(text)
+        except ValueError:
+            return cls.TextType.NONE
+
     def __post_init__(self) -> None:
         status = Base.normalize_translation_status(self.status)
         if not Base.is_item_status(status):
             raise ValueError(f"Invalid cache item status: {status.value}")
         self.status = status
+        self.file_type = __class__._normalize_file_type(self.file_type)
+        self.text_type = __class__._normalize_text_type(self.text_type)
         self.metadata = copy.deepcopy(self.metadata) if isinstance(self.metadata, dict) else {}
 
-        # 如果文件类型是 XLSX、TRANS、KVJSON、MESSAGEJSON，且没有文本类型，则判断实际的文本类型
         if (
-            self.get_file_type() in (__class__.FileType.XLSX, __class__.FileType.KVJSON, __class__.FileType.MESSAGEJSON)
+            self.get_file_type() == __class__.FileType.RENPYTRANSLATIONSJSON
             and self.get_text_type() == __class__.TextType.NONE
+            and any(v.search(self.get_src()) is not None for v in __class__.REGEX_RENPY)
         ):
-            if any(v.search(self.get_src()) is not None for v in __class__.REGEX_WOLF):
-                self.set_text_type(__class__.TextType.WOLF)
-            elif any(v.search(self.get_src()) is not None for v in __class__.REGEX_RPGMaker):
-                self.set_text_type(__class__.TextType.RPGMAKER)
-            elif any(v.search(self.get_src()) is not None for v in __class__.REGEX_RENPY):
-                self.set_text_type(__class__.TextType.RENPY)
+            self.set_text_type(__class__.TextType.RENPY)
 
     # 获取原文
     def get_src(self) -> str:
