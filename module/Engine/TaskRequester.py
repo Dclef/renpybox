@@ -1,4 +1,3 @@
-import importlib
 import json
 import re
 import threading
@@ -7,12 +6,28 @@ from typing import Any, Iterable, Literal
 
 from base.Base import Base
 from module.Secret.SecretStore import SecretStore
-from base.VersionManager import VersionManager
-from base.compat import StrEnum
 from module.Config import Config
 from module.Engine.API import BingTranslate, IndexTranslate
 from module.Engine.DegradationDetector import DegradationDetector
 from module.Engine.Engine import Engine
+from module.Engine.LLMTransport import (
+    LazyModule as _LazyModule,
+    RE_CLAUDE as _SHARED_RE_CLAUDE,
+    RE_GEMINI_2_5_FLASH as _SHARED_RE_GEMINI_2_5_FLASH,
+    RE_GEMINI_2_5_PRO as _SHARED_RE_GEMINI_2_5_PRO,
+    RE_GEMINI_3_1_PRO as _SHARED_RE_GEMINI_3_1_PRO,
+    RE_GEMINI_3_FLASH as _SHARED_RE_GEMINI_3_FLASH,
+    RE_GEMINI_3_PRO as _SHARED_RE_GEMINI_3_PRO,
+    RE_O_SERIES as _SHARED_RE_O_SERIES,
+    ThinkingLevel,
+    attach_http_trace_observer,
+    build_anthropic_thinking_payload,
+    build_google_thinking_config,
+    build_user_agent,
+    close_client_safely,
+    create_observed_httpx_client,
+    is_client_closed,
+)
 from module.Engine.OpenAIThinking import (
     RE_DOUBAO as _OPENAI_RE_DOUBAO,
     RE_GPT5 as _OPENAI_RE_GPT5,
@@ -23,37 +38,11 @@ from module.Engine.OpenAIThinking import (
     extract_openai_reasoning,
 )
 from module.Localizer.Localizer import Localizer
-from module.ProxySettings import create_httpx_client, default_http_timeout, proxies_for_url, resolve_proxy_url
+from module.ProxySettings import proxies_for_url, resolve_proxy_url
 from module.Engine import LiveActivity
 
 
-class ThinkingLevel(StrEnum):
-    """思考挡位枚举"""
-
-    OFF = "OFF"
-    LOW = "LOW"
-    MEDIUM = "MEDIUM"
-    HIGH = "HIGH"
-    MAX = "MAX"
-
-
 ResponseShape = Literal["none", "json_object"]
-
-
-class _LazyModule:
-    """首次使用时再导入供应商 SDK，避免打开应用时阻塞主线程。"""
-
-    def __init__(self, module_name: str) -> None:
-        self._module_name = module_name
-        self._module: Any | None = None
-
-    def _load(self) -> Any:
-        if self._module is None:
-            self._module = importlib.import_module(self._module_name)
-        return self._module
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._load(), name)
 
 
 # 保留模块级名称，兼容现有测试的 monkeypatch 路径；真实导入延迟到请求阶段。
@@ -166,19 +155,19 @@ class TaskRequester(Base):
     RE_QWEN3_5: re.Pattern = _OPENAI_RE_QWEN3_5
 
     # gemini-2.5-pro
-    RE_GEMINI_2_5_PRO: re.Pattern = re.compile(r"gemini-2\.5-pro", flags = re.IGNORECASE)
+    RE_GEMINI_2_5_PRO: re.Pattern = _SHARED_RE_GEMINI_2_5_PRO
 
     # gemini-2.5-flash
-    RE_GEMINI_2_5_FLASH: re.Pattern = re.compile(r"gemini-2\.5-flash", flags = re.IGNORECASE)
+    RE_GEMINI_2_5_FLASH: re.Pattern = _SHARED_RE_GEMINI_2_5_FLASH
 
     # gemini-3-pro
-    RE_GEMINI_3_PRO: re.Pattern = re.compile(r"gemini-3-pro", flags = re.IGNORECASE)
+    RE_GEMINI_3_PRO: re.Pattern = _SHARED_RE_GEMINI_3_PRO
 
     # gemini-3-flash
-    RE_GEMINI_3_FLASH: re.Pattern = re.compile(r"gemini-3-flash", flags = re.IGNORECASE)
+    RE_GEMINI_3_FLASH: re.Pattern = _SHARED_RE_GEMINI_3_FLASH
 
     # gemini-3.1-pro
-    RE_GEMINI_3_1_PRO: re.Pattern = re.compile(r"gemini-3\.1-pro", flags = re.IGNORECASE)
+    RE_GEMINI_3_1_PRO: re.Pattern = _SHARED_RE_GEMINI_3_1_PRO
 
     # gpt-5 系列
     RE_GPT5: re.Pattern = _OPENAI_RE_GPT5
@@ -190,14 +179,10 @@ class TaskRequester(Base):
     RE_THINKING: tuple[re.Pattern, ...] = _OPENAI_RE_THINKING
 
     # Claude
-    RE_CLAUDE: tuple[re.Pattern] = (
-        re.compile(r"claude-3-7-sonnet", flags = re.IGNORECASE),
-        re.compile(r"claude-opus-4-0", flags = re.IGNORECASE),
-        re.compile(r"claude-sonnet-4-0", flags = re.IGNORECASE),
-    )
+    RE_CLAUDE: tuple[re.Pattern, ...] = _SHARED_RE_CLAUDE
 
     # o1 o3-mini o4-mini-20240406
-    RE_O_SERIES: re.Pattern = re.compile(r"o\d$|o\d-", flags = re.IGNORECASE)
+    RE_O_SERIES: re.Pattern = _SHARED_RE_O_SERIES
 
     # 正则
     RE_LINE_BREAK: re.Pattern = re.compile(r"\n+")
@@ -212,26 +197,7 @@ class TaskRequester(Base):
     @classmethod
     def _is_client_closed(cls, client: Any) -> bool:
         """尽量兼容不同 SDK，判断底层客户端是否已关闭。"""
-        if client is None:
-            return True
-
-        try:
-            direct_flag = getattr(client, "is_closed", None)
-            if isinstance(direct_flag, bool):
-                return direct_flag
-        except Exception:
-            pass
-
-        inner = getattr(client, "_client", None)
-        if inner is not None:
-            try:
-                inner_flag = getattr(inner, "is_closed", None)
-                if isinstance(inner_flag, bool):
-                    return inner_flag
-            except Exception:
-                pass
-
-        return False
+        return is_client_closed(client)
 
     @classmethod
     def _discard_client(cls, url: str, key: str, format: Base.APIFormat, timeout: int, client: Any = None) -> None:
@@ -249,15 +215,7 @@ class TaskRequester(Base):
                 cached = None
 
         target = client if client is not None else cached
-        if target is None:
-            return
-
-        try:
-            close = getattr(target, "close", None)
-            if callable(close):
-                close()
-        except Exception:
-            pass
+        close_client_safely(target)
 
     @classmethod
     def _take_all_clients(cls) -> list[Any]:
@@ -602,26 +560,15 @@ class TaskRequester(Base):
                         cls.CLIENT_REGISTRY.pop(cache_key, None)
                         cls.CLIENT_GENERATIONS.pop(cache_key, None)
             else:
-                try:
-                    from module.Engine.LlmTrace import attach_sdk_http_observer
-
-                    attach_sdk_http_observer(cached)
-                except Exception:
-                    pass
+                attach_http_trace_observer(cached)
                 return cached
 
         # 显式代理（以及「跟随系统代理」的 trust_env）必须落到 SDK 自己的 httpx
         # 客户端上，否则「网络代理」设置对 OpenAI / Anthropic / Google 全都不生效。
         if format == Base.APIFormat.INDEX_TRANSLATE:
-            http_client = create_httpx_client(proxy_url, default_http_timeout(timeout), verify = IndexTranslate.tls_context())
+            http_client = create_observed_httpx_client(proxy_url, timeout, verify = IndexTranslate.tls_context())
         else:
-            http_client = create_httpx_client(proxy_url, default_http_timeout(timeout))
-        try:
-            from module.Engine.LlmTrace import attach_sdk_http_observer
-
-            attach_sdk_http_observer(http_client)
-        except Exception:
-            pass
+            http_client = create_observed_httpx_client(proxy_url, timeout)
 
         if format == Base.APIFormat.SAKURALLM:
             client = openai.OpenAI(
@@ -644,7 +591,7 @@ class TaskRequester(Base):
                     base_url = url,
                     timeout = timeout * 1000,
                     headers = {
-                        "User-Agent": f"RenpyBox/{VersionManager.get().get_version()} (https://github.com/dclef/RenpyBox",
+                        "User-Agent": build_user_agent(),
                     },
                     httpx_client = http_client,
                 ),
@@ -697,21 +644,10 @@ class TaskRequester(Base):
             else:
                 cls.CLIENT_REGISTRY[cache_key] = client
                 cls.CLIENT_GENERATIONS[cache_key] = cls._current_client_generation()
-                try:
-                    from module.Engine.LlmTrace import attach_sdk_http_observer
-
-                    attach_sdk_http_observer(client)
-                except Exception:
-                    pass
+                attach_http_trace_observer(client)
                 return client
 
-        if duplicate is not None:
-            try:
-                close = getattr(duplicate, "close", None)
-                if callable(close):
-                    close()
-            except Exception:
-                pass
+        close_client_safely(duplicate)
         return existing
 
     @staticmethod
@@ -1362,7 +1298,7 @@ class TaskRequester(Base):
             "messages": messages,
             "max_tokens": self._output_token_limit(),
             "extra_headers": {
-                "User-Agent": f"Renpybox/{VersionManager.get().get_version()} (https://github.com/dclef/RenpyBox)"
+                "User-Agent": build_user_agent()
             }
         }
 
@@ -1480,7 +1416,7 @@ class TaskRequester(Base):
         }
         if not is_index_translate:
             args["extra_headers"] = {
-                "User-Agent": f"Renpybox/{VersionManager.get().get_version()} (https://github.com/dclef/RenpyBox)"
+                "User-Agent": build_user_agent()
             }
 
         model = str(self.platform.get('model') or "")
@@ -1666,93 +1602,14 @@ class TaskRequester(Base):
             ),
         }
 
-        # 兼容不同 google-genai 版本：新版本支持 thinking_level，旧版本仅支持 thinking_budget。
-        # 为避免旧环境报错，这里按档位提供等价 fallback budget。
-        def set_google_thinking_config_by_level(level_name: str, fallback_budget: int, include_thoughts: bool = True) -> None:
-            thinking_level_enum = getattr(types, "ThinkingLevel", None)
-            if thinking_level_enum is not None and hasattr(thinking_level_enum, level_name):
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_level = getattr(thinking_level_enum, level_name),
-                    include_thoughts = include_thoughts,
-                )
-            else:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = fallback_budget,
-                    include_thoughts = include_thoughts,
-                )
-
-        # Gemini
-        if __class__.RE_GEMINI_3_1_PRO.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF:
-                set_google_thinking_config_by_level("MINIMAL", 0, False)
-            elif thinking_level == ThinkingLevel.LOW:
-                set_google_thinking_config_by_level("LOW", 384, True)
-            elif thinking_level == ThinkingLevel.MEDIUM:
-                set_google_thinking_config_by_level("MEDIUM", 768, True)
-            elif thinking_level == ThinkingLevel.HIGH:
-                set_google_thinking_config_by_level("HIGH", 1024, True)
-
-        elif __class__.RE_GEMINI_3_PRO.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF:
-                set_google_thinking_config_by_level("MINIMAL", 0, False)
-            elif thinking_level in (ThinkingLevel.LOW, ThinkingLevel.MEDIUM):
-                set_google_thinking_config_by_level("LOW", 384, True)
-            elif thinking_level == ThinkingLevel.HIGH:
-                set_google_thinking_config_by_level("HIGH", 1024, True)
-
-        elif __class__.RE_GEMINI_3_FLASH.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF:
-                set_google_thinking_config_by_level("MINIMAL", 0, False)
-            elif thinking_level == ThinkingLevel.LOW:
-                set_google_thinking_config_by_level("LOW", 384, True)
-            elif thinking_level == ThinkingLevel.MEDIUM:
-                set_google_thinking_config_by_level("MEDIUM", 768, True)
-            elif thinking_level == ThinkingLevel.HIGH:
-                set_google_thinking_config_by_level("HIGH", 1024, True)
-
-        elif __class__.RE_GEMINI_2_5_PRO.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 0,
-                    include_thoughts = False,
-                )
-            elif thinking_level == ThinkingLevel.LOW:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 384,
-                    include_thoughts = True,
-                )
-            elif thinking_level == ThinkingLevel.MEDIUM:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 768,
-                    include_thoughts = True,
-                )
-            elif thinking_level == ThinkingLevel.HIGH:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 1024,
-                    include_thoughts = True,
-                )
-
-        elif __class__.RE_GEMINI_2_5_FLASH.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 0,
-                    include_thoughts = False,
-                )
-            elif thinking_level == ThinkingLevel.LOW:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 384,
-                    include_thoughts = True,
-                )
-            elif thinking_level == ThinkingLevel.MEDIUM:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 768,
-                    include_thoughts = True,
-                )
-            elif thinking_level == ThinkingLevel.HIGH:
-                args["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget = 1024,
-                    include_thoughts = True,
-                )
+        thinking_config = build_google_thinking_config(
+            types,
+            model,
+            thinking_level,
+            mode = "translation",
+        )
+        if thinking_config is not None:
+            args["thinking_config"] = thinking_config
 
         # 将 system 消息传为 Google 的 system_instruction
         system_parts = [v.get('content') for v in messages if v.get('role') == "system"]
@@ -1908,7 +1765,7 @@ class TaskRequester(Base):
             "messages": non_system_messages,
             "max_tokens": self._output_token_limit(),
             "extra_headers": {
-                "User-Agent": f"Renpybox/{VersionManager.get().get_version()} (https://github.com/dclef/RenpyBox"
+                "User-Agent": build_user_agent()
             }
         }
 
@@ -1929,11 +1786,13 @@ class TaskRequester(Base):
         args.pop("frequency_penalty", None)
 
         # 思考模式切换：Anthropic 要求 budget_tokens ≥ 1024，低档只能取到下限。
-        if any(v.search(self.platform.get('model')) is not None for v in __class__.RE_CLAUDE):
-            if thinking_level == ThinkingLevel.OFF:
-                args["thinking"] = {"type": "disabled"}
-            elif thinking_level in (ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH):
-                args["thinking"] = {"type": "enabled", "budget_tokens": 1024}
+        thinking_payload = build_anthropic_thinking_payload(
+            str(self.platform.get('model') or ""),
+            thinking_level,
+        )
+        if thinking_payload is not None:
+            args["thinking"] = thinking_payload
+            if thinking_payload.get("type") == "enabled":
                 args.pop("top_p", None)
                 args.pop("temperature", None)
 
