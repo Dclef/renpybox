@@ -57,6 +57,8 @@ function resolvePython(sidecarDir = DEFAULT_SIDECAR_DIR) {
     process.env.VIRTUAL_ENV && path.join(process.env.VIRTUAL_ENV, executable),
     path.join(DESKTOP_ROOT, '..', '.venv', executable),
     path.join(sidecarDir, '.venv', executable),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs/Python/Python312/python.exe'),
+    process.platform === 'win32' ? 'C:\\Program Files\\Python\\python3.12\\python.exe' : '',
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs/Python/Python310/python.exe'),
     process.platform === 'win32' ? 'C:\\Program Files\\Python\\python3.10\\python.exe' : '',
     process.platform === 'win32' ? 'python' : 'python3',

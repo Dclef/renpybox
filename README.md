@@ -106,7 +106,7 @@
 
 - 2026-12-30 v0.10.3：
   - 思考控制与 Agent 代理：适配 Ollama 思考控制并支持平台思考参数格式（#31）；修复 Agent 通道未走应用「网络代理」设置的问题，并统一翻译与 Agent 的底层 `LLMTransport`
-  - 工程瘦身与性能：聚焦 Ren'Py 移除 105MB 未使用 NER 模型、非 Ren'Py 通用格式代码及 `pandas`/`numpy` 依赖（JSON / Excel 导入导出不变）；SQLite 缓存改为行级增量 `UPDATE`，大项目自动保存与校对写入提速约 22 倍
+  - 工程瘦身与性能：内嵌后端升级至 Python 3.12；聚焦 Ren'Py 移除 105MB 未使用 NER 模型、非 Ren'Py 通用格式代码及 `pandas`/`numpy` 依赖（JSON / Excel 导入导出不变）；SQLite 缓存改为行级增量 `UPDATE`，大项目自动保存与校对写入提速约 22 倍
   - 安全与架构底座：本地 sidecar 增加一次性随机令牌鉴权并收紧 CORS 白名单（桌面端与 MCP 自动适配）；抽取统一 `RenpySdkService` 与 `/api/sdk` 接口（SDK 探测、源码项目 Lint 回退、试玩启动与项目骨架），清理死本地化键并修复全部静态检查告警
 
 - 2026-12-27 v0.10.2：
