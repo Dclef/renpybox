@@ -57,7 +57,7 @@ function storedFilename(filePath: string): string {
 
 function attachmentPreview(sessionId: string, filePath: string): string {
   const filename = storedFilename(filePath);
-  return `${api.apiBase()}/api/agent/uploads?session_id=${encodeURIComponent(sessionId)}&filename=${encodeURIComponent(filename)}`;
+  return api.apiAssetUrl(`/api/agent/uploads?session_id=${encodeURIComponent(sessionId)}&filename=${encodeURIComponent(filename)}`);
 }
 
 function MessageImages(props: { images?: AgentImageRef[]; direct?: boolean }) {
@@ -68,7 +68,7 @@ function MessageImages(props: { images?: AgentImageRef[]; direct?: boolean }) {
       {images.map((image, index) => {
         const raw = image.src || '';
         // 用户图是 /api/agent/uploads 相对路径；工具图的 src 已是 data: URL，直接给 img。
-        const src = !props.direct && raw.startsWith('/') ? `${api.apiBase()}${raw}` : raw;
+        const src = !props.direct && raw.startsWith('/') ? api.apiAssetUrl(raw) : raw;
         return src ? (
           <img key={`${image.name}-${index}`} loading="lazy" alt={image.name} title={image.name} src={src} />
         ) : (

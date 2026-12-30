@@ -37,6 +37,7 @@ config.json
 # 都是开发机本地产物，一律不入库。
 config.json.*
 resource/config.json
+.sidecar_token
 
 # 测试沙箱与竞品源码副本
 /.test

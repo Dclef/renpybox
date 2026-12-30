@@ -93,12 +93,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
+    from api.auth import SidecarAuthMiddleware
+
     app = FastAPI(
         title = "RenpyBox API",
         description = "RenpyBox 桌面端业务契约层（Electron sidecar）",
         version = "1",
         lifespan = lifespan,
     )
+    app.add_middleware(SidecarAuthMiddleware)
 
     app.include_router(system.router)
     app.include_router(update.router)

@@ -8,6 +8,8 @@ import {
 
 const SIDECAR_PORT = Number(process.env.RENPYBOX_SIDECAR_PORT || 9712);
 const WEB_PORT = Number(process.env.RENPYBOX_WEB_PORT || 5173);
+const SIDECAR_TOKEN = String(process.env.RENPYBOX_SIDECAR_TOKEN || '').trim();
+const SIDECAR_PROXY_HEADERS = SIDECAR_TOKEN ? { 'X-RenpyBox-Token': SIDECAR_TOKEN } : undefined;
 
 /** 窄化 Vite 默认「ws proxy socket error」堆栈：仅已关闭客户端连接。 */
 function quietClosedWsProxySocket(): Plugin {
@@ -43,8 +45,15 @@ export default defineConfig(({ command }) => ({
       '/health': `http://127.0.0.1:${SIDECAR_PORT}`,
       // 真实业务接口。开发时走 vite 代理；打包后 loadFile 源是 file://，
       // 请求要落到 api.ts 里算出的绝对地址。
-      '/api': `http://127.0.0.1:${SIDECAR_PORT}`,
-      '/ws': { target: `ws://127.0.0.1:${SIDECAR_PORT}`, ws: true },
+      '/api': {
+        target: `http://127.0.0.1:${SIDECAR_PORT}`,
+        ...(SIDECAR_PROXY_HEADERS ? { headers: SIDECAR_PROXY_HEADERS } : {}),
+      },
+      '/ws': {
+        target: `ws://127.0.0.1:${SIDECAR_PORT}`,
+        ws: true,
+        ...(SIDECAR_PROXY_HEADERS ? { headers: SIDECAR_PROXY_HEADERS } : {}),
+      },
     },
   },
   build: {

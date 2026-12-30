@@ -11,6 +11,7 @@
  *   - 主 UI 本地加载，不做远程 loadURL（RenpyBox 必须离线可用）
  *   - sidecar 是 Python 而非 Node（Ren'Py 生态依赖）
  */
+import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -53,6 +54,11 @@ const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173
 const dataPath = isDev ? path.resolve(DESKTOP_ROOT, '..') : app.getPath('userData');
 const logDirectory = path.join(dataPath, 'log');
 const appIcon = isDev ? path.join(DESKTOP_ROOT, '..', 'resource', 'icon.ico') : path.join(process.resourcesPath, 'renpybox', 'icon.ico');
+// 打包版每次启动生成一次性 256-bit 令牌并写入 process.env，供 sidecar 与 preload 共享；
+// 开发版优先沿用 dev.mjs 传入的令牌，避免外部网页跨域探测 127.0.0.1:9712。
+const sidecarToken = String(process.env.RENPYBOX_SIDECAR_TOKEN || '').trim()
+  || (isDev ? '' : randomBytes(32).toString('hex'));
+if (sidecarToken) process.env.RENPYBOX_SIDECAR_TOKEN = sidecarToken;
 let log;
 try {
   mkdirSync(dataPath, { recursive: true });
@@ -69,6 +75,7 @@ const sidecar = new Sidecar({
   appRoot: dataPath,
   expectedAppVersion: app.getVersion().split('-')[0],
   allowReuse: isDev,
+  authToken: sidecarToken,
 });
 
 let mainWindow = null;
@@ -271,7 +278,11 @@ ipcMain.handle('agent:upload-path', async (_event, payload = {}) => {
   const form = new FormData();
   form.append('session_id', sessionId);
   form.append('file', new Blob([new Uint8Array(bytes)]), path.basename(filePath));
-  const response = await fetch(`${SIDECAR_URL}/api/agent/upload`, { method: 'POST', body: form });
+  const response = await fetch(`${SIDECAR_URL}/api/agent/upload`, {
+    method: 'POST',
+    body: form,
+    ...(sidecarToken ? { headers: { 'X-RenpyBox-Token': sidecarToken } } : {}),
+  });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`;

@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('renpy', {
   sidecar: () => ipcRenderer.invoke('sidecar:info'),
   sidecarPort: Number(process.env.RENPYBOX_SIDECAR_PORT || 9712),
+  sidecarToken: String(process.env.RENPYBOX_SIDECAR_TOKEN || ''),
   appInfo: () => ipcRenderer.invoke('app:info'),
   changelog: () => ipcRenderer.invoke('app:changelog'),
   openLogs: () => ipcRenderer.invoke('app:open-logs'),

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dropdown, Input, InputNumber, Modal, Progress, Select, Space, Spin, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType, TableRef } from 'antd/es/table';
 import type { MenuProps } from 'antd';
-import { request, apiBase } from '../api';
+import { request, apiAssetUrl } from '../api';
 import { focusTableRow } from '../components/tableFocus';
 import type { AppState } from '../useAppState';
 import { MoreHorizontal, AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Info, Pencil, RotateCcw } from 'lucide-react';
@@ -846,7 +846,7 @@ export function ProofreadingPage({ state, onDirtyChange, embedded = false }: {
     })();
   }, [edit?.id, edit?.version, edit?.cache_token]);
   /** game/ 下的相对路径 → 后端可直接吐的地址；打包后窗口是 file:// 源，必须走绝对地址。 */
-  const assetUrl = (relative: string) => `${apiBase()}/api/proofreading/asset?path=${encodeURIComponent(relative)}`;
+  const assetUrl = (relative: string) => apiAssetUrl(`/api/proofreading/asset?path=${encodeURIComponent(relative)}`);
   const sceneBackground = scene?.stage?.background ?? null;
   const sceneUsable = Boolean(sceneBackground?.relative);
   // 画面里的台词条：说话人优先用译名，正文直接用正在编辑的 draft，边改边看。

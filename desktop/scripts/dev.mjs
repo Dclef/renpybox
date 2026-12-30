@@ -8,6 +8,7 @@
  *   npm run dev       vite + Electron（Electron 以 EXTERNAL 模式接入）
  *   npm run dev:web   仅 vite + sidecar（浏览器打开）
  */
+import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -42,7 +43,12 @@ if (!webOnly) {
     process.exit(1);
   }
 }
-const sidecar = new Sidecar({ onLog: stdioConsole.log });
+const devSidecarToken = String(process.env.RENPYBOX_SIDECAR_TOKEN || '').trim() || randomBytes(24).toString('hex');
+const sidecar = new Sidecar({
+  onLog: stdioConsole.log,
+  appRoot: path.resolve(DESKTOP_ROOT, '..'),
+  authToken: devSidecarToken,
+});
 
 const SIDECAR_PORT = Number(process.env.RENPYBOX_SIDECAR_PORT || 9712);
 const WEB_PORT = Number(process.env.RENPYBOX_WEB_PORT || 5173);
@@ -299,10 +305,14 @@ try {
   await stopAll(1);
 }
 
+const sharedTokenEnv = sidecar.owned && devSidecarToken
+  ? { RENPYBOX_SIDECAR_TOKEN: devSidecarToken }
+  : {};
+
 const vite = spawn(
   process.execPath,
   [viteBinary, '--config', 'renderer/vite.config.ts'],
-  { cwd: DESKTOP_ROOT, stdio: ['ignore', 'inherit', 'inherit'], env: process.env },
+  { cwd: DESKTOP_ROOT, stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, ...sharedTokenEnv } },
 );
 children.push(vite);
 vite.on('error', error => { stdioConsole.error(`[dev] Vite 启动失败：${error.message}`); void stopAll(1); });
@@ -323,6 +333,7 @@ if (webOnly) {
   // ELECTRON_RUN_AS_NODE=1 会让 electron.exe 以纯 Node 模式跑，必须清掉
   const electronEnv = {
     ...process.env,
+    ...sharedTokenEnv,
     VITE_DEV_SERVER_URL: WEB_URL,
     RENPYBOX_SIDECAR_PORT: String(SIDECAR_PORT),
     // 后端由本脚本托管；Electron 只复用，退出时不互杀

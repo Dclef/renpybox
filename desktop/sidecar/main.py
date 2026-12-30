@@ -35,13 +35,14 @@ if not getattr(sys, "frozen", False) and REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from api.app import create_app  # noqa: E402
+from api.auth import SIDECAR_TOKEN_HEADER, allowed_cors_origins  # noqa: E402
 
 app: FastAPI = create_app()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins = ["*"],
-    allow_methods = ["*"],
-    allow_headers = ["*"],
+    allow_origins = allowed_cors_origins(),
+    allow_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers = ["Content-Type", SIDECAR_TOKEN_HEADER],
 )
 
 
