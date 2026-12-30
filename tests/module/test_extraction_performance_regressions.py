@@ -258,7 +258,7 @@ def test_backfill_failure_must_not_be_reported_as_success(tmp_path, monkeypatch)
     旧实现丢弃返回值，用户 TL 里留着"抽到原文但译文没写回去"的半成品，
     界面却显示抽取成功，游戏里仍是英文。
     """
-    config = config_for_extraction(monkeypatch)
+    config_for_extraction(monkeypatch)
     tl_dir = tmp_path / "game" / "tl" / "chinese"
     tl_dir.mkdir(parents=True)
     previous = (

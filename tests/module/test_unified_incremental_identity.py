@@ -1,6 +1,5 @@
 from pathlib import Path
 from enum import Enum
-from types import SimpleNamespace
 
 import pytest
 

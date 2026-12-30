@@ -178,8 +178,6 @@ def test_write_runtime_tl_atomic_append_failure_preserves_bytes(tmp_path, monkey
     original = b"# original preserved\n"
     target.write_bytes(original)
 
-    real_replace = atomic_write_module.os.replace
-
     def boom_replace(src, dst, *args, **kwargs):
         # 临时文件已写好；replace 失败必须回滚可见状态
         raise OSError("simulated atomic replace failure")

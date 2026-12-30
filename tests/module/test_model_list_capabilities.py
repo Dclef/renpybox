@@ -6,7 +6,6 @@ import io
 import json
 import urllib.request
 
-import pytest
 
 from module.Engine.API import ModelList
 

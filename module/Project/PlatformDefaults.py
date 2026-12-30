@@ -24,7 +24,7 @@ from typing import Callable
 from base.Base import Base
 from base.PathHelper import get_resource_path
 from module.Engine.API import IndexTranslate
-from module.Engine.OpenAIThinking import THINKING_PARAMS, normalize_thinking_param
+from module.Engine.OpenAIThinking import normalize_thinking_param
 from module.Localizer.Localizer import Localizer
 from module.Project.PlatformNaming import deduplicate_platform_name
 from module.Secret.SecretStore import SecretStore

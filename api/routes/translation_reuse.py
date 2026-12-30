@@ -17,7 +17,7 @@ from module.Engine.Engine import Engine
 from module.Extract.GameExtractionRules import project_key as derive_project_key
 from module.Extract.UnifiedExtractor import TranslationReuseResult, UnifiedExtractor
 from module.Renpy.ProjectPaths import RenpyProjectPaths
-from module.Tool.LexicalFs import lexical_abs, require_no_link_escape
+from module.Tool.LexicalFs import require_no_link_escape
 
 router = APIRouter(prefix="/api/translation-reuse", tags=["translation-reuse"])
 

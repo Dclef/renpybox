@@ -14,7 +14,7 @@ import stat
 import tempfile
 import time
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import openpyxl
 from openpyxl.cell.cell import Cell

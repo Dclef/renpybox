@@ -1,7 +1,6 @@
 """JsonImporter 写前预检与原子写：真实临时目录副作用。"""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 

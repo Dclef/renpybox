@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import threading
 import time
 from collections.abc import Mapping
@@ -21,13 +20,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from base.Base import Base
-from module.Cache.CacheDB import CacheDB
 from module.Cache.CacheItem import CacheItem
 from module.Cache.CacheManager import CacheManager
 from module.Cache.QualityCandidates import count_quality_candidates
 from module.Engine.Engine import Engine
 from module.Renpy.ProjectPaths import RenpyProjectPaths, translation_output_candidates
-from module.Renpy.ImageResolver import VIDEO_EXT, IMAGE_EXT, get_resolver
+from module.Renpy.ImageResolver import VIDEO_EXT, IMAGE_EXT
 from module.Renpy.SceneContext import get_scanner
 from module.ResultChecker import ResultChecker, WarningType
 
@@ -869,24 +867,6 @@ def read_quality_candidates(request: Request) -> dict:
         counts = count_quality_candidates(output, manager)
         token = _cache_token(config, output)
     return {"ok": True, "cache_token": token, **counts}
-
-
-def _count_quality_candidates(db_path: str) -> dict[str, int] | None:
-    """SQLite 直读计数；缓存不是 SQLite 或读取失败时返回 None 交给调用方兜底。"""
-    if not os.path.isfile(db_path):
-        return None
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri = True)
-        try:
-            total = int(conn.execute("SELECT COUNT(*) FROM items").fetchone()[0])
-            polish = _count_statuses(conn, Base.ITEM_POLISHABLE_STATUSES)
-            proofread = _count_statuses(conn, Base.ITEM_PROOFREADABLE_STATUSES)
-        finally:
-            conn.close()
-    except Exception:
-        return None
-    return {"polish": polish, "proofread": proofread, "total": total}
-
 
 
 @router.post("/quality")

@@ -29,7 +29,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Sequence, Tuple
 
 from base.LogManager import LogManager
 from module.Renpy.renpy_tl_core import RENPYBOX_REPLACE_ONLY_MARKER

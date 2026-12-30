@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from module.Cache.CacheDB import CacheDB
 from module.Cache.CacheManager import CacheManager
 from module.Cache.CacheProject import CacheProject
 from module.Engine.Translator.TranslationTaskContext import ProjectAssets, TermAsset

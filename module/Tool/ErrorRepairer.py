@@ -1312,8 +1312,10 @@ class ErrorRepairer:
                 document = parse_tl_document(lines, checkpoint=checkpoint)
                 phase("check", 0.4)
 
+                total_lines = max(len(lines), 1)
+
                 def on_line(line_no: int) -> None:
-                    state.update(line=line_no, fraction=0.4 + 0.3 * line_no / max(len(lines), 1))
+                    state.update(line=line_no, fraction=0.4 + 0.3 * line_no / total_lines)
 
                 errors = self._check_lines(
                     lines, str(file_path), document,
