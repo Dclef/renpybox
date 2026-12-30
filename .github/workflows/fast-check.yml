@@ -1,0 +1,97 @@
+name: Fast Python checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_pytest:
+        description: "Run full non-slow pytest suite in parallel"
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - "api/**"
+      - "base/**"
+      - "module/**"
+      - "utils/**"
+      - "scripts/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - "requirements.txt"
+      - "desktop/sidecar/**"
+      - "desktop/scripts/requirements-backend.txt"
+      - ".github/workflows/fast-check.yml"
+  push:
+    branches:
+      - dev
+      - main
+    paths:
+      - "api/**"
+      - "base/**"
+      - "module/**"
+      - "utils/**"
+      - "scripts/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - "requirements.txt"
+      - "desktop/sidecar/**"
+      - "desktop/scripts/requirements-backend.txt"
+      - ".github/workflows/fast-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-core-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install Python test dependencies
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python -r desktop/scripts/requirements-backend.txt ruff pytest pytest-asyncio pytest-xdist
+
+      - name: Ruff static check (E9 / F)
+        run: .venv/bin/ruff check .
+
+      - name: Localizer parity check
+        run: .venv/bin/python scripts/check_localizer_parity.py
+
+      - name: Run fast core tests (< 1 min)
+        if: ${{ inputs.full_pytest != true }}
+        run: |
+          .venv/bin/pytest -n auto -q \
+            tests/api/test_sidecar_auth.py \
+            tests/api/test_api.py \
+            tests/api/test_platforms.py \
+            tests/api/test_proofreading.py \
+            tests/api/test_extract_json.py \
+            tests/api/test_html_import.py \
+            tests/api/test_game_mod.py \
+            tests/scripts/test_renpybox_mcp.py \
+            tests/module/test_localizer_coverage.py \
+            tests/module/test_project_paths.py \
+            tests/module/test_task_requester.py \
+            tests/module/agent/test_agent_requester.py \
+            tests/module/project/test_platform_defaults.py \
+            tests/module/test_file_manager_error_propagation.py \
+            tests/module/test_writeback_failure_report.py \
+            tests/module/cache/test_cache_item_quality.py \
+            tests/module/tool/test_hakimi_emoji_asset.py
+
+      - name: Run full non-slow pytest suite (manual dispatch)
+        if: ${{ inputs.full_pytest == true }}
+        run: .venv/bin/pytest -n auto -m "not slow" -k "not junction" -q
