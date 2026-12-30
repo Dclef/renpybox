@@ -24,6 +24,7 @@ from typing import Callable
 from base.Base import Base
 from base.PathHelper import get_resource_path
 from module.Engine.API import IndexTranslate
+from module.Engine.OpenAIThinking import THINKING_PARAMS, normalize_thinking_param
 from module.Localizer.Localizer import Localizer
 from module.Project.PlatformNaming import deduplicate_platform_name
 from module.Secret.SecretStore import SecretStore
@@ -136,6 +137,12 @@ def normalize_platforms(platforms: list[dict], defaults: list[dict] | None = Non
         if raw_thinking != normalized_thinking:
             item["thinking"] = normalized_thinking
             changed = True
+
+        if "thinking_param" in item:
+            normalized_param = normalize_thinking_param(item.get("thinking_param"))
+            if item.get("thinking_param") != normalized_param:
+                item["thinking_param"] = normalized_param
+                changed = True
 
     # 旧配置中没有机翻接口时，自动补齐到默认列表
     for fmt in Base.MACHINE_API_FORMATS:

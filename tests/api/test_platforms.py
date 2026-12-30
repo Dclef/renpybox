@@ -202,3 +202,41 @@ def test_presets_path_falls_back_to_zh(monkeypatch, tmp_path):
     monkeypatch.setattr(platforms.Localizer, "get_app_language", lambda: "en")
     monkeypatch.setattr(platforms, "get_resource_path", lambda *parts: str(missing))
     assert platforms.load_platform_presets() == []
+
+
+def test_platform_thinking_param_crud_and_validation(monkeypatch, tmp_path):
+    store = SecretStore(MemoryBackend())
+    monkeypatch.setattr(SecretStore, "_instance", store)
+    monkeypatch.setattr(Config, "CONFIG_PATH", str(tmp_path / "config.json"))
+    engine = SimpleNamespace(get_status = lambda: Engine.Status.IDLE, has_stop_barrier = lambda: False, has_single_tasks = lambda: False)
+    monkeypatch.setattr(Engine, "get", classmethod(lambda cls: engine))
+    config = Config(platforms = [
+        {"id": 0, "name": "Ollama", "api_format": "OpenAI", "api_url": "http://127.0.0.1:11434/v1", "model": "qwen3.5:9b", "api_key": []},
+    ])
+    SecretStore.ensure_platform_identities(config.platforms)
+    config.save(strict = True)
+
+    app = FastAPI()
+    app.include_router(platforms.router)
+    app.state.config = config
+    with TestClient(app) as client:
+        response = client.patch("/api/platforms/0", json = {"thinking_param": "reasoning_effort"})
+        assert response.status_code == 200
+        assert config.platforms[0]["thinking_param"] == "reasoning_effort"
+
+        response = client.post(
+            "/api/platforms",
+            json = {
+                "name": "自定义网关",
+                "api_format": "OpenAI",
+                "api_url": "http://127.0.0.1:8080/v1",
+                "model": "local-model",
+                "thinking_param": "reasoning",
+            },
+        )
+        assert response.status_code == 200
+        assert config.platforms[1]["thinking_param"] == "reasoning"
+
+        assert client.patch("/api/platforms/0", json = {"thinking_param": "unknown_param"}).status_code == 422
+        assert client.patch("/api/platforms/0", json = {"thinking_param": None}).status_code == 400
+        assert config.platforms[0]["thinking_param"] == "reasoning_effort"

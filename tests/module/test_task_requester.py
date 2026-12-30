@@ -466,3 +466,152 @@ def test_agent_service_summarize_uses_task_requester_request_text(monkeypatch) -
 
     summary = service._summarize([{"role": "user", "content": "很长的历史"}])
     assert summary == "压缩摘要"
+
+
+@pytest.mark.parametrize(
+    ("api_url", "expected"),
+    (
+        ("http://127.0.0.1:11434/v1", True),
+        ("http://localhost:11434/v1/", True),
+        ("http://[::1]:11434/v1", True),
+        ("http://192.168.1.20:11434/v1", True),
+        ("https://ollama.com/v1", True),
+        ("http://ollama.local:8080/v1", True),
+        ("https://api.openai.com/v1", False),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", False),
+        ("https://notollama.example/v1", False),
+        ("http://localhost:badport/v1", False),
+        ("", False),
+    ),
+)
+def test_is_ollama_endpoint_detection(api_url: str, expected: bool) -> None:
+    from module.Engine.OpenAIThinking import is_ollama_endpoint
+
+    assert is_ollama_endpoint(api_url) is expected
+
+
+@pytest.mark.parametrize(
+    ("level", "expected_effort"),
+    (
+        (ThinkingLevel.OFF, "none"),
+        (ThinkingLevel.LOW, "low"),
+        (ThinkingLevel.MEDIUM, "medium"),
+        (ThinkingLevel.HIGH, "high"),
+        (ThinkingLevel.MAX, "max"),
+    ),
+)
+def test_ollama_qwen35_uses_reasoning_effort(level: ThinkingLevel, expected_effort: str) -> None:
+    requester = _openai_requester(model = "qwen3.5:9b")
+    requester.platform["api_url"] = "http://127.0.0.1:11434/v1"
+
+    args = requester.generate_openai_args([{"role": "user", "content": "hello"}], level, {})
+
+    assert args["extra_body"] == {"reasoning_effort": expected_effort}
+
+
+def test_ollama_qwen3_uses_reasoning_effort_without_no_think_suffix() -> None:
+    requester = _openai_requester(model = "qwen3:8b")
+    requester.platform["api_url"] = "http://localhost:11434/v1"
+    messages = [{"role": "user", "content": "hello"}]
+
+    args = requester.generate_openai_args(messages, ThinkingLevel.OFF, {})
+
+    assert args["extra_body"] == {"reasoning_effort": "none"}
+    assert messages[0]["content"] == "hello"
+
+
+def test_non_ollama_qwen35_keeps_enable_thinking() -> None:
+    requester = _openai_requester(model = "qwen3.5-plus")
+    requester.platform["api_url"] = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+    off_args = requester.generate_openai_args([], ThinkingLevel.OFF, {})
+    on_args = requester.generate_openai_args([], ThinkingLevel.HIGH, {})
+
+    assert off_args["extra_body"] == {"enable_thinking": False}
+    assert on_args["extra_body"] == {"enable_thinking": True}
+
+
+@pytest.mark.parametrize(
+    ("thinking_param", "level", "expected"),
+    (
+        ("reasoning_effort", ThinkingLevel.OFF, {"reasoning_effort": "none"}),
+        ("reasoning_effort", ThinkingLevel.HIGH, {"reasoning_effort": "high"}),
+        ("reasoning", ThinkingLevel.OFF, {"reasoning": {"effort": "none"}}),
+        ("reasoning", ThinkingLevel.LOW, {"reasoning": {"effort": "low"}}),
+        ("enable_thinking", ThinkingLevel.OFF, {"enable_thinking": False}),
+        ("enable_thinking", ThinkingLevel.MEDIUM, {"enable_thinking": True}),
+        ("chat_template_kwargs", ThinkingLevel.OFF, {"chat_template_kwargs": {"enable_thinking": False}}),
+        ("chat_template_kwargs", ThinkingLevel.HIGH, {"chat_template_kwargs": {"enable_thinking": True}}),
+        ("thinking", ThinkingLevel.OFF, {"thinking": {"type": "disabled"}}),
+        ("thinking", ThinkingLevel.HIGH, {"thinking": {"type": "enabled"}}),
+    ),
+)
+def test_openai_thinking_param_override_supports_custom_models(
+    thinking_param: str,
+    level: ThinkingLevel,
+    expected: dict,
+) -> None:
+    requester = _openai_requester(model = "custom-local-model:latest")
+    requester.platform["api_url"] = "http://127.0.0.1:8080/v1"
+    requester.platform["thinking_param"] = thinking_param
+
+    args = requester.generate_openai_args([{"role": "user", "content": "hi"}], level, {})
+
+    assert args["extra_body"] == expected
+
+
+def test_openai_thinking_param_none_omits_extra_body_and_prompt_suffix() -> None:
+    for model, api_url in (
+        ("qwen3.5:9b", "http://127.0.0.1:11434/v1"),
+        ("qwen3-8b", "https://example.invalid/v1"),
+    ):
+        requester = _openai_requester(model = model)
+        requester.platform["api_url"] = api_url
+        requester.platform["thinking_param"] = "none"
+        messages = [{"role": "user", "content": "hello"}]
+
+        args = requester.generate_openai_args(messages, ThinkingLevel.OFF, {})
+
+        assert "extra_body" not in args
+        assert messages[0]["content"] == "hello"
+
+
+def test_request_openai_reads_ollama_reasoning_field_and_final_chunk_usage(monkeypatch) -> None:
+    requester = _openai_requester(model = "qwen3.5:9b")
+    requester.platform["api_url"] = "http://127.0.0.1:11434/v1"
+
+    chunks = (
+        SimpleNamespace(
+            choices = [SimpleNamespace(delta = SimpleNamespace(reasoning = "先想一下", content = None), finish_reason = None)],
+            usage = None,
+        ),
+        SimpleNamespace(
+            choices = [SimpleNamespace(delta = SimpleNamespace(reasoning = "", content = "你好"), finish_reason = "stop")],
+            usage = SimpleNamespace(prompt_tokens = 12, completion_tokens = 8),
+        ),
+    )
+
+    class Stream:
+        def __iter__(self):
+            return iter(chunks)
+
+        def close(self) -> None:
+            return None
+
+    client = SimpleNamespace(
+        chat = SimpleNamespace(completions = SimpleNamespace(create = lambda **_kwargs: Stream())),
+    )
+    monkeypatch.setattr(TaskRequester, "get_client", classmethod(lambda cls, **kwargs: client))
+    monkeypatch.setattr(TaskRequester, "is_cancel_requested", classmethod(lambda cls: False))
+
+    skip, think, result, input_tokens, output_tokens = requester.request_openai(
+        [{"role": "user", "content": "hello"}],
+        ThinkingLevel.HIGH,
+        {},
+    )
+
+    assert skip is False
+    assert think == "先想一下"
+    assert result == "你好"
+    assert (input_tokens, output_tokens) == (12, 8)
+    assert requester.last_finish_reason == "stop"

@@ -322,3 +322,24 @@ def test_old_bilibili_preset_name_is_migrated_without_renaming_custom_entry() ->
     assert custom["name"] == "我调好的哔哩哔哩"
     assert [item["id"] for item in platforms] == original_ids
     assert not normalize_platforms(platforms)
+
+
+def test_normalize_platforms_normalizes_existing_thinking_param_only() -> None:
+    defaults = load_default_platforms()
+    platforms = [
+        _platform("旧接口", id = 0),
+        _platform("大写策略", id = 1, thinking_param = "  REASONING_EFFORT "),
+        _platform("非法策略", id = 2, thinking_param = "invalid_mode"),
+        *(copy.deepcopy(item) for item in defaults if item["api_format"] in {"GoogleFree", "Bing", "IndexTranslate"}),
+    ]
+    for index, item in enumerate(platforms):
+        item["id"] = index
+        item["thinking"] = {"level": "OFF"}
+        SecretStore.ensure_platform_identity(item, preserve_legacy = False)
+
+    assert normalize_platforms(platforms, defaults) is True
+    by_name = {item["name"]: item for item in platforms}
+    assert "thinking_param" not in by_name["旧接口"]
+    assert by_name["大写策略"]["thinking_param"] == "reasoning_effort"
+    assert by_name["非法策略"]["thinking_param"] == "auto"
+    assert normalize_platforms(platforms, defaults) is False

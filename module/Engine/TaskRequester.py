@@ -13,6 +13,15 @@ from module.Config import Config
 from module.Engine.API import BingTranslate, IndexTranslate
 from module.Engine.DegradationDetector import DegradationDetector
 from module.Engine.Engine import Engine
+from module.Engine.OpenAIThinking import (
+    RE_DOUBAO as _OPENAI_RE_DOUBAO,
+    RE_GPT5 as _OPENAI_RE_GPT5,
+    RE_QWEN3 as _OPENAI_RE_QWEN3,
+    RE_QWEN3_5 as _OPENAI_RE_QWEN3_5,
+    RE_THINKING as _OPENAI_RE_THINKING,
+    apply_openai_thinking,
+    extract_openai_reasoning,
+)
 from module.Localizer.Localizer import Localizer
 from module.ProxySettings import create_httpx_client, default_http_timeout, proxies_for_url, resolve_proxy_url
 from module.Engine import LiveActivity
@@ -151,10 +160,10 @@ class TaskRequester(Base):
     RUN_CANCEL_CONTEXT = threading.local()
 
     # qwen3_instruct_8b_q6k（本地/Sakura 常见命名）
-    RE_QWEN3: re.Pattern = re.compile(r"qwen3", flags = re.IGNORECASE)
+    RE_QWEN3: re.Pattern = _OPENAI_RE_QWEN3
 
     # qwen3.5（OpenAI 兼容接口常见命名）
-    RE_QWEN3_5: re.Pattern = re.compile(r"qwen3(?:\.|-)?5", flags = re.IGNORECASE)
+    RE_QWEN3_5: re.Pattern = _OPENAI_RE_QWEN3_5
 
     # gemini-2.5-pro
     RE_GEMINI_2_5_PRO: re.Pattern = re.compile(r"gemini-2\.5-pro", flags = re.IGNORECASE)
@@ -172,21 +181,13 @@ class TaskRequester(Base):
     RE_GEMINI_3_1_PRO: re.Pattern = re.compile(r"gemini-3\.1-pro", flags = re.IGNORECASE)
 
     # gpt-5 系列
-    RE_GPT5: re.Pattern = re.compile(r"gpt-5", flags = re.IGNORECASE)
+    RE_GPT5: re.Pattern = _OPENAI_RE_GPT5
 
     # doubao-seed 系列（兼容 2.0 / 2-0 两种写法）
-    RE_DOUBAO: tuple[re.Pattern, ...] = (
-        re.compile(r"doubao-seed-1(?:\.|-)6", flags = re.IGNORECASE),
-        re.compile(r"doubao-seed-1(?:\.|-)8", flags = re.IGNORECASE),
-        re.compile(r"doubao-seed-2(?:\.|-)0", flags = re.IGNORECASE),
-    )
+    RE_DOUBAO: tuple[re.Pattern, ...] = _OPENAI_RE_DOUBAO
 
     # thinking.type 系列（GLM / Kimi / DeepSeek）
-    RE_THINKING: tuple[re.Pattern, ...] = (
-        re.compile(r"glm", flags = re.IGNORECASE),
-        re.compile(r"kimi", flags = re.IGNORECASE),
-        re.compile(r"deepseek", flags = re.IGNORECASE),
-    )
+    RE_THINKING: tuple[re.Pattern, ...] = _OPENAI_RE_THINKING
 
     # Claude
     RE_CLAUDE: tuple[re.Pattern] = (
@@ -1412,10 +1413,10 @@ class TaskRequester(Base):
                     stream.close()
                     return True, None, None, None, None
 
-                if not chunk.choices and hasattr(chunk, 'usage') and chunk.usage is not None:
-                    input_tokens = getattr(chunk.usage, 'prompt_tokens', 0) or 0
-                    output_tokens = getattr(chunk.usage, 'completion_tokens', 0) or 0
-                    continue
+                usage = getattr(chunk, 'usage', None)
+                if usage is not None:
+                    input_tokens = getattr(usage, 'prompt_tokens', 0) or input_tokens
+                    output_tokens = getattr(usage, 'completion_tokens', 0) or output_tokens
 
                 if not chunk.choices:
                     continue
@@ -1426,8 +1427,8 @@ class TaskRequester(Base):
                 if delta is None:
                     continue
 
-                reasoning = getattr(delta, 'reasoning_content', None)
-                if isinstance(reasoning, str) and reasoning:
+                reasoning = extract_openai_reasoning(delta)
+                if reasoning:
                     self._note_first_token()
                     response_think_parts.append(reasoning)
                     LiveActivity.append('think', reasoning)
@@ -1483,60 +1484,30 @@ class TaskRequester(Base):
             }
 
         model = str(self.platform.get('model') or "")
+        api_url = str(self.platform.get('api_url') or "")
 
         # OpenAI O-Series 模型兼容性处理
         if not is_index_translate and (
-            self.platform.get('api_url').startswith("https://api.openai.com") or
+            api_url.startswith("https://api.openai.com") or
             __class__.RE_O_SERIES.search(model) is not None
         ):
             args.pop("max_tokens", None)
             args["max_completion_tokens"] = self._output_token_limit()
 
-        extra_body: dict[str, Any] = {}
-
         if is_index_translate:
             # 官方客户端关闭思考，避免输出推理过程而非译文。
             args.setdefault("temperature", 0.0)
-            extra_body["chat_template_kwargs"] = {"enable_thinking": False}
-        # GPT-5 系列支持 reasoning_effort 多挡位控制。
-        elif __class__.RE_GPT5.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF:
-                extra_body["reasoning_effort"] = "none"
-            else:
-                extra_body["reasoning_effort"] = thinking_level.lower()
 
-        # Qwen3.5 在 OpenAI 兼容接口上使用 enable_thinking 开关。
-        elif __class__.RE_QWEN3_5.search(model) is not None:
-            extra_body["enable_thinking"] = thinking_level != ThinkingLevel.OFF
-
-        # 豆包 seed 系列通过 reasoning_effort 控制推理强度。
-        elif any(v.search(model) is not None for v in __class__.RE_DOUBAO):
-            if thinking_level == ThinkingLevel.OFF:
-                extra_body["reasoning_effort"] = "minimal"
-            else:
-                extra_body["reasoning_effort"] = thinking_level.lower()
-
-        # GLM / Kimi / DeepSeek 等模型通过 thinking.type 切换思考模式。
-        elif any(v.search(model) is not None for v in __class__.RE_THINKING):
-            if thinking_level == ThinkingLevel.OFF:
-                extra_body["thinking"] = {"type": "disabled"}
-            else:
-                extra_body["thinking"] = {"type": "enabled"}
-                # DeepSeek V4 支持 reasoning_effort=low/high/max。
-                # 这里仅对 DeepSeek 追加该参数，避免把未验证字段传给 GLM / Kimi。
-                if "deepseek" in model.lower():
-                    if thinking_level == ThinkingLevel.LOW:
-                        extra_body["reasoning_effort"] = "low"
-                    elif thinking_level == ThinkingLevel.MAX:
-                        extra_body["reasoning_effort"] = "max"
-                    else:
-                        extra_body["reasoning_effort"] = "high"
-
-        # 本地 qwen3 / Sakura 兼容源沿用 /no_think 兜底语义，避免破坏旧接口行为。
-        elif __class__.RE_QWEN3.search(model) is not None:
-            if thinking_level == ThinkingLevel.OFF and len(messages) > 0:
-                if "/no_think" not in messages[-1].get("content", ""):
-                    messages[-1]["content"] = messages[-1].get('content') + "\n" + "/no_think"
+        extra_body = apply_openai_thinking(
+            {},
+            messages,
+            model = model,
+            api_url = api_url,
+            thinking_level = thinking_level,
+            thinking_param = self.platform.get("thinking_param"),
+            is_index_translate = is_index_translate,
+            only_user_no_think = False,
+        )
 
         if extra_body != {}:
             args["extra_body"] = extra_body
@@ -1603,11 +1574,11 @@ class TaskRequester(Base):
                     stream.close()
                     return True, None, None, None, None
 
-                if not chunk.choices and hasattr(chunk, 'usage') and chunk.usage is not None:
-                    # 最终的 usage 块（无 choices）
-                    input_tokens = getattr(chunk.usage, 'prompt_tokens', 0) or 0
-                    output_tokens = getattr(chunk.usage, 'completion_tokens', 0) or 0
-                    continue
+                usage = getattr(chunk, 'usage', None)
+                if usage is not None:
+                    # 兼容空 choices 尾包或随最后一个 choices chunk 返回的 usage。
+                    input_tokens = getattr(usage, 'prompt_tokens', 0) or input_tokens
+                    output_tokens = getattr(usage, 'completion_tokens', 0) or output_tokens
 
                 if not chunk.choices:
                     continue
@@ -1618,9 +1589,9 @@ class TaskRequester(Base):
                 if delta is None:
                     continue
 
-                # reasoning_content（思考内容）
-                reasoning = getattr(delta, 'reasoning_content', None)
-                if isinstance(reasoning, str) and reasoning:
+                # reasoning_content / reasoning（思考内容；Ollama/OpenRouter 使用 reasoning）
+                reasoning = extract_openai_reasoning(delta)
+                if reasoning:
                     self._note_first_token()
                     response_think_parts.append(reasoning)
                     LiveActivity.append('think', reasoning)

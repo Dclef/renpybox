@@ -45,6 +45,15 @@ class PlatformWrite(BaseModel):
     api_url: str | None = Field(default = None, max_length = 2048)
     model: str | None = Field(default = None, max_length = 256)
     thinking_level: Literal["OFF", "LOW", "MEDIUM", "HIGH", "MAX"] | None = None
+    thinking_param: Literal[
+        "auto",
+        "reasoning_effort",
+        "reasoning",
+        "enable_thinking",
+        "chat_template_kwargs",
+        "thinking",
+        "none",
+    ] | None = None
     api_keys: list[str] | None = Field(default = None, max_length = 100)
     top_p: float | None = Field(default = None, ge = 0, le = 1)
     temperature: float | None = Field(default = None, ge = 0, le = 2)

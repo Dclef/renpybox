@@ -20,6 +20,15 @@ from base.VersionManager import VersionManager
 from module.Agent.AgentImage import AgentImage
 from module.Agent.types import AgentRequestResult, AgentToolCall, ToolDef, ToolResult
 from module.Config import Config
+from module.Engine.OpenAIThinking import (
+    RE_DOUBAO as _OPENAI_RE_DOUBAO,
+    RE_GPT5 as _OPENAI_RE_GPT5,
+    RE_QWEN3 as _OPENAI_RE_QWEN3,
+    RE_QWEN3_5 as _OPENAI_RE_QWEN3_5,
+    RE_THINKING as _OPENAI_RE_THINKING,
+    apply_openai_thinking,
+    extract_openai_reasoning,
+)
 from module.Localizer.Localizer import Localizer
 
 
@@ -143,17 +152,11 @@ class AgentRequester:
     )
     RE_SECRET = re.compile(r"sk-[A-Za-z0-9_-]{6,}")
     RE_O_SERIES = re.compile(r"o\d(?:$|-)", re.IGNORECASE)
-    RE_GPT5 = re.compile(r"gpt-5", re.IGNORECASE)
-    RE_QWEN3_5 = re.compile(r"qwen3(?:\.|-)?5", re.IGNORECASE)
-    RE_QWEN3 = re.compile(r"qwen3", re.IGNORECASE)
-    RE_DOUBAO = (
-        re.compile(r"doubao-seed-1(?:\.|-)6", re.IGNORECASE),
-        re.compile(r"doubao-seed-1(?:\.|-)8", re.IGNORECASE),
-        re.compile(r"doubao-seed-2(?:\.|-)0", re.IGNORECASE),
-    )
-    RE_THINKING = tuple(
-        re.compile(name, re.IGNORECASE) for name in ("glm", "kimi", "deepseek")
-    )
+    RE_GPT5 = _OPENAI_RE_GPT5
+    RE_QWEN3_5 = _OPENAI_RE_QWEN3_5
+    RE_QWEN3 = _OPENAI_RE_QWEN3
+    RE_DOUBAO = _OPENAI_RE_DOUBAO
+    RE_THINKING = _OPENAI_RE_THINKING
     RE_CLAUDE = tuple(
         re.compile(name, re.IGNORECASE)
         for name in ("claude-3-7-sonnet", "claude-opus-4-0", "claude-sonnet-4-0")
@@ -1079,30 +1082,17 @@ class AgentRequester:
     def _apply_openai_thinking(self, payload: dict[str, Any], messages: list[dict[str, Any]]) -> None:
         """按 OpenAI 兼容模型的约定写入思考控制参数。"""
         model = str(self.platform.get("model") or "")
-        level = self.thinking_level
-        extra_body = dict(payload.get("extra_body") or {})
-
-        if self.RE_GPT5.search(model):
-            extra_body["reasoning_effort"] = "none" if level == "OFF" else level.lower()
-        elif self.RE_QWEN3_5.search(model):
-            extra_body["enable_thinking"] = level != "OFF"
-        elif any(pattern.search(model) for pattern in self.RE_DOUBAO):
-            extra_body["reasoning_effort"] = "minimal" if level == "OFF" else level.lower()
-        elif any(pattern.search(model) for pattern in self.RE_THINKING):
-            if level == "OFF":
-                extra_body["thinking"] = {"type": "disabled"}
-            else:
-                extra_body["thinking"] = {"type": "enabled"}
-                if "deepseek" in model.casefold():
-                    extra_body["reasoning_effort"] = (
-                        "low" if level == "LOW" else "max" if level == "MAX" else "high"
-                    )
-        elif self.RE_QWEN3.search(model) and level == "OFF" and messages:
-            # 旧版 Qwen 兼容端点没有 thinking 字段时，用提示后缀关闭思考。
-            last = messages[-1]
-            if last.get("role") == "user" and isinstance(last.get("content"), str):
-                if "/no_think" not in last["content"]:
-                    last["content"] = last["content"].rstrip() + "\n/no_think"
+        api_url = str(self.platform.get("api_url") or "")
+        extra_body = apply_openai_thinking(
+            dict(payload.get("extra_body") or {}),
+            messages,
+            model=model,
+            api_url=api_url,
+            thinking_level=self.thinking_level,
+            thinking_param=self.platform.get("thinking_param"),
+            is_index_translate=False,
+            only_user_no_think=True,
+        )
 
         if extra_body:
             payload["extra_body"] = extra_body
@@ -1208,7 +1198,7 @@ class AgentRequester:
         if self._openai_hit_length(response):
             return self._truncation_failure()
         text = str(self._value(message, "content", "") or "")
-        reasoning = str(self._value(message, "reasoning_content", "") or "")
+        reasoning = extract_openai_reasoning(message)
         if text or reasoning or calls:
             self._note_first_token()
         return AgentRequestResult(
@@ -1259,8 +1249,8 @@ class AgentRequester:
                 if isinstance(content, str) and content:
                     texts.append(content)
                     self._emit_text(callback, content)
-                thought = self._value(delta, "reasoning_content", "")
-                if isinstance(thought, str) and thought:
+                thought = extract_openai_reasoning(delta)
+                if thought:
                     reasoning.append(thought)
                     self._emit_text(reasoning_callback, thought)
                 tool_deltas = self._value(delta, "tool_calls", []) or []

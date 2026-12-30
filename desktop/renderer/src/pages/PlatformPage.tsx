@@ -28,6 +28,7 @@ interface PlatformEntry {
   api_url?: string;
   api_format?: string;
   thinking?: { level?: string } | boolean;
+  thinking_param?: string;
   [key: string]: unknown;
 }
 
@@ -39,6 +40,7 @@ interface Editor {
   api_url: string;
   model: string;
   thinking_level: string;
+  thinking_param: string;
   keys: string;
   clearKeys: boolean;
   top_p: number;
@@ -67,12 +69,26 @@ const GROUPS = [
   { key: 'custom', title: '自定义接口', description: '兼容 OpenAI 等协议', icon: Settings },
 ];
 const FORMATS = ['OpenAI', 'Google', 'Anthropic', 'SakuraLLM', 'IndexTranslate', 'GoogleFree', 'Bing'];
+const THINKING_PARAM_VALUES = new Set([
+  'auto',
+  'reasoning_effort',
+  'reasoning',
+  'enable_thinking',
+  'chat_template_kwargs',
+  'thinking',
+  'none',
+]);
 const PARAMETERS = [
   { key: 'top_p', label: 'Top P', min: 0, max: 1 },
   { key: 'temperature', label: '温度', min: 0, max: 2 },
   { key: 'presence_penalty', label: '存在惩罚', min: -2, max: 2 },
   { key: 'frequency_penalty', label: '频率惩罚', min: -2, max: 2 },
 ] as const;
+
+function normalizeThinkingParam(value: unknown): string {
+  const normalized = String(value ?? 'auto').trim().toLowerCase();
+  return THINKING_PARAM_VALUES.has(normalized) ? normalized : 'auto';
+}
 
 function inferGroup(platform: PlatformEntry): string {
   if (GROUPS.some((group) => group.key === platform.group)) return String(platform.group);
@@ -96,6 +112,7 @@ function makeEditor(platform?: PlatformEntry): Editor {
     api_url: String(platform?.api_url ?? ''),
     model: String(platform?.model ?? ''),
     thinking_level: typeof platform?.thinking === 'object' ? platform.thinking.level ?? 'OFF' : platform?.thinking ? 'HIGH' : 'OFF',
+    thinking_param: normalizeThinkingParam(platform?.thinking_param),
     keys: '',
     clearKeys: false,
     top_p: Number(platform?.top_p ?? 0.95),
@@ -315,7 +332,13 @@ export function PlatformPage(props: { state: AppState; onDirtyChange?: (dirty: b
     if (!editor || !editor.name.trim()) return;
     const { id, keys, clearKeys, ...fields } = editor;
     const payload: Record<string, unknown> = Object.fromEntries(
-      Object.entries(fields).filter(([key, value]) => id === null || value !== original?.[key as keyof Editor]),
+      Object.entries(fields).filter(([key, value]) => {
+        if (key === 'thinking_param') {
+          if (editor.api_format !== 'OpenAI') return false;
+          return id === null ? value !== 'auto' : value !== original?.thinking_param;
+        }
+        return id === null || value !== original?.[key as keyof Editor];
+      }),
     );
     if (clearKeys) payload.api_keys = [];
     else if (keys.trim()) payload.api_keys = keys.split(/\r?\n/).map((key) => key.trim()).filter(Boolean);
@@ -677,6 +700,28 @@ export function PlatformPage(props: { state: AppState; onDirtyChange?: (dirty: b
                   onChange={(value) => setEditor({ ...editor, thinking_level: value })}
                 />
               </Form.Item>
+            ) : null}
+            {editor.api_format === 'OpenAI' ? (
+              <>
+                <Form.Item label={t('platform_thinking_param')} style={{ marginBottom: 0 }}>
+                  <Select
+                    aria-label={t('platform_thinking_param')}
+                    allowClear={false}
+                    value={editor.thinking_param}
+                    options={[
+                      { value: 'auto', label: t('platform_thinking_param_auto') },
+                      { value: 'reasoning_effort', label: t('platform_thinking_param_reasoning_effort') },
+                      { value: 'reasoning', label: t('platform_thinking_param_reasoning') },
+                      { value: 'enable_thinking', label: t('platform_thinking_param_enable_thinking') },
+                      { value: 'chat_template_kwargs', label: t('platform_thinking_param_chat_template_kwargs') },
+                      { value: 'thinking', label: t('platform_thinking_param_thinking') },
+                      { value: 'none', label: t('platform_thinking_param_none') },
+                    ]}
+                    onChange={(value) => setEditor({ ...editor, thinking_param: value })}
+                  />
+                </Form.Item>
+                <p className="rb-platform-help">{t('platform_thinking_param_help')}</p>
+              </>
             ) : null}
 
             {!machine ? (

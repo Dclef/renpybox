@@ -949,3 +949,91 @@ def test_agent_google_stream_records_status_after_lazy_iteration(monkeypatch) ->
     assert trace.http_status == 200
     assert trace.ttft_ms is not None and trace.ttft_ms >= 0
     get_llm_trace_store().clear()
+
+
+def test_agent_ollama_qwen35_uses_reasoning_effort() -> None:
+    requester = _requester()
+    requester.platform["api_url"] = "http://127.0.0.1:11434/v1"
+    requester.platform["model"] = "qwen3.5:9b"
+
+    requester.thinking_level = "OFF"
+    off_payload: dict = {}
+    requester._apply_openai_thinking(off_payload, [{"role": "user", "content": "hi"}])
+    assert off_payload["extra_body"] == {"reasoning_effort": "none"}
+
+    requester.thinking_level = "HIGH"
+    on_payload: dict = {}
+    requester._apply_openai_thinking(on_payload, [{"role": "user", "content": "hi"}])
+    assert on_payload["extra_body"] == {"reasoning_effort": "high"}
+
+
+def test_agent_openai_thinking_param_override() -> None:
+    requester = _requester()
+    requester.platform["model"] = "custom-local-model"
+    requester.platform["thinking_param"] = "reasoning"
+    requester.thinking_level = "OFF"
+    payload: dict = {}
+
+    requester._apply_openai_thinking(payload, [{"role": "user", "content": "hi"}])
+    assert payload["extra_body"] == {"reasoning": {"effort": "none"}}
+
+    requester.platform["thinking_param"] = "none"
+    requester.platform["api_url"] = "http://127.0.0.1:11434/v1"
+    none_payload: dict = {}
+    requester._apply_openai_thinking(none_payload, [{"role": "user", "content": "hi"}])
+    assert "extra_body" not in none_payload
+
+
+def test_agent_openai_reads_reasoning_field_nonstream_and_stream(monkeypatch) -> None:
+    requester = _requester()
+    nonstream_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="完成", reasoning="思考内容", tool_calls=[]),
+                    )],
+                    usage=None,
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: nonstream_client)
+
+    nonstream_result = requester.request_tools([{"role": "user", "content": "hi"}], [])
+    assert nonstream_result.success is True
+    assert nonstream_result.reasoning == "思考内容"
+
+    stream_chunks = (
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="", reasoning="流式思考", tool_calls=[]))],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="回复", reasoning="", tool_calls=[]))],
+            usage=None,
+        ),
+    )
+
+    class Stream:
+        def __iter__(self):
+            return iter(stream_chunks)
+
+        def close(self) -> None:
+            return None
+
+    stream_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kwargs: Stream())),
+    )
+    monkeypatch.setattr(requester, "_get_client", lambda: stream_client)
+    seen_reasoning: list[str] = []
+
+    stream_result = requester.request_tools(
+        [{"role": "user", "content": "hi"}],
+        [],
+        on_reasoning_delta=seen_reasoning.append,
+    )
+    assert stream_result.success is True
+    assert stream_result.text == "回复"
+    assert stream_result.reasoning == "流式思考"
+    assert seen_reasoning == ["流式思考"]
