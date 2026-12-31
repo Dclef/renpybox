@@ -843,8 +843,8 @@ def retranslate_rows(request: Request, body: SelectionRequest) -> dict:
         except Exception as exc:
             task["error"] = str(getattr(exc, "detail", exc))
         finally:
-            engine.end_single_task()
             task["state"] = terminal
+            engine.end_single_task()
     try:
         threading.Thread(target=run, name="PROOFREADING_RETRANSLATE", daemon=True).start()
     except Exception:

@@ -379,8 +379,9 @@ def test_locate_and_retranslate_reuse_old_engine_safely(tmp_path, monkeypatch):
     deadline = time.time() + 5
     state = {"state": "", "updated": 0}
     while time.time() < deadline:
+        idle = not engine.has_single_tasks()
         state = client.get("/api/proofreading/retranslate").json()
-        if not engine.has_single_tasks():
+        if idle and state["state"] not in ("RUNNING", "CANCELLING"):
             break
         time.sleep(0.01)
     assert state["state"] == "CANCELLED" and state["updated"] == 1, state
