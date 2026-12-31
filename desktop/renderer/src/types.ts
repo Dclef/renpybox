@@ -625,7 +625,53 @@ export interface StudioScaffoldResponse {
   ok: boolean;
   project_root: string;
   game_dir: string;
-  files: string[];
+  files?: string[];
+  created_files?: string[];
   bound: boolean;
 }
+
+export type StudioAiMode = 'continue' | 'branch' | 'polish' | 'fix_lint';
+
+export interface StudioAiPlatform {
+  id: number;
+  name: string;
+  api_format: string;
+  model: string;
+  active: boolean;
+}
+
+export interface StudioAiAssistResponse {
+  ok: boolean;
+  mode: StudioAiMode;
+  code: string;
+  raw: string;
+  thinking: string;
+  model: string;
+  platform_id: number;
+  platform_name: string;
+  elapsed_s: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface StudioPrepareTlResponse {
+  ok: boolean;
+  language: string;
+  bound_for_translation: boolean;
+  tl_dir: string;
+  file_count: number;
+  files: string[];
+  method: string;
+  output: string;
+  message: string;
+}
+
+export type StudioDistributePackage = 'pc' | 'win' | 'mac' | 'market' | 'web' | 'all';
+
+export interface StudioDistributeResponse {
+  ok: boolean;
+  job: JobSnapshot;
+  destination: string;
+}
+
 

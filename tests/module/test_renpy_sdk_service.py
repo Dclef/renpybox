@@ -190,3 +190,47 @@ def test_create_project_scaffold_is_valid_renpy_and_blueprint_scannable(tmp_path
     # 默认禁止覆盖已有剧本
     with pytest.raises(FileExistsError):
         RenpySdkService.create_project_scaffold(target, title="Overwrite Blocked")
+
+
+def test_build_translate_and_distribute_commands(tmp_path: Path) -> None:
+    sdk = _make_fake_sdk(tmp_path)
+    (sdk / "launcher").mkdir(exist_ok=True)
+    project = tmp_path / "DistGame"
+    (project / "game").mkdir(parents=True)
+
+    sdk_info = RenpySdkService.inspect_sdk(sdk)
+    runtime = RenpySdkService.resolve_runtime(project, sdk_root=sdk, prefer_sdk=True)
+
+    # 官方 translate 命令
+    tr_cmd = RenpySdkService.build_translate_command(runtime, "english")
+    assert tr_cmd[-2:] == ["translate", "english"]
+    assert str(project.resolve()) in tr_cmd
+
+    with pytest.raises(ValueError):
+        RenpySdkService.build_translate_command(runtime, "../bad")
+
+    # 官方 distribute 命令（指定包类型 & 默认目录）
+    dist_cmd, dest = RenpySdkService.build_distribute_command(
+        sdk_info,
+        project,
+        packages=("pc", "web", "pc"),
+    )
+    assert "distribute" in dist_cmd
+    assert dist_cmd.count("--package") == 2
+    assert "pc" in dist_cmd and "web" in dist_cmd
+    assert dest == (project.parent / "DistGame-dists").resolve()
+
+    # all 不重复传 --package
+    all_cmd, _ = RenpySdkService.build_distribute_command(
+        sdk_info,
+        project,
+        packages=("all",),
+        destination=tmp_path / "custom-out",
+    )
+    assert "--package" not in all_cmd
+    assert str((tmp_path / "custom-out").resolve()) in all_cmd
+
+    # 非法包类型拦截
+    with pytest.raises(ValueError):
+        RenpySdkService.build_distribute_command(sdk_info, project, packages=("invalid_pkg",))
+

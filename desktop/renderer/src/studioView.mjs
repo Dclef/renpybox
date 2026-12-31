@@ -230,3 +230,280 @@ export function formatFileSize(bytes) {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+// ---------- 实时舞台预览引擎（纯函数） ----------
+
+const NAMED_STAGE_COLORS = {
+  black: '#101216',
+  white: '#f4f4f5',
+  gray: '#52525b',
+  grey: '#52525b',
+};
+
+const NON_SAY_KEYWORDS = new Set([
+  'label', 'jump', 'call', 'return', 'menu', 'scene', 'show', 'hide',
+  'play', 'stop', 'queue', 'pause', 'with', 'if', 'elif', 'else', 'pass',
+  'define', 'default', 'init', 'python', 'screen', 'image', 'transform',
+  'style', 'window', 'voice', 'nvl', 'translate', 'old', 'new', 'while',
+  'for', 'try', 'except', 'finally', 'import', 'from', 'class', 'def',
+]);
+
+const RE_INLINE_CHAR = /^[ \t]*define[ \t]+(?:\d+[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*Character\((.*)\)[ \t]*$/;
+const RE_INLINE_CHAR_NAME = /^\s*(?:_\(\s*)?(["'])(.*?)\1/;
+const RE_INLINE_CHAR_COLOR = /\bcolor\s*=\s*(["'])(#[0-9a-fA-F]{3,8})\1/;
+const RE_SCENE = /^[ \t]*scene[ \t]+(.+?)(?:[ \t]+with[ \t]+([A-Za-z0-9_().]+))?[ \t]*:?[ \t]*$/;
+const RE_SHOW = /^[ \t]*show[ \t]+(.+?)(?:[ \t]+with[ \t]+([A-Za-z0-9_().]+))?[ \t]*:?[ \t]*$/;
+const RE_HIDE = /^[ \t]*hide[ \t]+([A-Za-z0-9_-]+)/;
+const RE_PLAY_MUSIC = /^[ \t]*play[ \t]+music[ \t]+["']([^"']+)["']/;
+const RE_STOP_MUSIC = /^[ \t]*stop[ \t]+music\b/;
+const RE_MENU = /^([ \t]*)menu(?:\s+[A-Za-z0-9_]+)?[ \t]*:/;
+const RE_CHOICE = /^([ \t]*)["']((?:\\.|[^"'\\])*)["'](?:\s+if\b[^:]*)?[ \t]*:/;
+const RE_SPEAKER_SAY = /^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]+(?:[A-Za-z0-9_@]+[ \t]+)*"((?:\\.|[^"\\])*)"/;
+const RE_NARRATOR_SAY = /^[ \t]*"((?:\\.|[^"\\])*)"/;
+
+/**
+ * 清理 Ren'Py 对白中的文本标签与转义序列，用于舞台预览展示。
+ */
+export function stripRenpyTextTags(text) {
+  return String(text || '')
+    .replace(/\\"/g, '"')
+    .replace(/\\n/g, '\n')
+    .replace(/\{\{/g, '\u0000LBRACE\u0000')
+    .replace(/\[\[/g, '\u0000LBRACK\u0000')
+    .replace(/\{[^}]*\}/g, '')
+    .replace(/\u0000LBRACE\u0000/g, '{')
+    .replace(/\u0000LBRACK\u0000/g, '[')
+    .trim();
+}
+
+function normalizeTagKey(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * 将 Ren'Py 图像 tag 匹配到工程中的图片素材（支持空格/下划线互换及前缀回退）。
+ */
+export function resolveImageAsset(tag, images) {
+  if (!tag || !Array.isArray(images) || images.length === 0) return null;
+  const target = normalizeTagKey(tag);
+  if (!target) return null;
+  const targetUnderscore = target.replace(/\s+/g, '_');
+
+  for (const img of images) {
+    if (!img) continue;
+    const imgTag = normalizeTagKey(img.tag || String(img.name || '').replace(/\.[^.]+$/, ''));
+    if (imgTag === target || imgTag.replace(/\s+/g, '_') === targetUnderscore) {
+      return img;
+    }
+  }
+  const firstToken = target.split(' ')[0];
+  if (firstToken) {
+    for (const img of images) {
+      if (!img) continue;
+      const imgTag = normalizeTagKey(img.tag || String(img.name || '').replace(/\.[^.]+$/, ''));
+      if (imgTag === firstToken || imgTag.startsWith(`${firstToken} `)) {
+        return img;
+      }
+    }
+  }
+  return null;
+}
+
+function parsePositionFromClause(clause) {
+  const match = /\bat\s+([A-Za-z0-9_]+)/i.exec(clause);
+  if (!match) return null;
+  const pos = match[1].toLowerCase();
+  if (pos.includes('left')) return 'left';
+  if (pos.includes('right')) return 'right';
+  return 'center';
+}
+
+function extractImageTagFromClause(clause) {
+  return String(clause || '')
+    .split(/\s+(?:at|as|behind|onlayer|zorder|with)\b/i)[0]
+    .replace(/:$/, '')
+    .trim();
+}
+
+function resolveStageColor(tag) {
+  const clean = String(tag || '').trim().toLowerCase();
+  if (NAMED_STAGE_COLORS[clean]) return NAMED_STAGE_COLORS[clean];
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(clean)) return clean;
+  return null;
+}
+
+/**
+ * 依据当前脚本文本与光标所在行，模拟 Ren'Py 实时舞台状态（背景、立绘位置、BGM、对白与分支选项）。
+ */
+export function computeStagePreviewState(scriptContent, cursorLine, characters = [], assets = null) {
+  const text = typeof scriptContent === 'string' ? scriptContent : '';
+  const lines = text.split(/\r?\n/);
+  const clampedLine = Math.max(1, Math.min(lines.length || 1, Math.floor(Number(cursorLine) || 1)));
+  const images = Array.isArray(assets?.images) ? assets.images : [];
+
+  // 合并工程角色表与当前脚本内临时定义
+  const charMap = new Map();
+  if (Array.isArray(characters)) {
+    for (const ch of characters) {
+      if (ch && ch.var) {
+        charMap.set(ch.var, { name: ch.name || ch.var, color: ch.color || '' });
+      }
+    }
+  }
+  for (const line of lines) {
+    const m = RE_INLINE_CHAR.exec(line);
+    if (!m) continue;
+    const varName = m[1];
+    if (charMap.has(varName)) continue;
+    const args = m[2];
+    const nameMatch = RE_INLINE_CHAR_NAME.exec(args);
+    const colorMatch = RE_INLINE_CHAR_COLOR.exec(args);
+    charMap.set(varName, {
+      name: nameMatch ? nameMatch[2] : varName,
+      color: colorMatch ? colorMatch[2] : '',
+    });
+  }
+
+  const labels = parseLabelsFromText(text);
+  const activeLabel = findActiveLabelAtLine(labels, clampedLine);
+  const startLine = activeLabel ? activeLabel.line : 1;
+
+  let background = null;
+  const spriteMap = new Map();
+  let music = null;
+  let dialogue = null;
+  let transition = null;
+  let activeMenuStart = -1;
+  let activeMenuIndent = -1;
+
+  for (let lineNo = startLine; lineNo <= clampedLine; lineNo += 1) {
+    const rawLine = lines[lineNo - 1] ?? '';
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (activeMenuStart !== -1 && indent <= activeMenuIndent && lineNo > activeMenuStart) {
+      activeMenuStart = -1;
+      activeMenuIndent = -1;
+    }
+
+    const menuMatch = RE_MENU.exec(rawLine);
+    if (menuMatch) {
+      activeMenuStart = lineNo;
+      activeMenuIndent = menuMatch[1].length;
+      continue;
+    }
+
+    const sceneMatch = RE_SCENE.exec(rawLine);
+    if (sceneMatch) {
+      const tag = extractImageTagFromClause(sceneMatch[1]);
+      const img = resolveImageAsset(tag, images);
+      const color = img ? null : resolveStageColor(tag);
+      background = tag ? { tag, imagePath: img ? img.path : null, color } : null;
+      spriteMap.clear();
+      if (sceneMatch[2]) transition = sceneMatch[2];
+      continue;
+    }
+
+    const showMatch = RE_SHOW.exec(rawLine);
+    if (showMatch) {
+      const clause = showMatch[1];
+      const tag = extractImageTagFromClause(clause);
+      if (tag) {
+        const baseTag = tag.split(/\s+/)[0].toLowerCase();
+        const prev = spriteMap.get(baseTag);
+        const explicitPos = parsePositionFromClause(clause);
+        const position = explicitPos || prev?.position || 'center';
+        const img = resolveImageAsset(tag, images);
+        spriteMap.set(baseTag, {
+          baseTag,
+          tag,
+          position,
+          imagePath: img ? img.path : null,
+        });
+      }
+      if (showMatch[2]) transition = showMatch[2];
+      continue;
+    }
+
+    const hideMatch = RE_HIDE.exec(rawLine);
+    if (hideMatch) {
+      spriteMap.delete(hideMatch[1].toLowerCase());
+      continue;
+    }
+
+    const playMatch = RE_PLAY_MUSIC.exec(rawLine);
+    if (playMatch) {
+      music = playMatch[1];
+      continue;
+    }
+
+    if (RE_STOP_MUSIC.test(rawLine)) {
+      music = null;
+      continue;
+    }
+
+    // 分支选项标题本身不算旁白对白
+    if (activeMenuStart !== -1 && RE_CHOICE.test(rawLine)) {
+      continue;
+    }
+
+    const speakerMatch = RE_SPEAKER_SAY.exec(rawLine);
+    if (speakerMatch && !NON_SAY_KEYWORDS.has(speakerMatch[1].toLowerCase())) {
+      const speakerVar = speakerMatch[1];
+      const info = charMap.get(speakerVar);
+      dialogue = {
+        speakerVar,
+        speakerName: info ? info.name : speakerVar,
+        speakerColor: info ? info.color : '',
+        text: stripRenpyTextTags(speakerMatch[2]),
+      };
+      continue;
+    }
+
+    const narratorMatch = RE_NARRATOR_SAY.exec(rawLine);
+    if (narratorMatch) {
+      dialogue = {
+        speakerVar: null,
+        speakerName: null,
+        speakerColor: null,
+        text: stripRenpyTextTags(narratorMatch[1]),
+      };
+    }
+  }
+
+  // 若光标正位于某个 menu: 块中，向前扫描出该 menu 的全部选项，方便实时预览按钮效果
+  const choices = [];
+  if (activeMenuStart !== -1) {
+    let choiceIndent = -1;
+    for (let i = activeMenuStart; i < lines.length; i += 1) {
+      const rawLine = lines[i] ?? '';
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const indent = rawLine.length - rawLine.trimStart().length;
+      if (indent <= activeMenuIndent) break;
+      const m = RE_CHOICE.exec(rawLine);
+      if (m) {
+        if (choiceIndent === -1) choiceIndent = indent;
+        if (indent === choiceIndent) {
+          choices.push(stripRenpyTextTags(m[2]));
+        }
+      }
+    }
+  }
+
+  return {
+    activeLabel: activeLabel ? activeLabel.id : null,
+    background,
+    sprites: Array.from(spriteMap.values()),
+    music,
+    dialogue,
+    choices,
+    transition,
+  };
+}
+

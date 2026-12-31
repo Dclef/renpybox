@@ -6,17 +6,26 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.jobs import Job
 from api.routes.story_blueprint import invalidate_scan_cache
 from module.Cache.CacheManager import CacheManager
+from module.Extract.UnifiedExtractor import UnifiedExtractor
 from module.Project.ProjectStore import ProjectStore, ensure_output_folder, resolve_target_language
 from module.Renpy.ProjectPaths import RenpyProjectPaths
 from module.Renpy.SdkService import RenpySdkService
+from module.Renpy.StudioAiService import (
+    AssistMode,
+    StudioAiError,
+    StudioAiService,
+    list_llm_platforms,
+)
 from module.Renpy.StudioService import (
     StudioConflictError,
     StudioPathError,
@@ -72,6 +81,34 @@ class StudioScaffoldBody(BaseModel):
     accent_color: str = "#6ea8fe"
     overwrite: bool = False
     bind_project: bool = True
+
+
+class StudioAiAssistBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: AssistMode = "continue"
+    script_path: str = Field(min_length=1, max_length=300)
+    script_content: str = ""
+    cursor_line: int = Field(default=1, ge=1)
+    selection: str = ""
+    instruction: str = Field(default="", max_length=2000)
+    lint_issues: list[dict[str, Any]] = Field(default_factory=list)
+    platform_id: int | None = None
+
+
+class StudioPrepareTlBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    language: str = Field(default="english", min_length=1, max_length=64)
+    use_official: bool = True
+    bind_for_translation: bool = True
+
+
+class StudioDistributeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    packages: list[Literal["pc", "win", "mac", "market", "web", "all"]] = Field(
+        default_factory=lambda: ["pc"]
+    )
+    destination: str = ""
+    sdk_path: str = ""
 
 
 def _require_project(request: Request) -> tuple[RenpyProjectPaths, str]:
@@ -276,3 +313,185 @@ def create_studio_project(request: Request, body: StudioScaffoldBody) -> dict[st
 
     invalidate_scan_cache()
     return {**created, "bound": bound}
+
+
+@router.get("/ai/platforms")
+def read_studio_ai_platforms(request: Request) -> dict[str, Any]:
+    """列出当前可用于创作工作台 AI 助手的大语言模型接口。"""
+    with CacheManager.LOCK:
+        config = request.app.state.config
+        platforms = list_llm_platforms(config)
+    return {"ok": True, "platforms": platforms}
+
+
+@router.post("/ai/assist")
+async def run_studio_ai_assist(request: Request, body: StudioAiAssistBody) -> dict[str, Any]:
+    """调用当前配置的 LLM 接口续写对白、生成分支、润色文风或修复 Lint 报错。"""
+    paths, _ = _require_project(request)
+    characters = StudioService.list_characters(paths.game_dir)
+    assets = StudioService.list_assets(paths.game_dir)
+    with CacheManager.LOCK:
+        config = request.app.state.config
+
+    try:
+        return await asyncio.to_thread(
+            StudioAiService.run_assist,
+            config,
+            mode=body.mode,
+            script_path=body.script_path,
+            script_content=body.script_content,
+            cursor_line=body.cursor_line,
+            selection=body.selection,
+            instruction=body.instruction,
+            characters=characters,
+            assets=assets,
+            lint_issues=body.lint_issues,
+            platform_id=body.platform_id,
+        )
+    except StudioAiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/pipeline/prepare-tl")
+async def prepare_studio_tl_pipeline(request: Request, body: StudioPrepareTlBody) -> dict[str, Any]:
+    """从创作工程一键抽取 ``game/tl/<language>/``，并绑定输入/输出路径以便直接进入翻译流程。"""
+    paths, sdk_path = _require_project(request)
+    lang = str(body.language or "").strip()
+    target_paths = RenpyProjectPaths.from_path(paths.project_root, lang)
+    if target_paths is None or target_paths.language != lang:
+        raise HTTPException(status_code=400, detail=f"非法的目标语言目录名: {lang!r}")
+
+    def _run_extract() -> dict[str, Any]:
+        method = "custom"
+        output = ""
+        message = ""
+        runtime = RenpySdkService.resolve_runtime(paths.project_root, sdk_root=sdk_path or None)
+        if body.use_official and runtime.runnable:
+            sdk_res = RenpySdkService.run_translate(
+                paths.project_root,
+                lang,
+                sdk_root=sdk_path or None,
+                prefer_sdk=True,
+            )
+            output = sdk_res.output
+            if sdk_res.ok:
+                method = f"official ({sdk_res.runtime_source})"
+                message = "已通过 Ren'Py 官方命令生成 tl 模板"
+            else:
+                message = sdk_res.error or "官方抽取未成功，已自动回退到内置解析抽取"
+
+        tl_dir = target_paths.tl_language_dir
+        tl_dir.mkdir(parents=True, exist_ok=True)
+        existing_rpy = sorted(p for p in tl_dir.rglob("*.rpy") if p.is_file())
+        if not existing_rpy:
+            extractor = UnifiedExtractor()
+            res = extractor.extract_regular(paths.project_root, lang, use_official=False)
+            method = "unified_extractor"
+            message = res.message or message or "已通过内置解析器抽取可翻译文本"
+            existing_rpy = sorted(p for p in tl_dir.rglob("*.rpy") if p.is_file())
+
+        return {
+            "tl_dir": str(tl_dir),
+            "file_count": len(existing_rpy),
+            "files": [p.relative_to(tl_dir).as_posix() for p in existing_rpy[:50]],
+            "method": method,
+            "output": output,
+            "message": message,
+        }
+
+    extracted = await asyncio.to_thread(_run_extract)
+
+    if body.bind_for_translation:
+        with CacheManager.LOCK:
+            config = request.app.state.config
+            ProjectStore.get().apply_resolved(
+                config,
+                target_paths,
+                mutate=lambda cfg: setattr(cfg, "target_language", resolve_target_language(cfg, target_paths)),
+                persist=True,
+            )
+        ensure_output_folder(target_paths)
+
+    invalidate_scan_cache()
+    return {
+        "ok": True,
+        "language": lang,
+        "bound_for_translation": body.bind_for_translation,
+        **extracted,
+    }
+
+
+@router.post("/distribute")
+async def start_studio_distribute(request: Request, body: StudioDistributeBody) -> dict[str, Any]:
+    """通过后台 Job 启动 Ren'Py SDK 分发打包（PC / Windows / macOS / Web 等）。"""
+    paths, configured_sdk = _require_project(request)
+    sdk_path = str(body.sdk_path or configured_sdk or "").strip()
+    sdk_info = RenpySdkService.inspect_sdk(sdk_path)
+    try:
+        _, dest_dir = RenpySdkService.build_distribute_command(
+            sdk_info,
+            paths.project_root,
+            packages=body.packages,
+            destination=body.destination or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    jobs = request.app.state.jobs
+    job = jobs.create("studio_distribute", total=100, cooperative_cancel=True)
+    logs: list[str] = []
+    job.result = {
+        "destination": str(dest_dir),
+        "packages": list(body.packages),
+        "logs": logs,
+        "artifacts": [],
+    }
+
+    async def _worker(current_job: Job) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+
+        def _checkpoint() -> None:
+            if current_job.cancel_event.is_set():
+                raise asyncio.CancelledError("用户取消了打包分发任务")
+
+        def _on_line(line: str) -> None:
+            logs.append(line)
+            if len(logs) > 200:
+                del logs[:-200]
+            done = min(90, 10 + len(logs) * 2)
+            loop.call_soon_threadsafe(jobs.progress, current_job.id, done, 100)
+
+        jobs.progress(current_job.id, 10, 100)
+        res = await asyncio.to_thread(
+            RenpySdkService.run_distribute,
+            paths.project_root,
+            sdk_root=sdk_info.sdk_root,
+            packages=body.packages,
+            destination=dest_dir,
+            checkpoint=_checkpoint,
+            on_line=_on_line,
+        )
+        artifacts = sorted(
+            p.name for p in dest_dir.iterdir() if p.is_file()
+        ) if dest_dir.is_dir() else []
+        payload = {
+            "ok": res.ok,
+            "destination": str(dest_dir),
+            "packages": list(body.packages),
+            "returncode": res.returncode,
+            "logs": logs[-200:],
+            "output": res.output,
+            "artifacts": artifacts,
+        }
+        if not res.ok:
+            raise RuntimeError(res.error or f"Ren'Py 分发打包失败（退出码 {res.returncode}）")
+        jobs.progress(current_job.id, 100, 100)
+        return payload
+
+    asyncio.create_task(jobs.run(job.id, _worker))
+    return {
+        "ok": True,
+        "job": job.snapshot(),
+        "destination": str(dest_dir),
+    }
+

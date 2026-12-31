@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from api.jobs import JobManager
 from api.routes import story_blueprint
 from api.routes.studio import router as studio_router
+from base.Base import Base
 from module.Config import Config
+from module.Renpy.SdkService import RenpySdkService, SdkCommandResult
+from module.Renpy.StudioAiService import StudioAiService
 
 
 @pytest.fixture
@@ -20,17 +25,24 @@ def studio_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config.renpy_game_folder = ""
     config.renpy_tl_folder = ""
     config.renpy_sdk_path = ""
+    config.platforms = [
+        {"id": 1, "name": "Bing", "api_format": str(Base.APIFormat.BING), "model": ""},
+        {"id": 2, "name": "OpenAI", "api_format": str(Base.APIFormat.OPENAI), "model": "gpt-4o-mini"},
+    ]
+    config.activate_platform = 2
+    config.agent_platform = 2
     monkeypatch.setattr(Config, "save", lambda self, *a, **k: self)
 
     app = FastAPI()
     app.state.config = config
+    app.state.jobs = JobManager()
     app.include_router(studio_router)
     with TestClient(app) as client:
-        yield client, config, tmp_path
+        yield client, config, tmp_path, app
 
 
 def test_studio_unbound_overview_and_scaffold_binds_project(studio_client) -> None:
-    client, config, tmp_path = studio_client
+    client, config, tmp_path, _app = studio_client
 
     unbound = client.get("/api/studio/overview")
     assert unbound.status_code == 200
@@ -72,7 +84,7 @@ def test_studio_script_character_asset_crud_and_cache_invalidation(
     studio_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _config, tmp_path = studio_client
+    client, _config, tmp_path, _app = studio_client
     proj_dir = tmp_path / "CrudVN"
     assert client.post(
         "/api/studio/scaffold",
@@ -160,3 +172,126 @@ def test_studio_script_character_asset_crud_and_cache_invalidation(
     del_res = client.post("/api/studio/script/delete", json={"path": "chapter1.rpy"})
     assert del_res.status_code == 200
     assert del_res.json()["deleted"] == "chapter1.rpy"
+
+
+def _make_fake_sdk(root: Path) -> Path:
+    sdk = root / "renpy-8.3.4-sdk"
+    (sdk / "lib" / "py3-windows-x86_64").mkdir(parents=True)
+    (sdk / "renpy").mkdir(parents=True)
+    (sdk / "launcher").mkdir(parents=True)
+    (sdk / "renpy.exe").write_bytes(b"MZ")
+    (sdk / "renpy.py").write_text("# stub\n", encoding="utf-8")
+    (sdk / "lib" / "py3-windows-x86_64" / "python.exe").write_bytes(b"MZ")
+    (sdk / "renpy" / "vc_version.py").write_text("version_tuple = (8, 3, 4, 0)\n", encoding="utf-8")
+    return sdk
+
+
+def test_studio_phase2_ai_prepare_tl_and_distribute_endpoints(
+    studio_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, config, tmp_path, app = studio_client
+    proj_dir = tmp_path / "Phase2VN"
+    assert client.post(
+        "/api/studio/scaffold",
+        json={"target_dir": str(proj_dir), "title": "Phase 2 作品"},
+    ).status_code == 200
+
+    # 1. AI 可用接口列表（已剔除机翻 Bing）
+    plat_res = client.get("/api/studio/ai/platforms")
+    assert plat_res.status_code == 200
+    platforms = plat_res.json()["platforms"]
+    assert [p["id"] for p in platforms] == [2]
+
+    # 2. AI 剧本助手路由
+    monkeypatch.setattr(
+        StudioAiService,
+        "run_assist",
+        classmethod(
+            lambda cls, cfg, **kwargs: {
+                "ok": True,
+                "mode": kwargs["mode"],
+                "code": '    guide "AI 续写的台词。"',
+                "raw": '    guide "AI 续写的台词。"',
+                "thinking": "",
+                "model": "gpt-4o-mini",
+                "platform_id": 2,
+                "platform_name": "OpenAI",
+                "elapsed_s": 0.25,
+                "input_tokens": 50,
+                "output_tokens": 18,
+            }
+        ),
+    )
+    ai_res = client.post(
+        "/api/studio/ai/assist",
+        json={
+            "mode": "continue",
+            "script_path": "script.rpy",
+            "script_content": 'label start:\n    guide "开场"\n',
+            "cursor_line": 2,
+            "instruction": "保持悬疑氛围",
+        },
+    )
+    assert ai_res.status_code == 200
+    assert ai_res.json()["code"] == '    guide "AI 续写的台词。"'
+
+    # 3. 多语言 tl/ 抽取与路径绑定（无 SDK 时自动回退内置 UnifiedExtractor）
+    bad_lang = client.post("/api/studio/pipeline/prepare-tl", json={"language": "../evil"})
+    assert bad_lang.status_code == 400
+
+    tl_res = client.post(
+        "/api/studio/pipeline/prepare-tl",
+        json={"language": "english", "use_official": False, "bind_for_translation": True},
+    )
+    assert tl_res.status_code == 200
+    tl_body = tl_res.json()
+    assert tl_body["ok"] is True
+    assert tl_body["language"] == "english"
+    assert Path(tl_body["tl_dir"]).is_dir()
+    assert tl_body["file_count"] >= 1
+    assert Path(config.renpy_tl_folder).name == "english"
+
+    # 4. SDK 分发打包（无 SDK 时返回 400；配置有效 SDK 后启动后台 Job 并产出结果）
+    no_sdk = client.post("/api/studio/distribute", json={"packages": ["pc"]})
+    assert no_sdk.status_code == 400
+
+    sdk = _make_fake_sdk(tmp_path)
+    config.renpy_sdk_path = str(sdk)
+    dist_dest = tmp_path / "out-dists"
+
+    def _fake_distribute(cls, project_root, *, sdk_root, packages=("pc",), destination=None, checkpoint=None, on_line=None, **kwargs):
+        dest = Path(destination)
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "Phase2VN-0.1.0-pc.zip").write_bytes(b"PK\x03\x04demo")
+        if on_line:
+            on_line("Building pc package...")
+        return SdkCommandResult(
+            ok=True,
+            returncode=0,
+            stdout="Building pc package...",
+            stderr="",
+            output="Building pc package...",
+            runtime_source="sdk",
+        )
+
+    monkeypatch.setattr(RenpySdkService, "run_distribute", classmethod(_fake_distribute))
+    dist_res = client.post(
+        "/api/studio/distribute",
+        json={"packages": ["pc"], "destination": str(dist_dest)},
+    )
+    assert dist_res.status_code == 200
+    job_id = dist_res.json()["job"]["id"]
+
+    # 等待后台任务完成
+    deadline = time.monotonic() + 3.0
+    snap = None
+    while time.monotonic() < deadline:
+        snap = app.state.jobs.snapshot(job_id)
+        if snap and snap["status"] in {"done", "failed", "cancelled"}:
+            break
+        time.sleep(0.05)
+    assert snap is not None
+    assert snap["status"] == "done"
+    assert "Phase2VN-0.1.0-pc.zip" in snap["result"]["artifacts"]
+
