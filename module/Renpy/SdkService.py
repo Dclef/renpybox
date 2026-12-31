@@ -644,6 +644,284 @@ class RenpySdkService:
             "project_root": str(runtime.project_root),
         }
 
+    DISTRIBUTE_PACKAGES: frozenset[str] = frozenset({"pc", "win", "mac", "market", "web", "all"})
+    DEFAULT_DISTRIBUTE_TIMEOUT: float = 1800.0
+
+    @staticmethod
+    def build_translate_command(
+        runtime: ProjectRuntimeInfo,
+        language: str,
+    ) -> list[str]:
+        """构造 Ren'Py 官方 ``translate <language>`` 生成命令（无 shell 注入）。"""
+        if not runtime.runnable:
+            raise ValueError(runtime.error or "无可用 Ren'Py 运行时")
+        lang = str(language or "").strip()
+        if not lang or not _RE_SAFE_LANG.match(lang):
+            raise ValueError(f"非法的语言标识: {lang!r}")
+        if runtime.python_exe is not None and runtime.entry_script is not None:
+            return [
+                str(runtime.python_exe),
+                "-O",
+                str(runtime.entry_script),
+                str(runtime.project_root),
+                "translate",
+                lang,
+            ]
+        if runtime.launcher_exe is not None:
+            return [
+                str(runtime.launcher_exe),
+                str(runtime.project_root),
+                "translate",
+                lang,
+            ]
+        raise ValueError("运行时缺少可执行入口")
+
+    @classmethod
+    def run_translate(
+        cls,
+        project_or_exe: str | Path,
+        language: str,
+        *,
+        sdk_root: str | Path | None = None,
+        prefer_sdk: bool = True,
+        timeout: float = DEFAULT_LINT_TIMEOUT,
+    ) -> SdkCommandResult:
+        """调用 Ren'Py 官方 ``translate`` 命令生成 ``game/tl/<language>/`` 模板。"""
+        runtime = cls.resolve_runtime(project_or_exe, sdk_root=sdk_root, prefer_sdk=prefer_sdk)
+        if not runtime.runnable:
+            return SdkCommandResult(
+                ok=False,
+                returncode=-1,
+                stdout="",
+                stderr="",
+                output="",
+                error=runtime.error,
+                runtime_source="none",
+            )
+        command = cls.build_translate_command(runtime, language)
+        cwd = str(
+            runtime.sdk_info.sdk_root
+            if runtime.source == "sdk" and runtime.sdk_info is not None
+            else runtime.project_root
+        )
+        LogManager.get().info(f"执行 Ren'Py Translate ({runtime.source}): {command}")
+        try:
+            proc = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                shell=False,
+                cwd=cwd,
+                env=cls.subprocess_env(),
+                creationflags=cls.creationflags_no_window(),
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return SdkCommandResult(
+                ok=False,
+                returncode=-1,
+                stdout="",
+                stderr="",
+                output="",
+                error=f"Ren'Py 抽取超时（>{int(timeout)}s）",
+                timed_out=True,
+                command=tuple(command),
+                runtime_source=runtime.source,
+            )
+        except OSError as exc:
+            return SdkCommandResult(
+                ok=False,
+                returncode=-1,
+                stdout="",
+                stderr="",
+                output="",
+                error=f"执行 Ren'Py Translate 失败: {exc}",
+                command=tuple(command),
+                runtime_source=runtime.source,
+            )
+
+        stdout = decode_process_output(proc.stdout or b"")
+        stderr = decode_process_output(proc.stderr or b"")
+        output = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
+        rc = int(proc.returncode or 0)
+        return SdkCommandResult(
+            ok=rc == 0,
+            returncode=rc,
+            stdout=stdout,
+            stderr=stderr,
+            output=output,
+            error="" if rc == 0 else (stderr.strip() or f"Ren'Py Translate 退出码 {rc}"),
+            command=tuple(command),
+            runtime_source=runtime.source,
+        )
+
+    @classmethod
+    def build_distribute_command(
+        cls,
+        sdk_info: RenpySdkInfo,
+        project_root: str | Path,
+        *,
+        packages: Iterable[str] = ("pc",),
+        destination: str | Path | None = None,
+    ) -> tuple[list[str], Path]:
+        """构造 Ren'Py SDK 无头打包分发命令（``launcher distribute``）。"""
+        if not sdk_info.valid:
+            detail = "; ".join(sdk_info.errors) if sdk_info.errors else "Ren'Py SDK 无效"
+            raise ValueError(f"打包分发需要配置有效的 Ren'Py SDK（{detail}）")
+        project = Path(project_root).expanduser().resolve()
+        if not (project / "game").is_dir():
+            raise ValueError(f"无效的 Ren'Py 项目目录（缺少 game/）: {project}")
+
+        clean_pkgs: list[str] = []
+        for raw_pkg in packages:
+            pkg = str(raw_pkg or "").strip().lower()
+            if not pkg:
+                continue
+            if pkg not in cls.DISTRIBUTE_PACKAGES:
+                raise ValueError(f"不支持的分发包类型: {pkg!r}")
+            if pkg not in clean_pkgs:
+                clean_pkgs.append(pkg)
+        if not clean_pkgs:
+            clean_pkgs = ["pc"]
+
+        dest = (
+            Path(str(destination).strip()).expanduser().resolve()
+            if destination and str(destination).strip()
+            else (project.parent / f"{project.name}-dists").resolve()
+        )
+        launcher_dir = sdk_info.sdk_root / "launcher"
+
+        if sdk_info.python_exe is not None and sdk_info.renpy_py is not None:
+            cmd = [
+                str(sdk_info.python_exe),
+                "-O",
+                str(sdk_info.renpy_py),
+                str(launcher_dir),
+                "distribute",
+                str(project),
+                "--destination",
+                str(dest),
+            ]
+        elif sdk_info.launcher_exe is not None:
+            cmd = [
+                str(sdk_info.launcher_exe),
+                str(launcher_dir),
+                "distribute",
+                str(project),
+                "--destination",
+                str(dest),
+            ]
+        else:
+            raise ValueError("Ren'Py SDK 缺少可执行入口")
+
+        if "all" not in clean_pkgs:
+            for pkg in clean_pkgs:
+                cmd.extend(["--package", pkg])
+        return cmd, dest
+
+    @classmethod
+    def run_distribute(
+        cls,
+        project_root: str | Path,
+        *,
+        sdk_root: str | Path,
+        packages: Iterable[str] = ("pc",),
+        destination: str | Path | None = None,
+        timeout: float = DEFAULT_DISTRIBUTE_TIMEOUT,
+        checkpoint: Callable[[], None] | None = None,
+        on_line: Callable[[str], None] | None = None,
+    ) -> SdkCommandResult:
+        """执行 Ren'Py SDK 分发打包（PC / Win / Mac / Web 等），支持日志回调与取消。"""
+        sdk_info = cls.inspect_sdk(sdk_root)
+        command, dest = cls.build_distribute_command(
+            sdk_info,
+            project_root,
+            packages=packages,
+            destination=destination,
+        )
+        dest.mkdir(parents=True, exist_ok=True)
+        LogManager.get().info(f"执行 Ren'Py Distribute: {command}")
+
+        collected: list[str] = []
+        started = time.monotonic()
+        deadline = started + timeout
+        try:
+            with subprocess.Popen(
+                command,
+                cwd=str(sdk_info.sdk_root),
+                env=cls.subprocess_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                shell=False,
+                creationflags=cls.creationflags_no_window(),
+            ) as process:
+                try:
+                    assert process.stdout is not None
+                    while True:
+                        if checkpoint is not None:
+                            checkpoint()
+                        if time.monotonic() > deadline:
+                            raise subprocess.TimeoutExpired(command, timeout)
+                        raw_line = process.stdout.readline()
+                        if raw_line:
+                            line = decode_process_output(raw_line).rstrip("\r\n")
+                            collected.append(line)
+                            if on_line is not None and line:
+                                with contextlib.suppress(Exception):
+                                    on_line(line)
+                            continue
+                        if process.poll() is not None:
+                            break
+                        time.sleep(0.05)
+                    returncode = int(process.wait(timeout=5) or 0)
+                finally:
+                    if process.poll() is None:
+                        with contextlib.suppress(Exception):
+                            process.terminate()
+                        with contextlib.suppress(Exception):
+                            process.wait(timeout=2)
+                    if process.poll() is None:
+                        with contextlib.suppress(Exception):
+                            process.kill()
+        except subprocess.TimeoutExpired:
+            output = "\n".join(collected)
+            return SdkCommandResult(
+                ok=False,
+                returncode=-1,
+                stdout=output,
+                stderr="",
+                output=output,
+                error=f"打包分发超时（>{int(timeout)}s）",
+                timed_out=True,
+                command=tuple(command),
+                runtime_source="sdk",
+            )
+        except OSError as exc:
+            return SdkCommandResult(
+                ok=False,
+                returncode=-1,
+                stdout="",
+                stderr="",
+                output="",
+                error=f"启动打包分发失败: {exc}",
+                command=tuple(command),
+                runtime_source="sdk",
+            )
+
+        output = "\n".join(collected)
+        return SdkCommandResult(
+            ok=returncode == 0,
+            returncode=returncode,
+            stdout=output,
+            stderr="",
+            output=output,
+            error="" if returncode == 0 else (collected[-1] if collected else f"打包退出码 {returncode}"),
+            command=tuple(command),
+            runtime_source="sdk",
+        )
+
     @classmethod
     def create_project_scaffold(
         cls,

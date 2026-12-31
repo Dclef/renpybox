@@ -1,4 +1,4 @@
-import type { StudioLabel } from './types';
+import type { StudioAssets, StudioAssetItem, StudioCharacter, StudioLabel } from './types';
 
 export type StudioSnippetKind =
   | 'dialogue'
@@ -21,6 +21,36 @@ export interface StudioInsertResult {
   content: string;
   selectionStart: number;
   selectionEnd: number;
+}
+
+export interface StageBackground {
+  tag: string;
+  imagePath: string | null;
+  color: string | null;
+}
+
+export interface StageSprite {
+  baseTag: string;
+  tag: string;
+  position: 'left' | 'center' | 'right';
+  imagePath: string | null;
+}
+
+export interface StageDialogue {
+  speakerVar: string | null;
+  speakerName: string | null;
+  speakerColor: string | null;
+  text: string;
+}
+
+export interface StagePreviewState {
+  activeLabel: string | null;
+  background: StageBackground | null;
+  sprites: StageSprite[];
+  music: string | null;
+  dialogue: StageDialogue | null;
+  choices: string[];
+  transition: string | null;
 }
 
 export function parseLabelsFromText(content: string): StudioLabel[];
@@ -52,3 +82,18 @@ export function insertAtRange(
 export function normalizeLintFilePath(filePath: string | null | undefined): string | null;
 
 export function formatFileSize(bytes: number): string;
+
+export function stripRenpyTextTags(text: string): string;
+
+export function resolveImageAsset(
+  tag: string,
+  images: readonly StudioAssetItem[],
+): StudioAssetItem | null;
+
+export function computeStagePreviewState(
+  scriptContent: string,
+  cursorLine: number,
+  characters?: readonly StudioCharacter[],
+  assets?: StudioAssets | null,
+): StagePreviewState;
+

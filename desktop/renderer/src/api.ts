@@ -31,9 +31,15 @@ import type {
   StoryBlueprintLabelDetail,
   StoryBlueprintReadiness,
   StoryBlueprintResponse,
+  StudioAiAssistResponse,
+  StudioAiMode,
+  StudioAiPlatform,
   StudioCreateScriptResponse,
+  StudioDistributePackage,
+  StudioDistributeResponse,
   StudioImportAssetResponse,
   StudioOverview,
+  StudioPrepareTlResponse,
   StudioSaveScriptResponse,
   StudioScaffoldResponse,
   StudioScriptDetail,
@@ -918,4 +924,47 @@ export function createStudioProject(body: {
     body: JSON.stringify(body),
   });
 }
+
+export function getStudioAiPlatforms(): Promise<{ ok: boolean; platforms: StudioAiPlatform[] }> {
+  return request<{ ok: boolean; platforms: StudioAiPlatform[] }>('/api/studio/ai/platforms');
+}
+
+export function runStudioAiAssist(body: {
+  mode: StudioAiMode;
+  script_path: string;
+  script_content: string;
+  cursor_line?: number;
+  selection?: string;
+  instruction?: string;
+  lint_issues?: Array<Record<string, unknown>>;
+  platform_id?: number | null;
+}): Promise<StudioAiAssistResponse> {
+  return request<StudioAiAssistResponse>('/api/studio/ai/assist', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function prepareStudioTl(body: {
+  language: string;
+  use_official?: boolean;
+  bind_for_translation?: boolean;
+}): Promise<StudioPrepareTlResponse> {
+  return request<StudioPrepareTlResponse>('/api/studio/pipeline/prepare-tl', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function startStudioDistribute(body: {
+  packages: StudioDistributePackage[];
+  destination?: string;
+  sdk_path?: string;
+}): Promise<StudioDistributeResponse> {
+  return request<StudioDistributeResponse>('/api/studio/distribute', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
 

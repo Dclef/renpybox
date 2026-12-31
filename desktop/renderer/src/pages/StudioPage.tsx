@@ -29,6 +29,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  Eye,
   FileCode2,
   FilePlus2,
   FolderOpen,
@@ -37,6 +38,7 @@ import {
   Image as ImageIcon,
   MessageSquareText,
   Music,
+  Package,
   Play,
   Plus,
   RefreshCw,
@@ -47,6 +49,7 @@ import {
   Trash2,
   Type as TypeIcon,
   UserPlus,
+  Wand2,
   Waypoints,
 } from 'lucide-react';
 
@@ -56,6 +59,7 @@ import { useT, type TextKey } from '../i18n';
 import type { PageKey } from '../nav';
 import {
   buildSnippet,
+  computeStagePreviewState,
   findActiveLabelAtLine,
   formatFileSize,
   insertAtRange,
@@ -68,11 +72,14 @@ import {
 } from '../studioView.mjs';
 import type {
   SdkLintResponse,
+  StudioAiMode,
   StudioAssetItem,
   StudioCharacter,
   StudioOverview,
 } from '../types';
 import type { AppState } from '../useAppState';
+import { StagePreviewPanel } from './studio/StagePreviewPanel';
+import { StudioAiModal, StudioExportModal } from './studio/StudioModals';
 
 type LeftTab = 'scripts' | 'characters' | 'assets';
 type AssetCategory = 'images' | 'audio' | 'fonts';
@@ -184,6 +191,18 @@ export function StudioPage(props: {
   const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  // Phase 2：实时舞台预览、AI 编剧与多语言/打包弹窗
+  const [showStage, setShowStage] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1180 : true,
+  );
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiInitialMode, setAiInitialMode] = useState<StudioAiMode>('continue');
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: 0,
+  });
+
   const isDirty = Boolean(selectedPath) && scriptContent !== savedContent;
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -202,6 +221,23 @@ export function StudioPage(props: {
     () => Array.from({ length: totalLines }, (_, idx) => idx + 1),
     [totalLines],
   );
+  const selectedSnippet = useMemo(() => {
+    const { start, end } = selectionRange;
+    if (end <= start) return '';
+    return scriptContent.slice(start, end);
+  }, [scriptContent, selectionRange]);
+  const stagePreview = useMemo(
+    () => computeStagePreviewState(scriptContent, cursorLine, overview?.characters ?? [], overview?.assets ?? null),
+    [scriptContent, cursorLine, overview?.characters, overview?.assets],
+  );
+  const defaultSpriteTag = useMemo(() => {
+    const charImg = overview?.characters?.find((c) => c.image)?.image;
+    if (charImg) return charImg;
+    const nonBgImg = overview?.assets?.images?.find(
+      (img) => img.tag && !img.tag.startsWith('bg'),
+    );
+    return nonBgImg?.tag || overview?.characters?.[0]?.var || 'character';
+  }, [overview?.assets?.images, overview?.characters]);
 
   const jumpToLine = useCallback((line: number, contentOverride?: string) => {
     const el = textareaRef.current;
@@ -379,6 +415,43 @@ export function StudioPage(props: {
     const el = textareaRef.current;
     if (!el) return;
     setCursorLine(lineNumberAtOffset(el.value, el.selectionStart));
+    setSelectionRange({ start: el.selectionStart, end: el.selectionEnd });
+  };
+
+  const openAiModal = (mode: StudioAiMode) => {
+    const el = textareaRef.current;
+    if (el) {
+      setSelectionRange({ start: el.selectionStart, end: el.selectionEnd });
+      setCursorLine(lineNumberAtOffset(el.value, el.selectionStart));
+    }
+    setAiInitialMode(mode);
+    setAiModalOpen(true);
+  };
+
+  const handleApplyReplaceSelection = (code: string) => {
+    if (!code) return;
+    const { start, end } = selectionRange;
+    if (end > start) {
+      const next = `${scriptContent.slice(0, start)}${code}${scriptContent.slice(end)}`;
+      setScriptContent(next);
+      const caret = start + code.length;
+      setCursorLine(lineNumberAtOffset(next, caret));
+      setSelectionRange({ start: caret, end: caret });
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(caret, caret);
+      });
+    } else {
+      insertSnippetIntoEditor(code);
+    }
+  };
+
+  const handleApplyReplaceAll = (code: string) => {
+    if (!code) return;
+    const normalized = code.endsWith('\n') ? code : `${code}\n`;
+    setScriptContent(normalized);
+    setCursorLine(1);
+    setSelectionRange({ start: 0, end: 0 });
   };
 
   // ---------- 启动试玩 / 跳转试玩 / Lint ----------
@@ -694,6 +767,27 @@ export function StudioPage(props: {
               >
                 {lintRunning ? t('studio_lint_running') : t('studio_lint')}
               </Button>
+              {selectedPath ? (
+                <Button
+                  icon={<Wand2 size={14} />}
+                  onClick={() => openAiModal(selectedSnippet.trim() ? 'polish' : 'continue')}
+                >
+                  {t('studio_ai_button')}
+                </Button>
+              ) : null}
+              <Button
+                icon={<Package size={14} />}
+                onClick={() => setExportModalOpen(true)}
+              >
+                {t('studio_export_button')}
+              </Button>
+              <Button
+                icon={<Eye size={14} />}
+                type={showStage ? 'default' : 'dashed'}
+                onClick={() => setShowStage((prev) => !prev)}
+              >
+                {t('studio_stage_toggle')}
+              </Button>
               <Button
                 icon={<Waypoints size={14} />}
                 onClick={() => onNavigate?.('story-blueprint')}
@@ -752,7 +846,7 @@ export function StudioPage(props: {
           </section>
         </div>
       ) : (
-        <div className="rb-studio-workspace">
+        <div className="rb-studio-workspace" data-stage={showStage ? 'true' : 'false'}>
           {/* 左栏：脚本 + 大纲 / 角色 / 素材 */}
           <aside className="rb-studio-sidebar">
             <div className="rb-studio-sidebar-head">
@@ -1146,6 +1240,17 @@ export function StudioPage(props: {
                     ) : null}
                   </div>
                   <div className="rb-studio-editor-controls">
+                    {lintResult.issues.length > 0 && selectedPath ? (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<Wand2 size={12} />}
+                        onClick={() => openAiModal('fix_lint')}
+                      >
+                        {t('studio_ai_fix_lint_btn')}
+                      </Button>
+                    ) : null}
                     {lintResult.output ? (
                       <Button
                         size="small"
@@ -1211,6 +1316,15 @@ export function StudioPage(props: {
               </div>
             ) : null}
           </section>
+
+          {/* 右栏：实时舞台预览 */}
+          {showStage ? (
+            <StagePreviewPanel
+              stage={stagePreview}
+              defaultSpriteTag={defaultSpriteTag}
+              onInsertSnippet={insertSnippetIntoEditor}
+            />
+          ) : null}
         </div>
       )}
 
@@ -1567,6 +1681,33 @@ export function StudioPage(props: {
             : ''}
         </p>
       </Modal>
+
+      {/* Phase 2：AI 剧本与分支助手 */}
+      <StudioAiModal
+        open={aiModalOpen}
+        initialMode={aiInitialMode}
+        scriptPath={selectedPath}
+        scriptContent={scriptContent}
+        cursorLine={cursorLine}
+        selection={selectedSnippet}
+        lintIssues={lintResult?.issues ?? []}
+        pushToast={pushToast}
+        onClose={() => setAiModalOpen(false)}
+        onNavigate={onNavigate}
+        onApplyInsert={insertSnippetIntoEditor}
+        onApplyReplaceSelection={handleApplyReplaceSelection}
+        onApplyReplaceAll={handleApplyReplaceAll}
+      />
+
+      {/* Phase 2：多语言本地化（tl/）与分发打包 */}
+      <StudioExportModal
+        open={exportModalOpen}
+        state={state}
+        sdkValid={Boolean(overview?.sdk.valid)}
+        onClose={() => setExportModalOpen(false)}
+        onNavigate={onNavigate}
+        onOpenSdkModal={() => setSdkModalOpen(true)}
+      />
     </div>
   );
 }

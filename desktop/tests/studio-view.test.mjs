@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildSnippet,
+  computeStagePreviewState,
   findActiveLabelAtLine,
   formatFileSize,
   insertAtRange,
@@ -10,6 +11,8 @@ import {
   lineOffsetForLineNumber,
   normalizeLintFilePath,
   parseLabelsFromText,
+  resolveImageAsset,
+  stripRenpyTextTags,
 } from '../renderer/src/studioView.mjs';
 
 test('parseLabelsFromText extracts top-level and parameterized labels with 1-based lines', () => {
@@ -98,3 +101,71 @@ test('formatFileSize formats bytes cleanly', () => {
   assert.equal(formatFileSize(2560), '2.5 KB');
   assert.equal(formatFileSize(1.5 * 1024 * 1024), '1.5 MB');
 });
+
+test('stripRenpyTextTags cleans inline tags while preserving escaped braces and quotes', () => {
+  assert.equal(
+    stripRenpyTextTags('{b}重要{/b}{w=0.5} \\"台词\\"\\n{{保留} [[变量]'),
+    '重要 "台词"\n{保留} [变量]',
+  );
+});
+
+test('resolveImageAsset matches spaces, underscores, and prefix fallback', () => {
+  const images = [
+    { path: 'images/bg_classroom.png', name: 'bg_classroom.png', size: 100, ext: '.png', tag: 'bg_classroom' },
+    { path: 'images/alice_happy.png', name: 'alice_happy.png', size: 100, ext: '.png', tag: 'alice_happy' },
+  ];
+  assert.equal(resolveImageAsset('bg classroom', images)?.path, 'images/bg_classroom.png');
+  assert.equal(resolveImageAsset('alice happy', images)?.path, 'images/alice_happy.png');
+  assert.equal(resolveImageAsset('alice', images)?.path, 'images/alice_happy.png');
+  assert.equal(resolveImageAsset('nonexistent', images), null);
+});
+
+test('computeStagePreviewState tracks scene, sprites, position updates, music, speaker, and menu choices', () => {
+  const script = [
+    'define a = Character("爱丽丝", color="#ff88cc")',
+    '',
+    'label start:',
+    '    play music "audio/theme.ogg" fadein 1.0',
+    '    scene bg classroom with fade',
+    '    show alice happy at left',
+    '    show bob at right',
+    '    a "欢迎来到教室！"',
+    '    show alice sad',
+    '    hide bob',
+    '    menu:',
+    '        "去图书馆":',
+    '            jump lib',
+    '        "留在教室":',
+    '            "你决定留下来。"',
+  ].join('\n');
+
+  const assets = {
+    images: [
+      { path: 'images/bg_classroom.png', name: 'bg_classroom.png', size: 100, ext: '.png', tag: 'bg_classroom' },
+      { path: 'images/alice_happy.png', name: 'alice_happy.png', size: 100, ext: '.png', tag: 'alice_happy' },
+    ],
+    audio: [],
+    fonts: [],
+  };
+
+  // At line 8: both sprites visible, alice dialogue with color
+  const atDialogue = computeStagePreviewState(script, 8, [], assets);
+  assert.equal(atDialogue.activeLabel, 'start');
+  assert.equal(atDialogue.background?.imagePath, 'images/bg_classroom.png');
+  assert.equal(atDialogue.music, 'audio/theme.ogg');
+  assert.equal(atDialogue.sprites.length, 2);
+  assert.equal(atDialogue.sprites[0].position, 'left');
+  assert.equal(atDialogue.sprites[1].position, 'right');
+  assert.equal(atDialogue.dialogue?.speakerName, '爱丽丝');
+  assert.equal(atDialogue.dialogue?.speakerColor, '#ff88cc');
+  assert.equal(atDialogue.dialogue?.text, '欢迎来到教室！');
+  assert.deepEqual(atDialogue.choices, []);
+
+  // At line 11 (menu:): alice kept 'left' position after expression update, bob hidden, choices populated
+  const atMenu = computeStagePreviewState(script, 11, [], assets);
+  assert.equal(atMenu.sprites.length, 1);
+  assert.equal(atMenu.sprites[0].tag, 'alice sad');
+  assert.equal(atMenu.sprites[0].position, 'left');
+  assert.deepEqual(atMenu.choices, ['去图书馆', '留在教室']);
+});
+
