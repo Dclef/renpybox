@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  BLUEPRINT_METRICS,
   computeStageFromBlocks,
+  connectNodeBlocks,
   createDefaultBlock,
+  disconnectEdgeFromBlocks,
   layoutStudioBlueprint,
   parseScriptToSceneGraph,
   sanitizeLabelId,
@@ -210,3 +213,62 @@ test('lossless round-trip preserves omitted optional clauses and keeps advanced 
   assert.equal(serialized.trim(), source);
 });
 
+test('layoutStudioBlueprint aligns exec pins to BLUEPRINT_METRICS and classifies node roles', () => {
+  const nodes = [
+    { id: 'start', file: 'script.rpy', line: 1, end_line: 10, background_tag: '', background_image: '', preview_speaker: '', preview_text: '', dialogue_count: 1, choice_count: 2, has_return: false, is_entry: true, is_orphan: false },
+    { id: 'mid', file: 'script.rpy', line: 11, end_line: 20, background_tag: '', background_image: '', preview_speaker: '', preview_text: '', dialogue_count: 1, choice_count: 0, has_return: false, is_entry: false, is_orphan: false },
+    { id: 'end_a', file: 'script.rpy', line: 21, end_line: 30, background_tag: '', background_image: '', preview_speaker: '', preview_text: '', dialogue_count: 1, choice_count: 0, has_return: true, is_entry: false, is_orphan: false },
+    { id: 'lone', file: 'script.rpy', line: 31, end_line: 40, background_tag: '', background_image: '', preview_speaker: '', preview_text: '', dialogue_count: 0, choice_count: 0, has_return: false, is_entry: false, is_orphan: true },
+  ];
+  const edges = [
+    { from: 'start', to: 'mid', kind: 'choice', label: '去客厅' },
+    { from: 'start', to: 'end_a', kind: 'choice', label: '去结局' },
+    { from: 'mid', to: 'end_a', kind: 'jump', label: '' },
+  ];
+
+  const layout = layoutStudioBlueprint(nodes, edges);
+  const byId = Object.fromEntries(layout.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.start.role, 'entry');
+  assert.equal(byId.mid.role, 'scene');
+  assert.equal(byId.end_a.role, 'ending');
+  assert.equal(byId.lone.role, 'orphan');
+  assert.equal(byId.start.pinRows.length, 2);
+  assert.equal(byId.start.newPinYOffset - byId.start.pinRows[1].yOffset, BLUEPRINT_METRICS.PIN_ROW_H);
+  assert.equal(layout.edges[0].y1, byId.start.y + byId.start.pinRows[0].yOffset);
+  assert.equal(layout.edges[0].y2, byId.mid.inputPinY);
+  assert.equal(layout.edges[1].y1, byId.start.y + byId.start.pinRows[1].yOffset);
+});
+
+test('connectNodeBlocks and disconnectEdgeFromBlocks mutate jump, call, and menu choices safely', () => {
+  const initial = [
+    createDefaultBlock('dialogue', { speaker: 'a', text: '选择去哪里' }),
+    createDefaultBlock('return'),
+  ];
+
+  const withChoice1 = connectNodeBlocks(initial, 'lib', 'choice', '图书馆');
+  assert.deepEqual(withChoice1.map((b) => b.type), ['dialogue', 'menu', 'return']);
+  assert.equal(withChoice1[1].choices.length, 1);
+
+  const withChoice2 = connectNodeBlocks(withChoice1, 'park', 'choice', '公园');
+  assert.equal(withChoice2[1].choices.length, 2);
+
+  const withJump = connectNodeBlocks(withChoice2, 'extra', 'jump');
+  assert.deepEqual(withJump.map((b) => b.type), ['dialogue', 'menu', 'jump', 'return']);
+
+  const afterDropJump = disconnectEdgeFromBlocks(withJump, { from: 'start', to: 'extra', kind: 'jump', label: '' });
+  assert.equal(afterDropJump.removed, true);
+  assert.deepEqual(afterDropJump.blocks.map((b) => b.type), ['dialogue', 'menu', 'return']);
+
+  const afterDropChoice1 = disconnectEdgeFromBlocks(afterDropJump.blocks, { from: 'start', to: 'lib', kind: 'choice', label: '图书馆' });
+  assert.equal(afterDropChoice1.removed, true);
+  assert.equal(afterDropChoice1.blocks[1].choices.length, 1);
+
+  const afterDropChoice2 = disconnectEdgeFromBlocks(afterDropChoice1.blocks, { from: 'start', to: 'park', kind: 'choice', label: '公园' });
+  assert.equal(afterDropChoice2.removed, true);
+  assert.deepEqual(afterDropChoice2.blocks.map((b) => b.type), ['dialogue', 'return']);
+
+  const withCall = [createDefaultBlock('call', { target: 'sub' })];
+  const afterDropCall = disconnectEdgeFromBlocks(withCall, { from: 'start', to: 'sub', kind: 'call', label: '' });
+  assert.equal(afterDropCall.removed, true);
+  assert.equal(afterDropCall.blocks.length, 0);
+});

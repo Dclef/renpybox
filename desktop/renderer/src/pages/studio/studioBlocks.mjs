@@ -669,24 +669,48 @@ export function computeStageFromBlocks(blocks, activeIndex, characters = [], ass
   return computeStagePreviewState(lines.join('\n'), targetLine, characters, assets);
 }
 
+export const BLUEPRINT_METRICS = Object.freeze({
+  NODE_W: 272,
+  HEADER_H: 30,
+  BANNER_H: 68,
+  PIN_PAD_Y: 8,
+  PIN_ROW_H: 26,
+  FOOTER_H: 34,
+  GAP_X: 112,
+  GAP_Y: 44,
+  PAD: 56,
+});
+
+function resolveNodeRole(node, outCount) {
+  if (node?.is_entry || node?.id === 'start') return 'entry';
+  if (node?.is_orphan) return 'orphan';
+  if (Number(node?.choice_count) > 0) return 'branch';
+  if (node?.has_return && outCount === 0) return 'ending';
+  return 'scene';
+}
+
+function cubicBezierPoint(t, p0, p1, p2, p3) {
+  const mt = 1 - t;
+  return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3;
+}
+
 /**
- * 计算蓝图画布的 BFS 分层自动排版与贝塞尔分支连线路径。
+ * 计算虚幻 5 风格蓝图画布的 BFS 分层自动排版、引脚坐标与贝塞尔连线路径。
+ * 所有引脚 Y 坐标与 DOM 渲染行严格共享 BLUEPRINT_METRICS，确保连线严丝合缝。
  */
 export function layoutStudioBlueprint(nodes, edges, savedPositions = null) {
-  const NODE_W = 248;
-  const NODE_H = 178;
-  const GAP_X = 96;
-  const GAP_Y = 44;
-  const PAD = 56;
+  const {
+    NODE_W, HEADER_H, BANNER_H, PIN_PAD_Y, PIN_ROW_H, FOOTER_H, GAP_X, GAP_Y, PAD,
+  } = BLUEPRINT_METRICS;
 
   const safeNodes = Array.isArray(nodes) ? nodes : [];
   const safeEdges = Array.isArray(edges) ? edges : [];
   const nodeMap = new Map(safeNodes.map((n) => [n.id, n]));
-  const outgoing = new Map();
+  const outgoingEdgesMap = new Map();
   for (const e of safeEdges) {
     if (!nodeMap.has(e.from) || !nodeMap.has(e.to)) continue;
-    if (!outgoing.has(e.from)) outgoing.set(e.from, []);
-    outgoing.get(e.from).push(e.to);
+    if (!outgoingEdgesMap.has(e.from)) outgoingEdgesMap.set(e.from, []);
+    outgoingEdgesMap.get(e.from).push(e);
   }
 
   const levels = new Map();
@@ -699,16 +723,15 @@ export function layoutStudioBlueprint(nodes, edges, savedPositions = null) {
     const curr = queue[head];
     head += 1;
     const currLevel = levels.get(curr) ?? 0;
-    const nexts = outgoing.get(curr) || [];
-    for (const nxt of nexts) {
-      if (!levels.has(nxt)) {
-        levels.set(nxt, currLevel + 1);
-        queue.push(nxt);
+    const outList = outgoingEdgesMap.get(curr) || [];
+    for (const edge of outList) {
+      if (!levels.has(edge.to)) {
+        levels.set(edge.to, currLevel + 1);
+        queue.push(edge.to);
       }
     }
   }
 
-  // 未连接到的孤立节点统一排在最右列之后（或底部行），确保清晰可见
   let maxConnectedLevel = -1;
   for (const lv of levels.values()) {
     if (lv > maxConnectedLevel) maxConnectedLevel = lv;
@@ -724,68 +747,127 @@ export function layoutStudioBlueprint(nodes, edges, savedPositions = null) {
     columns.get(lv).push(id);
   }
 
+  // 先计算每个节点的动态高度（随输出引脚数量自适应）
+  const heightMap = new Map();
+  const pinRowsMap = new Map();
+  for (const n of safeNodes) {
+    const outList = outgoingEdgesMap.get(n.id) || [];
+    const pinRows = outList.map((edge, idx) => ({
+      key: `${edge.from}->${edge.to}:${idx}:${edge.label || ''}`,
+      index: idx,
+      to: edge.to,
+      kind: edge.kind,
+      label: edge.label || '',
+      yOffset: HEADER_H + BANNER_H + PIN_PAD_Y + idx * PIN_ROW_H + PIN_ROW_H / 2,
+    }));
+    const newPinYOffset = HEADER_H + BANNER_H + PIN_PAD_Y + outList.length * PIN_ROW_H + PIN_ROW_H / 2;
+    const nodeH = HEADER_H + BANNER_H + PIN_PAD_Y + (outList.length + 1) * PIN_ROW_H + PIN_PAD_Y + FOOTER_H;
+    heightMap.set(n.id, nodeH);
+    pinRowsMap.set(n.id, { pinRows, newPinYOffset });
+  }
+
+  // 按列累积 Y 坐标，避免高分支节点与下方节点重叠
+  const columnPosMap = new Map();
+  for (const [lv, ids] of columns.entries()) {
+    let cursorY = PAD;
+    for (const id of ids) {
+      columnPosMap.set(id, { x: PAD + lv * (NODE_W + GAP_X), y: cursorY });
+      cursorY += (heightMap.get(id) || 174) + GAP_Y;
+    }
+  }
+  const orphanBaseCol = Math.max(0, maxConnectedLevel + 1);
+  const orphanColY = [PAD, PAD];
+  for (let oIdx = 0; oIdx < orphanIds.length; oIdx += 1) {
+    const id = orphanIds[oIdx];
+    const subCol = oIdx % 2;
+    const x = PAD + (orphanBaseCol + subCol) * (NODE_W + GAP_X);
+    const y = orphanColY[subCol];
+    columnPosMap.set(id, { x, y });
+    orphanColY[subCol] += (heightMap.get(id) || 174) + GAP_Y;
+  }
+
   const positionedNodes = [];
   const posMap = new Map();
-
   for (const n of safeNodes) {
     const manual = savedPositions && savedPositions[n.id];
-    let x = 0;
-    let y = 0;
-    if (manual && Number.isFinite(manual.x) && Number.isFinite(manual.y)) {
-      x = manual.x;
-      y = manual.y;
-    } else if (levels.has(n.id)) {
-      const lv = levels.get(n.id);
-      const col = columns.get(lv) || [n.id];
-      const row = col.indexOf(n.id);
-      x = PAD + lv * (NODE_W + GAP_X);
-      y = PAD + row * (NODE_H + GAP_Y);
-    } else {
-      const oIdx = orphanIds.indexOf(n.id);
-      const colIdx = Math.max(0, maxConnectedLevel + 1) + (oIdx % 2);
-      const rowIdx = Math.floor(oIdx / 2);
-      x = PAD + colIdx * (NODE_W + GAP_X);
-      y = PAD + rowIdx * (NODE_H + GAP_Y);
-    }
-    const item = { ...n, x, y, width: NODE_W, height: NODE_H };
+    const fallback = columnPosMap.get(n.id) || { x: PAD, y: PAD };
+    const x = manual && Number.isFinite(manual.x) ? manual.x : fallback.x;
+    const y = manual && Number.isFinite(manual.y) ? manual.y : fallback.y;
+    const height = heightMap.get(n.id) || 174;
+    const outList = outgoingEdgesMap.get(n.id) || [];
+    const { pinRows, newPinYOffset } = pinRowsMap.get(n.id);
+    const inputPinYOffset = HEADER_H + BANNER_H + PIN_PAD_Y + PIN_ROW_H / 2;
+    const item = {
+      ...n,
+      x,
+      y,
+      width: NODE_W,
+      height,
+      role: resolveNodeRole(n, outList.length),
+      inputPinX: x,
+      inputPinY: y + inputPinYOffset,
+      inputPinYOffset,
+      newPinX: x + NODE_W,
+      newPinY: y + newPinYOffset,
+      newPinYOffset,
+      pinRows,
+    };
     positionedNodes.push(item);
     posMap.set(n.id, item);
   }
 
   const laidEdges = [];
-  const pairSeen = new Map();
+  const outCursor = new Map();
   for (const e of safeEdges) {
     const src = posMap.get(e.from);
     const dst = posMap.get(e.to);
     if (!src || !dst) continue;
-    const pk = `${e.from}->${e.to}`;
-    const dupIdx = pairSeen.get(pk) || 0;
-    pairSeen.set(pk, dupIdx + 1);
+    const pinIdx = outCursor.get(e.from) || 0;
+    outCursor.set(e.from, pinIdx + 1);
+    const pinRow = src.pinRows[pinIdx];
 
-    const sameBack = dst.x <= src.x;
-    const x1 = sameBack ? src.x + src.width / 2 : src.x + src.width;
-    const y1 = sameBack ? src.y + src.height : src.y + src.height / 2 + dupIdx * 16;
-    const x2 = sameBack ? dst.x + dst.width / 2 : dst.x;
-    const y2 = sameBack ? dst.y + dst.height : dst.y + dst.height / 2 + dupIdx * 16;
+    const x1 = src.x + src.width;
+    const y1 = src.y + (pinRow ? pinRow.yOffset : src.newPinYOffset);
+    const x2 = dst.x;
+    const y2 = dst.inputPinY;
+
     let d;
     let lx;
     let ly;
-    if (sameBack) {
-      const arc = Math.max(56, Math.abs(y2 - y1) * 0.4 + 44 + dupIdx * 24);
-      d = `M ${x1} ${y1} C ${x1} ${y1 + arc}, ${x2} ${y2 + arc}, ${x2} ${y2}`;
-      lx = (x1 + x2) / 2;
-      ly = Math.max(y1, y2) + arc * 0.72;
-    } else {
-      const dx = Math.max(48, (x2 - x1) * 0.5);
+    if (x2 >= x1 - 12) {
+      const dx = Math.max(52, (x2 - x1) * 0.48);
       d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-      lx = (x1 + x2) / 2;
-      ly = (y1 + y2) / 2 - 8 + dupIdx * 14;
+      lx = cubicBezierPoint(0.5, x1, x1 + dx, x2 - dx, x2);
+      ly = cubicBezierPoint(0.5, y1, y1, y2, y2);
+    } else {
+      // 回环/向左连线：像虚幻 5 一样从右侧优雅绕出，经下方回到目标左侧输入引脚
+      const loopOut = Math.max(54, Math.min(96, Math.abs(x1 - x2) * 0.14 + 48));
+      const loopY = Math.max(src.y + src.height, dst.y + dst.height) + 34 + (pinIdx % 3) * 16;
+      const midX = (x1 + x2) / 2;
+      d = [
+        `M ${x1} ${y1}`,
+        `C ${x1 + loopOut} ${y1}, ${x1 + loopOut} ${loopY}, ${midX} ${loopY}`,
+        `C ${x2 - loopOut} ${loopY}, ${x2 - loopOut} ${y2}, ${x2} ${y2}`,
+      ].join(' ');
+      lx = midX;
+      ly = loopY;
     }
-    laidEdges.push({ ...e, d, lx, ly, key: `${pk}:${dupIdx}:${e.label || ''}` });
+    laidEdges.push({
+      ...e,
+      pinIndex: pinIdx,
+      x1,
+      y1,
+      x2,
+      y2,
+      d,
+      lx,
+      ly,
+      key: `${e.from}->${e.to}:${pinIdx}:${e.label || ''}`,
+    });
   }
 
-  let maxX = 800;
-  let maxY = 520;
+  let maxX = 860;
+  let maxY = 540;
   for (const n of positionedNodes) {
     maxX = Math.max(maxX, n.x + n.width + PAD);
     maxY = Math.max(maxY, n.y + n.height + PAD);
@@ -798,7 +880,80 @@ export function layoutStudioBlueprint(nodes, edges, savedPositions = null) {
 }
 
 /**
- * 便捷工具：向场景图追加一个新剧情节点，并可选从来源节点自动连出跳转或分支选项。
+ * 在来源节点的积木列表中插入一条指向 targetId 的 jump 或 menu 选项（自动放在末尾 return 之前）。
+ */
+export function connectNodeBlocks(blocks, targetId, kind = 'choice', choiceText = '') {
+  const nextBlocks = Array.isArray(blocks) ? [...blocks] : [];
+  let insertAt = nextBlocks.length;
+  while (insertAt > 0 && nextBlocks[insertAt - 1].type === 'return') {
+    insertAt -= 1;
+  }
+  if (kind === 'jump') {
+    nextBlocks.splice(insertAt, 0, createDefaultBlock('jump', { target: targetId }));
+    return nextBlocks;
+  }
+  const newChoice = {
+    id: makeBlockId('ch'),
+    text: String(choiceText || '').trim() || targetId,
+    action: 'jump',
+    target: targetId,
+    replyText: '',
+    rawLines: [],
+  };
+  const lastMenuIdx = [...nextBlocks].reverse().findIndex((b) => b.type === 'menu');
+  if (lastMenuIdx !== -1) {
+    const realIdx = nextBlocks.length - 1 - lastMenuIdx;
+    const existingMenu = nextBlocks[realIdx];
+    if (existingMenu.type === 'menu') {
+      nextBlocks[realIdx] = { ...existingMenu, choices: [...existingMenu.choices, newChoice] };
+      return nextBlocks;
+    }
+  }
+  nextBlocks.splice(insertAt, 0, { id: makeBlockId('menu'), type: 'menu', choices: [newChoice] });
+  return nextBlocks;
+}
+
+/**
+ * 从来源节点的积木列表中断开一条蓝图连线（匹配 jump/call 或 menu 选项）。
+ * 返回 `{ blocks, removed }`，若 menu 选项被全部删光则一并移除空 menu 积木。
+ */
+export function disconnectEdgeFromBlocks(blocks, edge) {
+  const safeBlocks = Array.isArray(blocks) ? blocks : [];
+  let removed = false;
+  const nextBlocks = [];
+
+  for (const blk of safeBlocks) {
+    if (!removed && blk.type === 'jump' && edge.kind === 'jump' && blk.target === edge.to) {
+      removed = true;
+      continue;
+    }
+    if (!removed && blk.type === 'call' && edge.kind === 'call' && blk.target === edge.to) {
+      removed = true;
+      continue;
+    }
+    if (!removed && blk.type === 'menu' && (edge.kind === 'choice' || edge.kind === 'call')) {
+      const idx = blk.choices.findIndex(
+        (c) => (c.action === 'jump' || c.action === 'call')
+          && c.target === edge.to
+          && (!edge.label || c.text === edge.label),
+      );
+      if (idx !== -1) {
+        removed = true;
+        const remaining = blk.choices.filter((_, i) => i !== idx);
+        if (remaining.length > 0) {
+          nextBlocks.push({ ...blk, choices: remaining });
+        }
+        continue;
+      }
+    }
+    nextBlocks.push(blk);
+  }
+
+  return { blocks: nextBlocks, removed };
+}
+
+/**
+ * 便捷工具：将任意节点名规范化为合法 Ren'Py label 标识符。
  */
 export function sanitizeLabelId(rawName) {
   const cleaned = String(rawName || '')

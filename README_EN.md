@@ -22,24 +22,24 @@
 - Intended users: visual novel developers, fan translation teams, and Ren'Py translators.
 - **[SiliconFlow](https://cloud.siliconflow.cn/i/Cvmvkm5d) is recommended for translation.**
 
-<img width="1600" height="1000" alt="RenpyBox 0.9.1 desktop Translation Task page (dark)" src="./docs/screenshots/desktop-translation-en.png" />
+<img width="1600" height="1000" alt="RenpyBox desktop Translation Task page (dark)" src="./docs/screenshots/desktop-translation-en.png" />
 
-<p align="center">Desktop 0.9.1; project paths, translations, and progress are demo data</p>
+<p align="center">Historical desktop UI demo screenshot (0.9.1 UI); project paths, translations, and progress are demo data</p>
 
 <details>
 <summary>More screenshots</summary>
 
 **Ren'Py Toolbox** (light; English UI)
 
-<img width="1600" height="1120" alt="RenpyBox 0.9.1 desktop Toolbox (light, English)" src="./docs/screenshots/desktop-toolbox-en.png" />
+<img width="1600" height="1120" alt="RenpyBox desktop Toolbox (light, English)" src="./docs/screenshots/desktop-toolbox-en.png" />
 
 **Proofreading** (Chinese UI, optional)
 
-<img width="1600" height="1000" alt="RenpyBox 0.9.1 desktop Proofreading (dark, Chinese UI)" src="./docs/screenshots/desktop-proofreading-zh.png" />
+<img width="1600" height="1000" alt="RenpyBox desktop Proofreading (dark, Chinese UI)" src="./docs/screenshots/desktop-proofreading-zh.png" />
 
 **Character / Worldbook Workbench** (Chinese UI, optional; includes prompt preview)
 
-<img width="1600" height="1000" alt="RenpyBox 0.9.1 desktop Character and Worldbook Workbench (light, Chinese UI)" src="./docs/screenshots/desktop-workbench-zh.png" />
+<img width="1600" height="1000" alt="RenpyBox desktop Character and Worldbook Workbench (light, Chinese UI)" src="./docs/screenshots/desktop-workbench-zh.png" />
 
 </details>
 
@@ -49,7 +49,8 @@
 
 ## Feature Advantages 📌
 
-- Desktop UI: Translation Task, Proofreading, Ren'Py Toolbox, Character / Worldbook Workbench, and Agent Assistant; light / dark themes and Chinese / English UI (some strings may still appear in Chinese).
+- Desktop UI: Translation Task, Proofreading, Ren'Py Toolbox, Character / Worldbook Workbench, Agent Assistant, and **Ren'Py Game Studio**; light / dark themes and Chinese / English UI (some strings may still appear in Chinese).
+- Dual-mode isolation (Translation / Game Studio): switch directly from the top bar; Studio projects (`studio_project_path`) and recent lists are completely isolated from translation projects.
 - One-click translation wizard: automatically detects `game/tl/<lang>` and supports incremental or full extraction and resume from checkpoints. On the task page you can Stop, Continue Task, Write translation files, and Retry failed items.
 - Glossary and do-not-translate management: extract character names, manage local glossaries and preserved-text lists, protect text, apply replacements, and clean mixed-language text. The workbench maintains character cards and worldbook entries, with prompt preview and editing.
 - Free translation: built-in Microsoft Bing, Google, and Bilibili interfaces require no API key. Bing and Google also work with the local glossary.
@@ -57,10 +58,19 @@
 - High-fidelity formatting: AST completion, missing-text scanning, and `miss_patch` support generate `replace_text*.rpy` patches while preserving existing translations.
 - Ren'Py toolbox: RPY formatting, indentation and quote checks and repairs, trailing-space cleanup, batch font replacement, RPA unpacking and packing, RPYC decompilation, language entry and default-language settings, and Android packaging through the Android wrapper workflow.
 - Progress visibility: the Translation Task page shows tokens, progress, and task status.
-- Story blueprint: lays out every story segment by chapter with its file and line number, line count, and translation progress, draws where each choice / jump goes and where it comes from, and shows the scene image for the moment. Use it to learn the structure before translating and to find untranslated segments while translating.
+- Story blueprint (Translation mode): lays out every story segment by chapter with its file and line number, line count, and translation progress, draws where each choice / jump goes and where it comes from, and shows the scene image for the moment. Use it to learn the structure before translating and to find untranslated segments while translating.
 - Character relationship graph: mines relationships from `.rpy` files using the honorific words in the source text, so it does not require translating or generating a worldbook first; when there is no data it tells you the next step based on a project check (no bound project, not unpacked, or not scanned yet).
 
 ![Story blueprint: story segments and jump targets by chapter](./docs/screenshots/desktop-story-blueprint-zh.png)
+
+## Game Studio Mode (Ren'Py Studio) 🎮
+
+Switch to **Game Studio** from the top bar to build your own Ren'Py 8 visual novel visually without touching Translation mode:
+
+1. **Create or open a project**: scaffold a minimal runnable Ren'Py 8 project in one click (or open an existing folder containing `game/`).
+2. **Blueprint wiring (story structure)**: UE5-inspired node cards with color-coded headers, background thumbnails, and left/right execution pins. Drag a wire from an output pin to another node's input pin to create a jump or player choice branch automatically, or hover a wire and click `×` to disconnect.
+3. **Puzzle blocks (scenes & dialogue)**: Scratch/Blockly-inspired color-coded block palette on the left — click or drag interlocking blocks (background, character sprite, dialogue, music, C-shaped choice container, jump, ending) into the stack, synced live with the 16:9 stage preview and raw `.rpy` code view.
+4. **Playtest / Lint / Distribute**: run Lint checks, launch `--warp` playtests from any node, invoke the AI writing assistant, prepare `tl/` translation folders, and package builds via the Ren'Py SDK.
 
 ## Toolbox Modules 🧰
 
@@ -81,16 +91,20 @@ Open proofreading from Toolbox **Review & polish**, or from Translation Task via
 
 ## Download and Migration
 
-Get the Windows x64 installer or ZIP from [GitHub Releases](https://github.com/dclef/RenpyBox/releases). The desktop app includes its runtime, so a separate Python installation is not required. See the [desktop guide](./desktop/README.md) for details.
+Get installers or portable archives for Windows, macOS, and Linux from [GitHub Releases](https://github.com/dclef/RenpyBox/releases). The desktop app bundles its Python 3.12 runtime, so a separate Python installation is not required. See the [desktop guide](./desktop/README.md) for details.
 
-Release assets:
+Release assets (example: `v0.11.0`):
 
-| File | Purpose |
-| --- | --- |
-| `RenpyBox-0.9.4-x64.exe` | Windows installer (recommended) |
-| `RenpyBox-0.9.4-x64.zip` | Portable ZIP; extract fully, then run the app inside |
+| Platform | File | Purpose |
+| --- | --- | --- |
+| **Windows x64** | `RenpyBox-0.11.0-x64.exe` | Inno Setup 6 installer (recommended; live per-file extraction progress & automatic legacy NSIS migration) |
+| **Windows x64** | `RenpyBox-0.11.0-x64.zip` | Portable ZIP; extract fully, then run the app inside |
+| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.dmg` | Apple Silicon disk image (for unsigned builds, right-click → Open or run `xattr -cr /Applications/RenpyBox.app`) |
+| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.zip` | Apple Silicon portable ZIP |
+| **Linux x64** | `RenpyBox-0.11.0-linux-x64.AppImage` | Portable AppImage (`chmod +x` and run) |
+| **Linux x64** | `RenpyBox-0.11.0-linux-x64.tar.gz` | Portable tar.gz archive |
 
-Desktop packaged builds prefer an incremental update from the previous version and fall back to the full installer for other versions or if the incremental update fails (with size and SHA-256 verification). The app keeps its config in `%APPDATA%\RenpyBox` (the legacy `RenpyBox-newUI` folder is migrated automatically on first launch). To migrate from the older Python app, open **Platforms** and choose **Add Platform → Import from older version**, then select the old app's `config.json`; keys live in Windows Credential Manager and are picked up automatically.
+Desktop packaged builds check GitHub Releases and download the full installer matching your platform (`.exe` / `.dmg` / `.AppImage`) with byte-size and SHA-256 verification before launch; incremental/differential patches are not used. The app keeps its config in `%APPDATA%\RenpyBox` (the legacy `RenpyBox-newUI` folder is migrated automatically on first launch). To migrate from the older Python app, open **Platforms** and choose **Add Platform → Import from older version**, then select the old app's `config.json`; keys live in Windows Credential Manager and are picked up automatically.
 
 Older SQLite and JSON translation caches remain usable; upgrading does not force a conversion. For backup or continuing on another machine, open **Project Settings → Project File (.rbox)**:
 

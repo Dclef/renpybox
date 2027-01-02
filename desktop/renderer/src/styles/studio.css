@@ -1223,7 +1223,94 @@
     white-space: nowrap;
   }
 
-  /* ---------- 可视化剧情蓝图画布 ---------- */
+  /* ---------- 顶栏下方 3 步创作流程导览条 ---------- */
+  .rb-studio-flow-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 6px 12px;
+    border: 1px solid var(--rb-border);
+    border-radius: 8px;
+    background: var(--rb-surface);
+    flex-shrink: 0;
+  }
+
+  .rb-studio-flow-steps {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .rb-studio-flow-step {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 10px 4px 6px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--rb-text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+
+  .rb-studio-flow-step:hover {
+    background: var(--rb-surface-hover);
+    color: var(--rb-text-primary);
+  }
+
+  .rb-studio-flow-step[data-active='true'] {
+    border-color: var(--rb-accent);
+    background: var(--rb-accent-surface);
+    color: var(--rb-accent-text);
+    font-weight: 600;
+  }
+
+  .rb-studio-flow-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 19px;
+    height: 19px;
+    border-radius: 999px;
+    background: var(--rb-surface-subtle);
+    border: 1px solid var(--rb-border);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--rb-text-secondary);
+  }
+
+  .rb-studio-flow-step[data-active='true'] .rb-studio-flow-num {
+    background: var(--rb-accent);
+    border-color: var(--rb-accent);
+    color: #fff;
+  }
+
+  .rb-studio-flow-sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--rb-text-tertiary);
+  }
+
+  .rb-studio-flow-sep {
+    color: var(--rb-text-tertiary);
+    font-size: 14px;
+    line-height: 1;
+    user-select: none;
+  }
+
+  .rb-studio-flow-note {
+    font-size: 11.5px;
+    color: var(--rb-text-tertiary);
+    white-space: nowrap;
+  }
+
+  /* ---------- 虚幻 5（UE5）风格蓝图画布 ---------- */
   .rb-studio-bp-wrap {
     flex: 1;
     min-height: 0;
@@ -1233,6 +1320,10 @@
     border-radius: 8px;
     background: var(--rb-surface);
     overflow: hidden;
+  }
+
+  .rb-studio-bp-wrap[data-wiring='true'] .rb-studio-bp-canvas {
+    cursor: crosshair;
   }
 
   .rb-studio-bp-toolbar {
@@ -1262,8 +1353,15 @@
     overflow: hidden;
     cursor: grab;
     background-color: var(--rb-background);
-    background-image: radial-gradient(var(--rb-border) 1px, transparent 1px);
-    background-size: 20px 20px;
+  }
+
+  .rb-studio-bp-grid {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--rb-border) 55%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--rb-border) 55%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--rb-border-strong) 45%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--rb-border-strong) 45%, transparent) 1px, transparent 1px);
+    background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
   }
 
   .rb-studio-bp-canvas:active {
@@ -1277,68 +1375,213 @@
   .rb-studio-bp-edges {
     position: absolute;
     inset: 0;
-    pointer-events: none;
     overflow: visible;
+    pointer-events: none;
+  }
+
+  .rb-studio-bp-edge-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14;
+    pointer-events: stroke;
+    cursor: pointer;
   }
 
   .rb-studio-bp-edge-path {
     fill: none;
     stroke: var(--rb-accent);
-    stroke-width: 2;
-    opacity: 0.78;
+    stroke-width: 2.2;
+    opacity: 0.86;
+    transition: stroke-width 0.12s ease, opacity 0.12s ease;
+  }
+
+  .rb-studio-bp-edge-path[data-kind='choice'] {
+    stroke: #f59e0b;
   }
 
   .rb-studio-bp-edge-path[data-kind='call'] {
-    stroke-dasharray: 5 4;
+    stroke: #06b6d4;
+    stroke-dasharray: 6 4;
   }
 
-  .rb-studio-bp-edge-label {
-    display: inline-block;
-    max-width: 136px;
-    padding: 2px 7px;
+  .rb-studio-bp-edge-group[data-hovered='true'] .rb-studio-bp-edge-path {
+    stroke-width: 3.2;
+    opacity: 1;
+    filter: drop-shadow(0 0 4px rgba(59, 130, 246, 0.35));
+  }
+
+  .rb-studio-bp-wire-preview {
+    fill: none;
+    stroke: #22c55e;
+    stroke-width: 2.6;
+    stroke-dasharray: 7 4;
+    pointer-events: none;
+  }
+
+  .rb-studio-bp-wire-preview[data-snapped='true'] {
+    stroke-dasharray: none;
+    stroke-width: 3.2;
+    filter: drop-shadow(0 0 5px rgba(34, 197, 94, 0.55));
+  }
+
+  .rb-studio-bp-edge-pill-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+  }
+
+  .rb-studio-bp-edge-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 150px;
+    padding: 2px 6px 2px 8px;
     border-radius: 999px;
-    border: 1px solid var(--rb-border);
+    border: 1px solid var(--rb-border-strong);
     background: var(--rb-surface);
     color: var(--rb-text-primary);
     font-size: 11px;
     line-height: 1.4;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+    pointer-events: auto;
+  }
+
+  .rb-studio-bp-edge-pill[data-kind='choice'] {
+    border-color: rgba(245, 158, 11, 0.65);
+  }
+
+  .rb-studio-bp-edge-pill[data-kind='call'] {
+    border-color: rgba(6, 182, 212, 0.65);
+  }
+
+  .rb-studio-bp-edge-pill-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-    text-align: center;
+  }
+
+  .rb-studio-bp-edge-del {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #fff;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.1s ease, background-color 0.1s ease;
+  }
+
+  .rb-studio-bp-edge-del:hover {
+    background: #dc2626;
+    transform: scale(1.1);
   }
 
   .rb-studio-bp-node {
     position: absolute;
     display: flex;
     flex-direction: column;
+    border: 0;
     border-radius: 8px;
-    border: 1.5px solid var(--rb-border-strong);
     background: var(--rb-surface);
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
-    overflow: hidden;
+    box-shadow:
+      0 0 0 1.5px var(--rb-border-strong),
+      0 6px 18px rgba(0, 0, 0, 0.14);
+    overflow: visible;
     cursor: pointer;
     user-select: none;
-    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    transition: box-shadow 0.12s ease;
   }
 
   .rb-studio-bp-node:hover {
-    border-color: var(--rb-accent);
+    box-shadow:
+      0 0 0 1.5px var(--rb-accent),
+      0 8px 22px rgba(0, 0, 0, 0.18);
   }
 
   .rb-studio-bp-node[data-selected='true'] {
-    border-color: var(--rb-accent);
-    box-shadow: 0 0 0 2px var(--rb-accent-surface), 0 6px 16px rgba(0, 0, 0, 0.14);
+    box-shadow:
+      0 0 0 2px var(--rb-accent),
+      0 0 0 5px var(--rb-accent-surface),
+      0 10px 26px rgba(0, 0, 0, 0.2);
+  }
+
+  .rb-studio-bp-node[data-drop-target='true'] {
+    box-shadow:
+      0 0 0 2.5px #22c55e,
+      0 0 0 6px rgba(34, 197, 94, 0.22),
+      0 10px 26px rgba(0, 0, 0, 0.22);
+  }
+
+  .rb-studio-bp-node[data-role='orphan']:not([data-selected='true']):not([data-drop-target='true']) {
+    box-shadow:
+      0 0 0 1.5px #d97706,
+      0 5px 14px rgba(0, 0, 0, 0.12);
+  }
+
+  .rb-studio-bp-node-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 10px;
+    border-radius: 8px 8px 0 0;
+    color: #fff;
+    background: linear-gradient(90deg, #1d4ed8, #1e40af);
+    flex-shrink: 0;
+    box-sizing: border-box;
+  }
+
+  .rb-studio-bp-node-head[data-role='entry'] {
+    background: linear-gradient(90deg, #b91c1c, #991b1b);
+  }
+
+  .rb-studio-bp-node-head[data-role='branch'] {
+    background: linear-gradient(90deg, #c2410c, #b45309);
+  }
+
+  .rb-studio-bp-node-head[data-role='ending'] {
+    background: linear-gradient(90deg, #047857, #065f46);
+  }
+
+  .rb-studio-bp-node-head[data-role='orphan'] {
+    background: linear-gradient(90deg, #52525b, #3f3f46);
+  }
+
+  .rb-studio-bp-node-role {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .rb-studio-bp-node-id {
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0.92;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 145px;
   }
 
   .rb-studio-bp-node-banner {
     position: relative;
-    height: 60px;
     background: var(--rb-surface-subtle);
     border-bottom: 1px solid var(--rb-divider);
     overflow: hidden;
     flex-shrink: 0;
+    box-sizing: border-box;
   }
 
   .rb-studio-bp-node-banner img {
@@ -1351,7 +1594,7 @@
   .rb-studio-bp-node-banner-fallback {
     width: 100%;
     height: 100%;
-    padding: 0 10px;
+    padding: 0 10px 18px;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1360,66 +1603,157 @@
     background: linear-gradient(135deg, var(--rb-surface-subtle), var(--rb-background));
   }
 
-  .rb-studio-bp-node-badges {
+  .rb-studio-bp-node-banner-scrim {
     position: absolute;
-    top: 5px;
-    left: 6px;
-    right: 6px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    pointer-events: none;
-  }
-
-  .rb-studio-bp-node-body {
-    flex: 1;
-    padding: 7px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-height: 0;
-  }
-
-  .rb-studio-bp-node-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--rb-text-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 14px 10px 5px;
+    background: linear-gradient(to top, rgba(12, 14, 20, 0.85), rgba(12, 14, 20, 0));
   }
 
   .rb-studio-bp-node-preview {
-    flex: 1;
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--rb-text-secondary);
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-  }
-
-  .rb-studio-bp-node-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    display: block;
     font-size: 11px;
-    color: var(--rb-text-tertiary);
-  }
-
-  .rb-studio-bp-node-foot > span {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-  }
-
-  .rb-studio-bp-node-file {
+    line-height: 1.3;
+    color: #f4f4f5;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 110px;
+  }
+
+  .rb-studio-bp-pins {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    flex-shrink: 0;
+  }
+
+  .rb-studio-bp-pin-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0 14px 0 18px;
+    box-sizing: border-box;
+    font-size: 11.5px;
+    color: var(--rb-text-secondary);
+  }
+
+  .rb-studio-bp-pin-row[data-kind='choice'] .rb-studio-bp-pin-label {
+    color: #d97706;
+    font-weight: 500;
+  }
+
+  .rb-studio-bp-pin-row[data-kind='call'] .rb-studio-bp-pin-label {
+    color: #0891b2;
+  }
+
+  .rb-studio-bp-pin-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 215px;
+  }
+
+  .rb-studio-bp-pin-drag-row {
+    cursor: crosshair;
+    border-radius: 4px;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .rb-studio-bp-pin-drag-row:hover {
+    background: rgba(34, 197, 94, 0.12);
+    color: #16a34a;
+  }
+
+  .rb-studio-bp-pin-drag-row[data-disabled='true'] {
+    cursor: default;
+    opacity: 0.45;
+  }
+
+  .rb-studio-bp-pin-new-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--rb-text-tertiary);
+  }
+
+  .rb-studio-bp-pin-drag-row:hover .rb-studio-bp-pin-new-label {
+    color: #16a34a;
+  }
+
+  .rb-studio-bp-pin {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--rb-text-secondary);
+    z-index: 3;
+    transition: transform 0.12s ease, color 0.12s ease;
+  }
+
+  .rb-studio-bp-pin-in {
+    left: -7px;
+    transform: translateY(-50%);
+    color: var(--rb-accent);
+  }
+
+  .rb-studio-bp-pin-in[data-active='true'] {
+    color: #22c55e;
+    transform: translateY(-50%) scale(1.3);
+  }
+
+  .rb-studio-bp-pin-out {
+    right: -7px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--rb-accent);
+  }
+
+  .rb-studio-bp-pin-out[data-kind='choice'] {
+    color: #f59e0b;
+  }
+
+  .rb-studio-bp-pin-out[data-kind='call'] {
+    color: #06b6d4;
+  }
+
+  .rb-studio-bp-pin-new {
+    color: #22c55e;
+  }
+
+  .rb-studio-bp-pin-drag-row:hover .rb-studio-bp-pin-new {
+    transform: translateY(-50%) scale(1.25);
+  }
+
+  .rb-studio-bp-node-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 8px 0 10px;
+    border-top: 1px solid var(--rb-divider);
+    border-radius: 0 0 8px 8px;
+    background: var(--rb-surface-subtle);
+    flex-shrink: 0;
+    box-sizing: border-box;
+  }
+
+  .rb-studio-bp-node-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--rb-text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rb-studio-bp-node-btn-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .rb-studio-bp-hint {
@@ -1476,25 +1810,16 @@
   .rb-studio-bp-legend-line {
     display: inline-block;
     width: 18px;
-    border-top: 2px solid var(--rb-accent);
+    border-top: 2.5px solid var(--rb-accent);
+  }
+
+  .rb-studio-bp-legend-line[data-kind='choice'] {
+    border-top-color: #f59e0b;
   }
 
   .rb-studio-bp-legend-line[data-kind='call'] {
+    border-top-color: #06b6d4;
     border-top-style: dashed;
-  }
-
-  .rb-studio-bp-node-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 8px;
-    border-top: 1px solid var(--rb-divider);
-    background: var(--rb-surface-subtle);
-    flex-shrink: 0;
-  }
-
-  .rb-studio-bp-node-actions .ant-btn {
-    flex: 1;
   }
 
   .rb-studio-field-help {
@@ -1503,7 +1828,7 @@
     line-height: 1.4;
   }
 
-  /* ---------- 零代码积木编剧卡片流 ---------- */
+  /* ---------- Scratch / Blockly 儿童积木风格零代码编剧 ---------- */
   .rb-studio-blocks-shell {
     flex: 1;
     min-height: 0;
@@ -1519,6 +1844,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--rb-divider);
@@ -1526,103 +1852,448 @@
     flex-shrink: 0;
   }
 
-  .rb-studio-blocks-scroll {
+  .rb-studio-scratch-layout {
     flex: 1;
     min-height: 0;
+    display: grid;
+    grid-template-columns: 118px minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .rb-studio-palette {
+    min-height: 0;
     overflow-y: auto;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .rb-studio-blk-card {
-    border: 1px solid var(--rb-border);
-    border-left: 3px solid var(--rb-border-strong);
-    border-radius: 8px;
+    padding: 10px 8px;
+    border-right: 1px solid var(--rb-divider);
     background: var(--rb-surface);
-    padding: 9px 12px;
     display: flex;
     flex-direction: column;
+    gap: 12px;
+  }
+
+  .rb-studio-palette-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .rb-studio-palette-cat {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--rb-text-tertiary);
+    padding: 0 4px;
+    letter-spacing: 0.03em;
+  }
+
+  .rb-studio-palette-items {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .rb-studio-palette-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #fff;
+    cursor: grab;
+    text-align: left;
+    box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.18);
+    transition: transform 0.1s ease, filter 0.12s ease;
+  }
+
+  .rb-studio-palette-pill:hover {
+    filter: brightness(1.07);
+    transform: translateX(2px);
+  }
+
+  .rb-studio-palette-pill:active {
+    cursor: grabbing;
+    transform: scale(0.97);
+  }
+
+  .rb-studio-palette-pill[data-cat='looks'] { background: #7c3aed; }
+  .rb-studio-palette-pill[data-cat='dialogue'] { background: #2563eb; }
+  .rb-studio-palette-pill[data-cat='sound'] { background: #ea580c; }
+  .rb-studio-palette-pill[data-cat='control'] { background: #d97706; }
+  .rb-studio-palette-pill[data-cat='flow'] { background: #0891b2; }
+  .rb-studio-palette-pill[data-cat='ending'] { background: #dc2626; }
+
+  .rb-studio-puzzle-scroll {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 16px 40px;
+    background-color: var(--rb-background);
+    background-image: radial-gradient(color-mix(in srgb, var(--rb-border) 70%, transparent) 1px, transparent 1px);
+    background-size: 18px 18px;
+  }
+
+  .rb-studio-puzzle-stack {
+    display: flex;
+    flex-direction: column;
+    max-width: 720px;
+  }
+
+  /* Scratch 圆顶帽子积木 */
+  .rb-studio-hat-block {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
+    align-self: flex-start;
+    padding: 11px 20px 10px 16px;
+    border-radius: 22px 22px 8px 8px;
+    background: linear-gradient(180deg, #f59e0b, #d97706);
+    color: #fff;
+    font-size: 13.5px;
+    font-weight: 700;
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.25),
+      inset 0 -3px 0 rgba(0, 0, 0, 0.16),
+      0 3px 10px rgba(217, 119, 6, 0.28);
+    margin-bottom: 4px;
+  }
+
+  .rb-studio-hat-block::after {
+    content: '';
+    position: absolute;
+    left: 22px;
+    bottom: -6px;
+    width: 28px;
+    height: 6px;
+    border-radius: 0 0 6px 6px;
+    background: #d97706;
+    z-index: 2;
+  }
+
+  .rb-studio-pz-slot-wrap {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .rb-studio-drop-line {
+    height: 6px;
+    border-radius: 999px;
+    margin: 1px 0;
+    background: transparent;
+    transition: background-color 0.1s ease, height 0.1s ease, box-shadow 0.1s ease;
+  }
+
+  .rb-studio-drop-line[data-active='true'] {
+    height: 6px;
+    background: #22c55e;
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.26);
+  }
+
+  .rb-studio-puzzle-empty {
+    margin-top: 8px;
+    padding: 28px 18px;
+    border: 2px dashed var(--rb-border-strong);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--rb-surface) 72%, transparent);
+    color: var(--rb-text-secondary);
+    font-size: 13px;
+    text-align: center;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+
+  .rb-studio-puzzle-empty[data-over='true'] {
+    border-color: #22c55e;
+    background: rgba(34, 197, 94, 0.1);
+  }
+
+  /* 凹凸卡扣拼图积木 */
+  .rb-studio-puzzle-block {
+    --pz-color: #2563eb;
+    --pz-dark: #1d4ed8;
+    position: relative;
+    padding: 8px 12px 10px 10px;
+    border-radius: 9px;
+    border: 1px solid color-mix(in srgb, var(--pz-color) 42%, var(--rb-border));
+    border-left: 7px solid var(--pz-color);
+    background: color-mix(in srgb, var(--pz-color) 7%, var(--rb-surface));
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     cursor: pointer;
-    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    box-shadow:
+      inset 0 -2px 0 color-mix(in srgb, var(--pz-color) 18%, transparent),
+      0 2px 6px rgba(0, 0, 0, 0.06);
+    transition: transform 0.1s ease, box-shadow 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
   }
 
-  .rb-studio-blk-card[data-type='dialogue'] { border-left-color: var(--rb-accent); }
-  .rb-studio-blk-card[data-type='scene'] { border-left-color: #10b981; }
-  .rb-studio-blk-card[data-type='show'],
-  .rb-studio-blk-card[data-type='hide'] { border-left-color: #8b5cf6; }
-  .rb-studio-blk-card[data-type='music'],
-  .rb-studio-blk-card[data-type='stop_music'] { border-left-color: #f59e0b; }
-  .rb-studio-blk-card[data-type='menu'] { border-left-color: #ec4899; }
-  .rb-studio-blk-card[data-type='jump'],
-  .rb-studio-blk-card[data-type='call'] { border-left-color: #06b6d4; }
-  .rb-studio-blk-card[data-type='return'] { border-left-color: #22c55e; }
-
-  .rb-studio-blk-card[data-active='true'] {
-    border-color: var(--rb-accent);
-    box-shadow: 0 0 0 1px var(--rb-accent-surface);
+  .rb-studio-puzzle-block[data-cat='looks'] { --pz-color: #7c3aed; --pz-dark: #6d28d9; }
+  .rb-studio-puzzle-block[data-cat='dialogue'] { --pz-color: #2563eb; --pz-dark: #1d4ed8; }
+  .rb-studio-puzzle-block[data-cat='sound'] { --pz-color: #ea580c; --pz-dark: #c2410c; }
+  .rb-studio-puzzle-block[data-cat='control'] { --pz-color: #d97706; --pz-dark: #b45309; }
+  .rb-studio-puzzle-block[data-cat='flow'] { --pz-color: #0891b2; --pz-dark: #0e7490; }
+  .rb-studio-puzzle-block[data-cat='ending'] { --pz-color: #dc2626; --pz-dark: #b91c1c; }
+  .rb-studio-puzzle-block[data-cat='raw'] {
+    --pz-color: #64748b;
+    --pz-dark: #475569;
+    background: var(--rb-surface-subtle);
   }
 
-  .rb-studio-blk-card-head {
+  /* 顶部凹槽与底部凸起卡扣 */
+  .rb-studio-puzzle-block::after {
+    content: '';
+    position: absolute;
+    left: 20px;
+    bottom: -5px;
+    width: 24px;
+    height: 5px;
+    border-radius: 0 0 5px 5px;
+    background: var(--pz-color);
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  .rb-studio-puzzle-block.is-cap {
+    border-radius: 9px 9px 18px 18px;
+  }
+
+  .rb-studio-puzzle-block.is-cap::after {
+    display: none;
+  }
+
+  .rb-studio-puzzle-block[data-active='true'] {
+    border-color: var(--pz-color);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--pz-color) 28%, transparent),
+      0 5px 14px rgba(0, 0, 0, 0.12);
+  }
+
+  .rb-studio-puzzle-block[data-dragging='true'] {
+    opacity: 0.45;
+    transform: scale(0.99);
+  }
+
+  .rb-studio-pz-chrome {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    min-height: 20px;
   }
 
-  .rb-studio-blk-title {
+  .rb-studio-pz-grip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--rb-text-secondary);
+    gap: 4px;
+    padding: 1px 6px 1px 2px;
+    border-radius: 5px;
+    color: var(--pz-color);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: grab;
+    user-select: none;
   }
 
-  .rb-studio-blk-index {
+  .rb-studio-pz-grip:hover {
+    background: color-mix(in srgb, var(--pz-color) 12%, transparent);
+  }
+
+  .rb-studio-pz-grip:active {
+    cursor: grabbing;
+  }
+
+  .rb-studio-pz-order {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-    font-size: 11px;
-    color: var(--rb-text-tertiary);
     font-variant-numeric: tabular-nums;
   }
 
-  .rb-studio-blk-actions {
+  .rb-studio-pz-actions {
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    opacity: 0.72;
+    transition: opacity 0.12s ease;
   }
 
-  .rb-studio-blk-body {
+  .rb-studio-puzzle-block:hover .rb-studio-pz-actions,
+  .rb-studio-puzzle-block[data-active='true'] .rb-studio-pz-actions {
+    opacity: 1;
+  }
+
+  .rb-studio-pz-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--rb-text-secondary);
+    cursor: pointer;
+  }
+
+  .rb-studio-pz-icon-btn:hover:not(:disabled) {
+    background: var(--rb-surface-hover);
+    color: var(--rb-text-primary);
+  }
+
+  .rb-studio-pz-icon-btn.is-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.14);
+    color: #dc2626;
+  }
+
+  .rb-studio-pz-icon-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
+  .rb-studio-pz-sentence {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px 8px;
   }
 
-  .rb-studio-blk-dialogue {
+  .rb-studio-pz-sentence.is-ending {
+    color: var(--pz-color);
+    padding: 2px 0;
+  }
+
+  .rb-studio-pz-word {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--rb-text-primary);
+    white-space: nowrap;
+  }
+
+  .rb-studio-pz-word.is-c-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--pz-dark);
+  }
+
+  .rb-studio-pz-dialogue {
     display: flex;
     flex-direction: column;
     gap: 7px;
   }
 
-  .rb-studio-blk-inline {
+  .rb-studio-pz-bubble {
+    border-radius: 10px 10px 10px 4px;
+    background: var(--rb-surface);
+  }
+
+  .rb-studio-pz-input {
+    max-width: 180px;
+  }
+
+  /* C 形分支容器积木 */
+  .rb-studio-puzzle-block.is-c-block {
+    padding-right: 10px;
+  }
+
+  .rb-studio-pz-c-body {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: 8px;
   }
 
-  .rb-studio-blk-mini-label {
-    font-size: 11.5px;
+  .rb-studio-pz-c-mouth {
+    margin-left: 8px;
+    padding: 8px 8px 8px 12px;
+    border-left: 5px solid var(--pz-color);
+    border-radius: 0 8px 8px 0;
+    background: var(--rb-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .rb-studio-pz-c-slot {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--pz-color) 28%, var(--rb-border));
+    background: color-mix(in srgb, var(--pz-color) 5%, var(--rb-surface-subtle));
+  }
+
+  .rb-studio-pz-slot-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--pz-color) 16%, transparent);
+    color: var(--pz-dark);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .rb-studio-pz-slot-arrow {
+    color: var(--pz-color);
+    font-weight: 700;
+  }
+
+  .rb-studio-pz-c-foot {
+    padding-left: 8px;
+  }
+
+  /* 安静折叠的高级代码胶囊 */
+  .rb-studio-pz-raw-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .rb-studio-pz-raw-toggle {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
     color: var(--rb-text-secondary);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .rb-studio-pz-raw-toggle:hover {
+    background: var(--rb-surface-hover);
+    color: var(--rb-text-primary);
+  }
+
+  .rb-studio-pz-raw-snippet {
+    margin-left: auto;
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    color: var(--rb-text-tertiary);
+    background: var(--rb-surface);
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--rb-border);
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .rb-studio-blk-thumb {
     width: 48px;
     height: 30px;
-    border-radius: 4px;
+    border-radius: 5px;
     object-fit: cover;
     border: 1px solid var(--rb-border);
     background: var(--rb-surface-subtle);
@@ -1644,43 +2315,9 @@
     flex-shrink: 0;
   }
 
-  .rb-studio-blk-choices {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .rb-studio-blk-choice-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px 8px;
-    border-radius: 6px;
-    background: var(--rb-surface-subtle);
-    border: 1px solid var(--rb-border);
-  }
-
   .rb-studio-raw-area {
     font-family: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
     font-size: 12px;
-  }
-
-  .rb-studio-blk-addbar {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px 12px;
-    border-top: 1px solid var(--rb-divider);
-    background: var(--rb-surface);
-    flex-shrink: 0;
-  }
-
-  .rb-studio-blk-addbar-label {
-    font-size: 11.5px;
-    color: var(--rb-text-secondary);
-    white-space: nowrap;
   }
 
   .rb-studio-stage-stepper {
@@ -1692,5 +2329,38 @@
     border-radius: 6px;
     border: 1px solid var(--rb-border);
     background: var(--rb-surface-subtle);
+  }
+
+  /* 窄屏下将积木盒折叠到顶部横向条 */
+  @media (max-width: 1180px) {
+    .rb-studio-scratch-layout {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .rb-studio-palette {
+      border-right: 0;
+      border-bottom: 1px solid var(--rb-divider);
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      padding: 8px 10px;
+      max-height: 132px;
+    }
+
+    .rb-studio-palette-group {
+      flex-direction: row;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .rb-studio-palette-items {
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
+
+    .rb-studio-palette-pill {
+      width: auto;
+    }
   }
 }

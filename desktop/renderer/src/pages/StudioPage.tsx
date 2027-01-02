@@ -68,12 +68,12 @@ import { useT, type TextKey } from '../i18n';
 import type { PageKey } from '../nav';
 import {
   computeStageFromBlocks,
+  connectNodeBlocks,
   createDefaultBlock,
-  makeBlockId,
+  disconnectEdgeFromBlocks,
   parseScriptToSceneGraph,
   serializeSceneGraphToScript,
   type StudioBlock,
-  type StudioMenuChoice,
   type StudioSceneGraph,
 } from './studio/studioBlocks.mjs';
 import {
@@ -93,6 +93,7 @@ import type {
   SdkLintResponse,
   StudioAiMode,
   StudioAssetItem,
+  StudioBlueprintEdge,
   StudioBlueprintNode,
   StudioBlueprintResponse,
   StudioCharacter,
@@ -575,33 +576,12 @@ export function StudioPage(props: {
         const srcGraph = parseScriptToSceneGraph(srcDetail.content);
         const targetScene = srcGraph.scenes.find((s) => s.id === opts.connectFrom);
         if (targetScene) {
-          const nextBlocks = [...targetScene.blocks];
-          let insertAt = nextBlocks.length;
-          while (insertAt > 0 && nextBlocks[insertAt - 1].type === 'return') {
-            insertAt -= 1;
-          }
-          if (opts.connectKind === 'jump') {
-            nextBlocks.splice(insertAt, 0, createDefaultBlock('jump', { target: opts.nodeId }));
-          } else {
-            const newChoice: StudioMenuChoice = {
-              id: makeBlockId('ch'),
-              text: opts.choiceText || opts.nodeId,
-              action: 'jump',
-              target: opts.nodeId,
-              replyText: '',
-              rawLines: [],
-            };
-            const lastMenuIdx = [...nextBlocks].reverse().findIndex((b) => b.type === 'menu');
-            if (lastMenuIdx !== -1) {
-              const realIdx = nextBlocks.length - 1 - lastMenuIdx;
-              const existingMenu = nextBlocks[realIdx];
-              if (existingMenu.type === 'menu') {
-                nextBlocks[realIdx] = { ...existingMenu, choices: [...existingMenu.choices, newChoice] };
-              }
-            } else {
-              nextBlocks.splice(insertAt, 0, { id: makeBlockId('menu'), type: 'menu', choices: [newChoice] });
-            }
-          }
+          const nextBlocks = connectNodeBlocks(
+            targetScene.blocks,
+            opts.nodeId,
+            opts.connectKind,
+            opts.choiceText,
+          );
           const updatedSrc = serializeSceneGraphToScript({
             ...srcGraph,
             scenes: srcGraph.scenes.map((s) =>
@@ -636,6 +616,80 @@ export function StudioPage(props: {
 
       pushToast('success', tf('studio_bp_node_created', { id: opts.nodeId }));
       await loadOverview({ selectScript: cleanTargetFile, selectScene: opts.nodeId, silent: true });
+    } catch (err) {
+      pushToast('error', String(err instanceof Error ? err.message : err));
+    }
+  };
+
+  // ---------- 蓝图画布连线 / 断线（直接无损写回对应 .rpy 脚本） ----------
+  const handleConnectBlueprintNodes = async (opts: {
+    from: string;
+    to: string;
+    kind: 'jump' | 'choice';
+    choiceText: string;
+  }) => {
+    if (!opts.from || !opts.to || opts.from === opts.to) return;
+    if (isDirty) {
+      const ok = await handleSaveScript(false);
+      if (!ok) return;
+    }
+    const srcNode = blueprint?.nodes.find((n) => n.id === opts.from);
+    const srcFile = srcNode?.file || selectedPath || 'script.rpy';
+    try {
+      const detail = await api.readStudioScript(srcFile);
+      const srcGraph = parseScriptToSceneGraph(detail.content);
+      const targetScene = srcGraph.scenes.find((s) => s.id === opts.from);
+      if (!targetScene) {
+        pushToast('warning', `未在 game/${srcFile} 中找到节点 ${opts.from}`);
+        return;
+      }
+      const nextBlocks = connectNodeBlocks(targetScene.blocks, opts.to, opts.kind, opts.choiceText);
+      const updated = serializeSceneGraphToScript({
+        ...srcGraph,
+        scenes: srcGraph.scenes.map((s) => (s.id === opts.from ? { ...s, blocks: nextBlocks } : s)),
+      });
+      const saved = await api.saveStudioScript({ path: srcFile, content: updated, expected_mtime: null });
+      if (srcFile === selectedPath) {
+        setScriptContent(updated);
+        setSavedContent(updated);
+        setScriptMtime(saved.mtime);
+      }
+      pushToast('success', tf('studio_bp_wire_connected', { from: opts.from, to: opts.to }));
+      await loadOverview({ silent: true });
+    } catch (err) {
+      pushToast('error', String(err instanceof Error ? err.message : err));
+    }
+  };
+
+  const handleDisconnectBlueprintEdge = async (edge: StudioBlueprintEdge) => {
+    if (isDirty) {
+      const ok = await handleSaveScript(false);
+      if (!ok) return;
+    }
+    const srcNode = blueprint?.nodes.find((n) => n.id === edge.from);
+    const srcFile = srcNode?.file || selectedPath || 'script.rpy';
+    try {
+      const detail = await api.readStudioScript(srcFile);
+      const srcGraph = parseScriptToSceneGraph(detail.content);
+      const targetScene = srcGraph.scenes.find((s) => s.id === edge.from);
+      if (!targetScene) return;
+      const { blocks: nextBlocks, removed } = disconnectEdgeFromBlocks(targetScene.blocks, edge);
+      if (!removed) {
+        pushToast('warning', t('studio_bp_wire_disconnect_miss'));
+        return;
+      }
+      const updated = serializeSceneGraphToScript({
+        ...srcGraph,
+        scenes: srcGraph.scenes.map((s) => (s.id === edge.from ? { ...s, blocks: nextBlocks } : s)),
+      });
+      const saved = await api.saveStudioScript({ path: srcFile, content: updated, expected_mtime: null });
+      if (srcFile === selectedPath) {
+        setScriptContent(updated);
+        setSavedContent(updated);
+        setScriptMtime(saved.mtime);
+      }
+      pushToast('success', tf('studio_bp_wire_disconnected', { from: edge.from, to: edge.to }));
+      await loadOverview({ silent: true });
     } catch (err) {
       pushToast('error', String(err instanceof Error ? err.message : err));
     }
@@ -1253,6 +1307,51 @@ export function StudioPage(props: {
         </div>
       </header>
 
+      {/* 顶栏下方 3 步创作流程导览条（蓝图连线 › 积木编剧 › 试玩与打包） */}
+      {overview?.bound ? (
+        <nav className="rb-studio-flow-bar" aria-label={t('app_mode_studio')}>
+          <div className="rb-studio-flow-steps">
+            <button
+              type="button"
+              className="rb-studio-flow-step"
+              data-active={viewMode === 'blueprint' ? 'true' : 'false'}
+              onClick={() => handleChangeViewMode('blueprint')}
+            >
+              <span className="rb-studio-flow-num">1</span>
+              <span>{t('studio_flow_step1_title')}</span>
+              <span className="rb-studio-flow-sub">{t('studio_flow_step1_sub')}</span>
+            </button>
+            <span className="rb-studio-flow-sep" aria-hidden="true">›</span>
+            <button
+              type="button"
+              className="rb-studio-flow-step"
+              data-active={viewMode === 'blocks' ? 'true' : 'false'}
+              onClick={() => handleChangeViewMode('blocks')}
+            >
+              <span className="rb-studio-flow-num">2</span>
+              <span>{t('studio_flow_step2_title')}</span>
+              <span className="rb-studio-flow-sub">{t('studio_flow_step2_sub')}</span>
+            </button>
+            <span className="rb-studio-flow-sep" aria-hidden="true">›</span>
+            <button
+              type="button"
+              className="rb-studio-flow-step"
+              data-active="false"
+              onClick={() => void handleLaunch()}
+            >
+              <span className="rb-studio-flow-num">3</span>
+              <span>{t('studio_flow_step3_title')}</span>
+              <span className="rb-studio-flow-sub">{t('studio_flow_step3_sub')}</span>
+            </button>
+          </div>
+          <span className="rb-studio-flow-note">
+            {viewMode === 'blueprint'
+              ? t('studio_flow_tip_bp')
+              : tf('studio_flow_tip_blocks', { id: activeScene?.id || selectedSceneId || '—' })}
+          </span>
+        </nav>
+      ) : null}
+
       {/* 主区 */}
       {loading && !overview ? (
         <div className="rb-studio-empty-wrap">
@@ -1327,6 +1426,8 @@ export function StudioPage(props: {
             setViewMode('blocks');
           }}
           onCreateNode={handleCreateBlueprintNode}
+          onConnectNodes={handleConnectBlueprintNodes}
+          onDisconnectEdge={handleDisconnectBlueprintEdge}
         />
       ) : (
         /* 视图 2 & 3：积木编剧（零代码）/ 代码视图 + 右侧互动舞台 */

@@ -20,24 +20,24 @@
 - 目标用户：视觉小说开发者、同人翻译组、Ren'Py翻译者
 - **建议使用[硅基流动](https://cloud.siliconflow.cn/i/Cvmvkm5d) 进行翻译**
 
-<img width="1600" height="1000" alt="RenpyBox 0.9.1 桌面版翻译任务页（深色）" src="./docs/screenshots/desktop-translation-zh.png" />
+<img width="1600" height="1000" alt="RenpyBox 桌面版翻译任务页（深色）" src="./docs/screenshots/desktop-translation-zh.png" />
 
-<p align="center">0.9.1 桌面版；项目、译文与进度为演示数据</p>
+<p align="center">桌面版历史演示截图（0.9.1 UI）；项目、译文与进度为演示数据</p>
 
 <details>
 <summary>更多界面预览</summary>
 
 **Ren'Py 工具箱**（浅色；推荐流程 / 翻译方式 / 资源与词表 / 工程与修复）
 
-<img width="1600" height="1120" alt="RenpyBox 0.9.1 桌面版工具箱（浅色）" src="./docs/screenshots/desktop-toolbox-zh.png" />
+<img width="1600" height="1120" alt="RenpyBox 桌面版工具箱（浅色）" src="./docs/screenshots/desktop-toolbox-zh.png" />
 
 **平行校对台**（深色）
 
-<img width="1600" height="1000" alt="RenpyBox 0.9.1 桌面版平行校对台（深色）" src="./docs/screenshots/desktop-proofreading-zh.png" />
+<img width="1600" height="1000" alt="RenpyBox 桌面版平行校对台（深色）" src="./docs/screenshots/desktop-proofreading-zh.png" />
 
 **角色 / 世界观工作台**（浅色；含提示词预览）
 
-<img width="1600" height="1000" alt="RenpyBox 0.9.1 桌面版角色与世界观工作台（浅色）" src="./docs/screenshots/desktop-workbench-zh.png" />
+<img width="1600" height="1000" alt="RenpyBox 桌面版角色与世界观工作台（浅色）" src="./docs/screenshots/desktop-workbench-zh.png" />
 
 </details>
 
@@ -45,7 +45,8 @@
 - 本工具仅限合法使用。任何利用本工具实施违法、侵权或违法牟利活动的行为，均不受项目方认可或支持；相关法律责任由行为人依法自行承担
 
 ## 功能优势 📌
-- 桌面界面：翻译任务、平行校对台、Ren'Py 工具箱、角色 / 世界观工作台、Agent 助手；支持浅色 / 深色主题与中英文界面切换（部分文案仍可能显示中文）
+- 桌面界面：翻译任务、平行校对台、Ren'Py 工具箱、角色 / 世界观工作台、Agent 助手、**Ren'Py 游戏创作工作台**；支持浅色 / 深色主题与中英文界面切换（部分文案仍可能显示中文）
+- 双模式隔离（汉化模式 / 游戏创作）：顶栏一键切换，创作工程（`studio_project_path`）与汉化工程完全独立，互不覆盖配置
 - 一键翻译向导：自动检测 `game/tl/<lang>`，支持增量/全量提取、断点续译；任务页可「停止」「继续任务」「写入译文文件」「重翻失败项」
 - 术语与禁译：角色名提取、术语表 / 禁翻表本地管理，支持文本保护、前后替换、混合语清理；工作台可维护角色卡与世界观，并预览 / 编辑翻译提示词
 - 免费翻译：内置微软必应、谷歌和哔哩哔哩的免费翻译接口，无需申请 Key。微软必应和谷歌也可用于本地词库。
@@ -54,10 +55,18 @@
 - Ren'Py 工具链：RPY 格式化、缩进/引号检查与修复、尾空格清理、批量字体替换、RPA 解包/打包、RPYC 反编译、语言入口/默认语言设置、安卓打包（安卓外壳打包）
 - 进度可视化：翻译任务页展示 token / 进度与任务状态
 - Agent 一条龙：在「Agent 助手」里一句话完成解包 → 反编译 → 抽取 → 翻译 → 回填 → 兜底，只确认一次；也可逐步指挥，上下文与轮次上限按所选模型的容量自动推导
-- 剧情蓝图：按章节把全部剧情摊开查看，每段剧情标注所在文件行号、台词量与已译进度，配当时的场景画面，并画出「选项 / 跳转」的去向与来源；翻译前就能用来摸清结构，翻译中用来定位还没翻的段落
+- 剧情蓝图（汉化模式）：按章节把全部剧情摊开查看，每段剧情标注所在文件行号、台词量与已译进度，配当时的场景画面，并画出「选项 / 跳转」的去向与来源；翻译前就能用来摸清结构，翻译中用来定位还没翻的段落
 - 角色关系图谱：从 `.rpy` 里按称谓原文挖出角色关系，`不需要`先翻译或生成世界观；没有数据时按体检结果告诉你下一步该做什么（是没绑工程、没解包，还是还没扫）
 
 ![剧情蓝图：按章节查看剧情段落与跳转去向](./docs/screenshots/desktop-story-blueprint-zh.png)
+
+## 游戏创作模式（Ren'Py Studio）🎮
+顶栏切换到「游戏创作」即可零基础搭建自己的 Ren'Py 8 视觉小说，与「汉化模式」彻底隔离：
+
+1. **新建或打开工程**：一键生成可运行的 Ren'Py 8 最小项目骨架（或打开已有含 `game/` 的源码工程）。
+2. **蓝图连线（搭剧情结构）**：每个场景是一张带彩色顶栏、背景缩略图与输入/输出引脚的节点卡片，从右侧引脚拖线连到另一张卡片的左侧引脚即可自动生成跳转或分支选项，支持断开重连与一键排版。
+3. **积木编剧（排画面与台词）**：从左侧分类积木盒点击或拖入彩色拼图积木（换背景、人物出场、说台词、放音乐、C 型分支选项、跳转、结束），实时联动右侧 16:9 舞台预览；也可随时切到「代码」视图无损双向同步。
+4. **试玩 / 校验 / 打包**：一键运行 Lint 与 `--warp` 指定节点试玩、接入 AI 编剧助手、抽取 `tl/` 多语言目录，并调用 Ren'Py SDK 无头打包分发。
 
 ## 工具箱模块 🧰
 桌面版「Ren'Py 工具箱」共 26 项，分为四组：
@@ -75,16 +84,20 @@
 
 ## 下载与迁移
 
-从 [GitHub Releases](https://github.com/dclef/RenpyBox/releases) 获取 Windows x64 安装程序或免安装 ZIP。桌面版已附带运行环境，无需另装 Python，详细步骤见[桌面版使用说明](./desktop/README.md)。
+从 [GitHub Releases](https://github.com/dclef/RenpyBox/releases) 获取各平台桌面版安装包或便携包（已内嵌 Python 3.12 运行时，无需另装 Python），详细步骤见[桌面版使用说明](./desktop/README.md)。
 
-发布资产区分：
+发布资产区分（以 `v0.11.0` 为例）：
 
-| 文件 | 用途 |
-| --- | --- |
-| `RenpyBox-0.9.4-x64.exe` | Windows 安装程序，推荐使用 |
-| `RenpyBox-0.9.4-x64.zip` | 免安装包，完整解压后运行其中的程序 |
+| 平台 | 文件 | 用途 |
+| --- | --- | --- |
+| **Windows x64** | `RenpyBox-0.11.0-x64.exe` | Inno Setup 6 简体中文安装程序（推荐使用，支持实时提取进度与旧版 NSIS 自动迁移） |
+| **Windows x64** | `RenpyBox-0.11.0-x64.zip` | 免安装便携版，完整解压后运行其中的程序 |
+| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.dmg` | Apple Silicon 磁盘镜像（未签名包首次打开可右键「打开」或执行 `xattr -cr /Applications/RenpyBox.app`） |
+| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.zip` | Apple Silicon 便携压缩包 |
+| **Linux x64** | `RenpyBox-0.11.0-linux-x64.AppImage` | 便携 AppImage（赋予可执行权限后直接运行） |
+| **Linux x64** | `RenpyBox-0.11.0-linux-x64.tar.gz` | 通用压缩包 |
 
-桌面正式包通过应用内检查更新下载完整安装包，一次跳到最新版（含大小与 SHA-256 校验，校验通过才允许安装）；不提供差分/增量下载。应用配置位于 `%APPDATA%\RenpyBox`（旧版 `RenpyBox-newUI` 目录会在首次启动时自动迁移）；从旧 Python 版迁移时，在「接口管理」点击「新增接口 → 从旧版导入」选择旧版程序目录下的 `config.json` 即可，密钥保存在系统凭据管理器中，会自动沿用。
+桌面正式包通过应用内检查更新按平台自动匹配并校验下载对应安装包（`.exe` / `.dmg` / `.AppImage`，含大小与 SHA-256 校验，校验通过才允许安装）；不提供差分/增量下载。应用配置位于 `%APPDATA%\RenpyBox`（旧版 `RenpyBox-newUI` 目录会在首次启动时自动迁移）；从旧 Python 版迁移时，在「接口管理」点击「新增接口 → 从旧版导入」选择旧版程序目录下的 `config.json` 即可，密钥保存在系统凭据管理器中，会自动沿用。
 
 旧版 SQLite / JSON 翻译缓存仍可使用，升级不会强制转换。需要备份或换机继续时，可在「项目设置 → 工程文件（.rbox）」操作：
 
