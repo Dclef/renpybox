@@ -75,7 +75,7 @@ import {
   type StudioBlock,
   type StudioMenuChoice,
   type StudioSceneGraph,
-} from '../studioBlocks.mjs';
+} from './studio/studioBlocks.mjs';
 import {
   buildSnippet,
   computeStagePreviewState,
@@ -88,7 +88,7 @@ import {
   parseLabelsFromText,
   type StudioSnippetKind,
   type StudioSnippetOptions,
-} from '../studioView.mjs';
+} from './studio/studioView.mjs';
 import type {
   SdkLintResponse,
   StudioAiMode,

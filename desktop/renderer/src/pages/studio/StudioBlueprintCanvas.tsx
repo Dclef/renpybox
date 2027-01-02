@@ -27,7 +27,7 @@ import {
   layoutStudioBlueprint,
   previewTextForNode,
   sanitizeLabelId,
-} from '../../studioBlocks.mjs';
+} from './studioBlocks.mjs';
 import type {
   StudioBlueprintEdge,
   StudioBlueprintNode,

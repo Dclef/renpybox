@@ -10,7 +10,7 @@ import { Button, Tag, Tooltip } from 'antd';
 
 import { studioAssetUrl } from '../../api';
 import { useT, type TextKey } from '../../i18n';
-import type { StagePreviewState } from '../../studioView.mjs';
+import type { StagePreviewState } from './studioView.mjs';
 
 function formatText(template: string, vars: Record<string, string | number>): string {
   return Object.entries(vars).reduce(

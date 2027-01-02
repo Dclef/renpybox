@@ -13,7 +13,7 @@ import {
   parseLabelsFromText,
   resolveImageAsset,
   stripRenpyTextTags,
-} from '../renderer/src/studioView.mjs';
+} from '../renderer/src/pages/studio/studioView.mjs';
 
 test('parseLabelsFromText extracts top-level and parameterized labels with 1-based lines', () => {
   const script = [

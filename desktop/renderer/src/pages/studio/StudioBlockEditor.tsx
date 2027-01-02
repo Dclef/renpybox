@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 
 import { useT } from '../../i18n';
-import { createDefaultBlock, makeBlockId, type StudioBlock, type StudioMenuChoice } from '../../studioBlocks.mjs';
+import { createDefaultBlock, makeBlockId, type StudioBlock, type StudioMenuChoice } from './studioBlocks.mjs';
 import type { StudioAssets, StudioCharacter } from '../../types';
 
 const { TextArea } = Input;

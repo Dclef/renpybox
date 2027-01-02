@@ -1,4 +1,4 @@
-import type { StudioAssets, StudioBlueprintEdge, StudioBlueprintNode, StudioCharacter } from './types';
+import type { StudioAssets, StudioBlueprintEdge, StudioBlueprintNode, StudioCharacter } from '../../types';
 import type { StagePreviewState } from './studioView.mjs';
 
 export interface StudioMenuChoice {

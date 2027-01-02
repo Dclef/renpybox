@@ -8,7 +8,7 @@ import {
   parseScriptToSceneGraph,
   sanitizeLabelId,
   serializeSceneGraphToScript,
-} from '../renderer/src/studioBlocks.mjs';
+} from '../renderer/src/pages/studio/studioBlocks.mjs';
 
 test('parseScriptToSceneGraph and serializeSceneGraphToScript round-trip standard and raw blocks cleanly', () => {
   const source = [
