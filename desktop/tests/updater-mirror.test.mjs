@@ -8,7 +8,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { GITHUB_DOWNLOAD_MIRRORS, downloadCandidates, mirrorUrls } from '../main/updater-mirror.js';
-import { latestChangelogSection, shouldAnnounceUpdate, shouldOfferUpdate } from '../renderer/src/lib/updateNotice.mjs';
+import {
+  latestChangelogSection,
+  resolveInstallPlatformHintKey,
+  shouldAnnounceUpdate,
+  shouldOfferInstall,
+  shouldOfferUpdate,
+  shouldShowDownloadProgress,
+} from '../renderer/src/lib/updateNotice.mjs';
 
 const ASSET = 'https://github.com/dclef/renpybox/releases/download/v0.9.2/RenpyBox-0.9.2-x64.exe';
 
@@ -68,6 +75,31 @@ test('发现新版本的弹窗条件', () => {
   // 用户点过「稍后再说」的版本不再弹，换版本照弹
   assert.equal(shouldOfferUpdate(base, '0.9.2'), false);
   assert.equal(shouldOfferUpdate(base, '0.9.1'), true);
+});
+
+test('下载进度弹窗只在从弹窗发起且下载中时显示', () => {
+  const downloading = { packaged: true, status: 'downloading', version: '0.11.0' };
+  assert.equal(shouldShowDownloadProgress(downloading, true), true);
+  assert.equal(shouldShowDownloadProgress(downloading, false), false, '从设置页下载或已切后台时不弹');
+  assert.equal(shouldShowDownloadProgress({ ...downloading, status: 'downloaded' }, true), false);
+  assert.equal(shouldShowDownloadProgress({ ...downloading, packaged: false }, true), false);
+  assert.equal(shouldShowDownloadProgress(null, true), false);
+});
+
+test('下载完成后的立即安装弹窗条件与平台说明文案', () => {
+  const ready = { packaged: true, status: 'downloaded', version: '0.11.0' };
+  assert.equal(shouldOfferInstall(ready), true);
+  assert.equal(shouldOfferInstall(ready, '0.11.0'), false, '点过稍后安装的同版本不再重复弹');
+  assert.equal(shouldOfferInstall(ready, '0.10.3'), true);
+  assert.equal(shouldOfferInstall({ ...ready, status: 'downloading' }), false);
+  assert.equal(shouldOfferInstall({ ...ready, packaged: false }), false);
+  assert.equal(shouldOfferInstall({ ...ready, version: '' }), false);
+  assert.equal(shouldOfferInstall(null), false);
+
+  assert.equal(resolveInstallPlatformHintKey('RenpyBox-0.11.0-mac-arm64.dmg'), 'app_update_ready_body_mac');
+  assert.equal(resolveInstallPlatformHintKey('RenpyBox-0.11.0-linux-x64.AppImage'), 'app_update_ready_body_linux');
+  assert.equal(resolveInstallPlatformHintKey('RenpyBox-0.11.0-x64.exe'), 'app_update_install_dialog_body');
+  assert.equal(resolveInstallPlatformHintKey(''), 'app_update_install_dialog_body');
 });
 
 test('更新完成提示：首次运行不弹，版本变化才弹', () => {
