@@ -59,14 +59,22 @@ test('findIsccExecutable prefers real install dirs over Chocolatey shim on PATH'
   );
 });
 
-test('resolveChineseIslFile checks both ISCC dir and standard Inno Setup 6 dirs (Chocolatey shim safe)', () => {
+test('resolveChineseIslFile checks ISCC dirs first and falls back to bundled ChineseSimplified.isl', () => {
   const chocoShim = 'C:\\ProgramData\\Chocolatey\\bin\\ISCC.exe';
   const expectedIsl = 'C:\\Program Files (x86)\\Inno Setup 6\\Languages\\ChineseSimplified.isl';
+  const bundledIsl = 'D:\\repo\\desktop\\installer\\ChineseSimplified.isl';
   assert.equal(
-    resolveChineseIslFile(chocoShim, { env: {}, exists: p => p === expectedIsl }),
+    resolveChineseIslFile(chocoShim, { env: {}, bundledIslPath: bundledIsl, exists: p => p === expectedIsl }),
     'compiler:Languages\\ChineseSimplified.isl',
   );
-  assert.equal(resolveChineseIslFile(chocoShim, { env: {}, exists: () => false }), '');
+  assert.equal(
+    resolveChineseIslFile(chocoShim, { env: {}, bundledIslPath: bundledIsl, exists: p => p === bundledIsl }),
+    bundledIsl,
+  );
+  assert.equal(
+    resolveChineseIslFile(chocoShim, { env: {}, bundledIslPath: bundledIsl, exists: () => false }),
+    '',
+  );
 });
 
 test('buildIsccArgs passes version, numeric version, paths, optional zh-CN isl and script path', () => {
@@ -106,7 +114,7 @@ test('installerArgs formats Inno Setup /DIR= parameter cleanly', () => {
   assert.deepEqual(installerArgs('C:\\Program Files\\RenpyBox'), ['/DIR=C:\\Program Files\\RenpyBox']);
 });
 
-test('renpybox.iss starts with UTF-8 BOM and keeps lzma2/normal compression, x64compatible, .rbox assoc, and NSIS migration', () => {
+test('renpybox.iss and bundled ChineseSimplified.isl have UTF-8 BOM and required directives', () => {
   const raw = readFileSync(ISS_PATH);
   assert.equal(raw[0], 0xef, 'renpybox.iss must start with UTF-8 BOM for Inno Setup Chinese strings');
   assert.equal(raw[1], 0xbb);
@@ -124,4 +132,12 @@ test('renpybox.iss starts with UTF-8 BOM and keeps lzma2/normal compression, x64
   assert.match(text, /d64845d3-090e-58a1-a7f4-37427b7b00d2/);
   assert.match(text, /Pos\('\/D=', UpperTail\)/);
   assert.match(text, /Uninstall RenpyBox\.exe/);
+
+  const zhRaw = readFileSync(path.join(DESKTOP_DIR, 'installer', 'ChineseSimplified.isl'));
+  assert.equal(zhRaw[0], 0xef, 'ChineseSimplified.isl must start with UTF-8 BOM');
+  assert.equal(zhRaw[1], 0xbb);
+  assert.equal(zhRaw[2], 0xbf);
+  const zhText = zhRaw.toString('utf8');
+  assert.match(zhText, /^StatusExtractFiles=正在提取文件\.\.\.\r?$/m);
+  assert.match(zhText, /^LanguageID=\$0804\r?$/m);
 });

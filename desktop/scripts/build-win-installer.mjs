@@ -52,8 +52,15 @@ export function findIsccExecutable({
   return '';
 }
 
-/** 检查 Inno Setup 是否自带简体中文语言文件（兼容 Chocolatey shim 路径）。 */
-export function resolveChineseIslFile(isccPath, { env = process.env, exists = existsSync } = {}) {
+/** 解析简体中文语言文件：优先 Inno Setup 自带目录，缺失时回退仓库内置的 ChineseSimplified.isl。 */
+export function resolveChineseIslFile(
+  isccPath,
+  {
+    env = process.env,
+    exists = existsSync,
+    bundledIslPath = path.join(DESKTOP_DIR, 'installer', 'ChineseSimplified.isl'),
+  } = {},
+) {
   const dirs = [
     isccPath ? path.win32.dirname(isccPath) : '',
     ...standardInnoDirs(env),
@@ -62,6 +69,9 @@ export function resolveChineseIslFile(isccPath, { env = process.env, exists = ex
   for (const dir of dirs) {
     const candidate = path.win32.join(dir, 'Languages', 'ChineseSimplified.isl');
     if (exists(candidate)) return 'compiler:Languages\\ChineseSimplified.isl';
+  }
+  if (bundledIslPath && exists(bundledIslPath)) {
+    return bundledIslPath;
   }
   return '';
 }
