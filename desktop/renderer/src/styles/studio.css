@@ -1431,6 +1431,78 @@
     flex-shrink: 0;
   }
 
+  .rb-studio-guide-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--rb-divider);
+    background: var(--rb-accent-surface);
+    font-size: 12px;
+    color: var(--rb-text-primary);
+    flex-shrink: 0;
+  }
+
+  .rb-studio-guide-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .rb-studio-guide-steps {
+    font-size: 11.5px;
+    color: var(--rb-text-secondary);
+  }
+
+  .rb-studio-bp-legend {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--rb-text-secondary);
+  }
+
+  .rb-studio-bp-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .rb-studio-bp-legend-line {
+    display: inline-block;
+    width: 18px;
+    border-top: 2px solid var(--rb-accent);
+  }
+
+  .rb-studio-bp-legend-line[data-kind='call'] {
+    border-top-style: dashed;
+  }
+
+  .rb-studio-bp-node-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-top: 1px solid var(--rb-divider);
+    background: var(--rb-surface-subtle);
+    flex-shrink: 0;
+  }
+
+  .rb-studio-bp-node-actions .ant-btn {
+    flex: 1;
+  }
+
+  .rb-studio-field-help {
+    font-size: 11.5px;
+    color: var(--rb-text-tertiary);
+    line-height: 1.4;
+  }
+
   /* ---------- 零代码积木编剧卡片流 ---------- */
   .rb-studio-blocks-shell {
     flex: 1;
@@ -1541,6 +1613,37 @@
     gap: 8px;
   }
 
+  .rb-studio-blk-mini-label {
+    font-size: 11.5px;
+    color: var(--rb-text-secondary);
+    white-space: nowrap;
+  }
+
+  .rb-studio-blk-thumb {
+    width: 48px;
+    height: 30px;
+    border-radius: 4px;
+    object-fit: cover;
+    border: 1px solid var(--rb-border);
+    background: var(--rb-surface-subtle);
+    flex-shrink: 0;
+  }
+
+  .rb-studio-blk-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rb-studio-blk-opt-thumb {
+    width: 24px;
+    height: 16px;
+    border-radius: 2px;
+    object-fit: cover;
+    border: 1px solid var(--rb-border);
+    flex-shrink: 0;
+  }
+
   .rb-studio-blk-choices {
     display: flex;
     flex-direction: column;
@@ -1572,6 +1675,12 @@
     border-top: 1px solid var(--rb-divider);
     background: var(--rb-surface);
     flex-shrink: 0;
+  }
+
+  .rb-studio-blk-addbar-label {
+    font-size: 11.5px;
+    color: var(--rb-text-secondary);
+    white-space: nowrap;
   }
 
   .rb-studio-stage-stepper {

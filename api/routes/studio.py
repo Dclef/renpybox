@@ -28,6 +28,7 @@ from module.Renpy.StudioAiService import (
     list_llm_platforms,
 )
 from module.Renpy.StudioService import (
+    ASSET_EXTENSIONS,
     StudioConflictError,
     StudioPathError,
     StudioService,
@@ -38,6 +39,7 @@ from module.Tool.ErrorRepairer import ErrorRepairer
 router = APIRouter(prefix="/api/studio", tags=["studio"])
 
 MAX_RECENT_PROJECTS = 8
+_STUDIO_ASSET_EXTENSIONS = frozenset().union(*ASSET_EXTENSIONS.values())
 
 
 class StudioOpenProjectBody(BaseModel):
@@ -270,9 +272,11 @@ def read_studio_asset(
         target, _rel = resolve_safe_game_path(paths.game_dir, path)
     except StudioPathError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if target.suffix.casefold() not in _STUDIO_ASSET_EXTENSIONS:
+        raise HTTPException(status_code=403, detail="只允许读取图片、音频或字体素材文件")
     if not target.is_file():
         raise HTTPException(status_code=404, detail="素材文件不存在")
-    return FileResponse(target)
+    return FileResponse(target, headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/blueprint")

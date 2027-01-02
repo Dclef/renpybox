@@ -53,10 +53,15 @@ def test_http_auth_enforced_when_token_configured(monkeypatch: pytest.MonkeyPatc
 def test_media_asset_endpoint_accepts_query_token(monkeypatch: pytest.MonkeyPatch) -> None:
     token = "media-secret-token"
     with _build_sidecar_client(monkeypatch, token) as client:
-        # 无令牌 -> 401；带 query 令牌后通过鉴权进入路由校验（400/404 而非 401）
-        assert client.get("/api/proofreading/asset?path=images/a.png").status_code == 401
-        res = client.get(f"/api/proofreading/asset?path=images/a.png&token={token}")
-        assert res.status_code != 401
+        # 无令牌 -> 401；带 query 令牌后通过鉴权进入路由校验（400/404/409 而非 401）
+        for route in (
+            "/api/proofreading/asset?path=images/a.png",
+            "/api/story-blueprint/asset?path=images/a.png",
+            "/api/studio/asset?path=images/a.png",
+        ):
+            assert client.get(route).status_code == 401
+            res = client.get(f"{route}&token={token}")
+            assert res.status_code != 401, f"{route} should allow query token"
 
 
 def test_websocket_auth_enforced_when_token_configured(monkeypatch: pytest.MonkeyPatch) -> None:

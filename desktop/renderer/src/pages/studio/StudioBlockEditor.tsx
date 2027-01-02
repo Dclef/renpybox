@@ -6,7 +6,7 @@
  * 遇到复杂手写逻辑自动折叠为「进阶代码块」无损保留，保证双向同步绝不丢代码。
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button, Input, Segmented, Select, Tag, Tooltip } from 'antd';
 import {
   ArrowDown,
@@ -28,17 +28,13 @@ import {
   VolumeX,
 } from 'lucide-react';
 
+import { studioAssetUrl } from '../../api';
 import { useT } from '../../i18n';
 import { createDefaultBlock, makeBlockId, type StudioBlock, type StudioMenuChoice } from './studioBlocks.mjs';
+import { resolveImageAsset } from './studioView.mjs';
 import type { StudioAssets, StudioCharacter } from '../../types';
 
 const { TextArea } = Input;
-
-const TRANSITION_OPTIONS = [
-  { label: 'fade', value: 'fade' },
-  { label: 'dissolve', value: 'dissolve' },
-  { label: 'None', value: '' },
-];
 
 /** 允许用户清空输入再重新键入而不触发空值删除整张积木卡。 */
 function NonEmptyInput(props: {
@@ -117,10 +113,18 @@ export function StudioBlockEditor(props: {
     onBackToBlueprint,
   } = props;
   const t = useT();
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  const transitionOptions = useMemo(() => [
+    { label: t('studio_blk_trans_fade'), value: 'fade' },
+    { label: t('studio_blk_trans_dissolve'), value: 'dissolve' },
+    { label: t('studio_blk_trans_none'), value: '' },
+  ], [t]);
 
   const imageOptions = assets.images.map((img) => ({
     label: img.tag ? `${img.name} (${img.tag})` : img.name,
     value: img.tag || img.name.replace(/\.[^.]+$/, ''),
+    path: img.path,
   }));
   const audioOptions = assets.audio.map((a) => ({
     label: a.name,
@@ -185,6 +189,24 @@ export function StudioBlockEditor(props: {
 
   const charColorMap = new Map(characters.map((c) => [c.var, c.color || 'var(--rb-accent)']));
 
+  const renderImageOption = (option: { label?: ReactNode; value?: string | number; data?: { path?: string } }) => {
+    const imgPath = option.data?.path;
+    const showThumb = Boolean(imgPath) && !brokenImages[imgPath!];
+    return (
+      <span className="rb-studio-blk-opt">
+        {showThumb ? (
+          <img
+            className="rb-studio-blk-opt-thumb"
+            src={studioAssetUrl(imgPath!)}
+            alt=""
+            onError={() => setBrokenImages((prev) => ({ ...prev, [imgPath!]: true }))}
+          />
+        ) : null}
+        <span>{option.label}</span>
+      </span>
+    );
+  };
+
   return (
     <div className="rb-studio-blocks-shell">
       <div className="rb-studio-blocks-head">
@@ -196,6 +218,18 @@ export function StudioBlockEditor(props: {
             {sceneId}
           </Tag>
           <span className="rb-studio-cursor-meta">game/{scriptPath}</span>
+        </div>
+      </div>
+
+      {/* 小白说明条：说明积木播放顺序与右侧实时舞台联动 */}
+      <div className="rb-studio-guide-bar">
+        <div className="rb-studio-guide-copy">
+          <span>{t('studio_blk_guide_intro')}</span>
+          {assets.images.length === 0 ? (
+            <span className="rb-studio-guide-steps">{t('studio_blk_no_assets_tip')}</span>
+          ) : characters.length === 0 ? (
+            <span className="rb-studio-guide-steps">{t('studio_blk_no_chars_tip')}</span>
+          ) : null}
         </div>
       </div>
 
@@ -219,9 +253,14 @@ export function StudioBlockEditor(props: {
 
             const effectiveTransitions = block.type === 'scene'
               && block.transition
-              && !TRANSITION_OPTIONS.some((o) => o.value === block.transition)
-              ? [...TRANSITION_OPTIONS, { label: block.transition, value: block.transition }]
-              : TRANSITION_OPTIONS;
+              && !transitionOptions.some((o) => o.value === block.transition)
+              ? [...transitionOptions, { label: block.transition, value: block.transition }]
+              : transitionOptions;
+
+            const matchedImg = block.type === 'scene' || block.type === 'show'
+              ? resolveImageAsset(block.tag, assets.images)
+              : null;
+            const showMatchedThumb = Boolean(matchedImg?.path) && !brokenImages[matchedImg!.path];
 
             return (
               <article
@@ -312,18 +351,27 @@ export function StudioBlockEditor(props: {
                     </div>
                   ) : block.type === 'scene' ? (
                     <div className="rb-studio-blk-inline">
+                      {showMatchedThumb ? (
+                        <img
+                          className="rb-studio-blk-thumb"
+                          src={studioAssetUrl(matchedImg!.path)}
+                          alt={block.tag}
+                          onError={() => setBrokenImages((prev) => ({ ...prev, [matchedImg!.path]: true }))}
+                        />
+                      ) : null}
                       <Select
                         showSearch
                         size="small"
                         style={{ flex: 1, minWidth: 160 }}
                         value={block.tag || undefined}
                         placeholder={t('studio_blk_select_asset')}
-                        options={[{ label: 'black', value: 'black' }, ...imageOptions]}
+                        options={[{ label: t('studio_blk_bg_black'), value: 'black', path: '' }, ...imageOptions]}
+                        optionRender={renderImageOption}
                         onChange={(val) => updateBlock(index, { tag: val })}
                       />
                       <Select
                         size="small"
-                        style={{ width: 112 }}
+                        style={{ width: 136 }}
                         value={block.transition}
                         options={effectiveTransitions}
                         onChange={(val) => updateBlock(index, { transition: val })}
@@ -331,6 +379,14 @@ export function StudioBlockEditor(props: {
                     </div>
                   ) : block.type === 'show' ? (
                     <div className="rb-studio-blk-inline">
+                      {showMatchedThumb ? (
+                        <img
+                          className="rb-studio-blk-thumb"
+                          src={studioAssetUrl(matchedImg!.path)}
+                          alt={block.tag}
+                          onError={() => setBrokenImages((prev) => ({ ...prev, [matchedImg!.path]: true }))}
+                        />
+                      ) : null}
                       <Select
                         showSearch
                         size="small"
@@ -338,6 +394,7 @@ export function StudioBlockEditor(props: {
                         value={block.tag || undefined}
                         placeholder={t('studio_blk_select_asset')}
                         options={imageOptions}
+                        optionRender={renderImageOption}
                         onChange={(val) => updateBlock(index, { tag: val })}
                       />
                       <Segmented
@@ -368,6 +425,7 @@ export function StudioBlockEditor(props: {
                         options={audioOptions}
                         onChange={(val) => updateBlock(index, { path: val })}
                       />
+                      <span className="rb-studio-blk-mini-label">{t('studio_blk_fadein_label')}</span>
                       <Input
                         size="small"
                         style={{ width: 84 }}
@@ -377,13 +435,16 @@ export function StudioBlockEditor(props: {
                       />
                     </div>
                   ) : block.type === 'stop_music' ? (
-                    <Input
-                      size="small"
-                      style={{ width: 100 }}
-                      value={block.fadeout}
-                      suffix="s"
-                      onChange={(e) => updateBlock(index, { fadeout: e.target.value })}
-                    />
+                    <div className="rb-studio-blk-inline">
+                      <span className="rb-studio-blk-mini-label">{t('studio_blk_fadeout_label')}</span>
+                      <Input
+                        size="small"
+                        style={{ width: 100 }}
+                        value={block.fadeout}
+                        suffix="s"
+                        onChange={(e) => updateBlock(index, { fadeout: e.target.value })}
+                      />
+                    </div>
                   ) : block.type === 'menu' ? (
                     <div className="rb-studio-blk-choices">
                       {block.choices.map((ch, chIdx) => {
@@ -483,15 +544,18 @@ export function StudioBlockEditor(props: {
                       onChange={(val) => updateBlock(index, { target: val })}
                     />
                   ) : block.type === 'pause' ? (
-                    <Input
-                      size="small"
-                      style={{ width: 100 }}
-                      value={block.duration}
-                      suffix="s"
-                      onChange={(e) => updateBlock(index, { duration: e.target.value })}
-                    />
+                    <div className="rb-studio-blk-inline">
+                      <span className="rb-studio-blk-mini-label">{t('studio_blk_pause_hint')}</span>
+                      <Input
+                        size="small"
+                        style={{ width: 100 }}
+                        value={block.duration}
+                        suffix="s"
+                        onChange={(e) => updateBlock(index, { duration: e.target.value })}
+                      />
+                    </div>
                   ) : block.type === 'return' ? (
-                    <span className="rb-studio-cursor-meta">return</span>
+                    <span className="rb-studio-cursor-meta">{t('studio_blk_return_desc')}</span>
                   ) : (
                     <NonEmptyRawArea
                       value={block.code}
@@ -507,6 +571,7 @@ export function StudioBlockEditor(props: {
 
       {/* 底部小白快速添加积木栏 */}
       <div className="rb-studio-blk-addbar">
+        <span className="rb-studio-blk-addbar-label">{t('studio_blk_add_bar_label')}</span>
         <button type="button" className="rb-studio-snippet-btn" onClick={() => appendBlock('dialogue')}>
           <MessageSquareText size={12} /> <span>+ {t('studio_blk_add_dialogue')}</span>
         </button>

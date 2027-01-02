@@ -674,7 +674,7 @@ export function computeStageFromBlocks(blocks, activeIndex, characters = [], ass
  */
 export function layoutStudioBlueprint(nodes, edges, savedPositions = null) {
   const NODE_W = 248;
-  const NODE_H = 148;
+  const NODE_H = 178;
   const GAP_X = 96;
   const GAP_Y = 44;
   const PAD = 56;

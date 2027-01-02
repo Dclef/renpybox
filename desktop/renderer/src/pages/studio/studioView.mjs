@@ -299,6 +299,13 @@ export function resolveImageAsset(tag, images) {
       return img;
     }
   }
+  for (const img of images) {
+    if (!img || !img.path) continue;
+    const rel = String(img.path).replace(/^images\//i, '').replace(/\.[^.]+$/, '').replace(/\//g, ' ');
+    if (normalizeTagKey(rel) === target) {
+      return img;
+    }
+  }
   const firstToken = target.split(' ')[0];
   if (firstToken) {
     for (const img of images) {

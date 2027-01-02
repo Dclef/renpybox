@@ -1,8 +1,8 @@
 /**
  * Ren'Py 创作工作台 — 可视化剧情蓝图画布（StudioBlueprintCanvas）。
  *
- * 将工程中的所有 label 渲染为带背景缩略图、对白预览、起点/结局/未连接徽章的可拖拽节点卡片，
- * 用贝塞尔曲线展示 jump / call / menu 分支流向，支持新建节点并自动连线、缩放平移及双击进入积木编剧。
+ * 将工程中的所有 label 渲染为带背景缩略图、对白预览、起点/结局/未连接徽章及直达操作按钮的可拖拽节点卡片，
+ * 用贝塞尔曲线展示 jump / call / menu 分支流向，并提供面向新手的 3 步导览与连线图例。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
@@ -10,6 +10,7 @@ import { Button, Input, Modal, Radio, Select, Tag, Tooltip } from 'antd';
 import {
   Flag,
   GitBranch,
+  Image as ImageIcon,
   LayoutGrid,
   Maximize2,
   MessageSquareText,
@@ -75,6 +76,7 @@ export function StudioBlueprintCanvas(props: {
   onSelectNode: (node: StudioBlueprintNode) => void;
   onOpenNodeEditor: (node: StudioBlueprintNode) => void;
   onPlayNode: (node: StudioBlueprintNode) => void;
+  onManageAssets?: () => void;
   onCreateNode: (options: {
     nodeId: string;
     filePath: string;
@@ -92,6 +94,7 @@ export function StudioBlueprintCanvas(props: {
     onSelectNode,
     onOpenNodeEditor,
     onPlayNode,
+    onManageAssets,
     onCreateNode,
   } = props;
   const t = useT();
@@ -101,6 +104,7 @@ export function StudioBlueprintCanvas(props: {
   const [savedPositions, setSavedPositions] = useState<Record<string, { x: number; y: number }>>(() =>
     readSavedPositions(projectRoot),
   );
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [zoom, setZoom] = useState(1);
 
@@ -121,6 +125,7 @@ export function StudioBlueprintCanvas(props: {
 
   useEffect(() => {
     setSavedPositions(readSavedPositions(projectRoot));
+    setBrokenImages({});
   }, [projectRoot]);
 
   const layout = useMemo(
@@ -182,10 +187,7 @@ export function StudioBlueprintCanvas(props: {
           x: Math.max(16, Math.round(drag.origX + dx)),
           y: Math.max(16, Math.round(drag.origY + dy)),
         };
-        setSavedPositions((prev) => {
-          const updated = { ...prev, [drag.id]: nextPos };
-          return updated;
-        });
+        setSavedPositions((prev) => ({ ...prev, [drag.id]: nextPos }));
       }
     };
     const onUp = () => {
@@ -257,6 +259,11 @@ export function StudioBlueprintCanvas(props: {
           <Button type="primary" size="small" icon={<Plus size={14} />} onClick={openAddModal}>
             {t('studio_bp_add_node')}
           </Button>
+          {onManageAssets ? (
+            <Button size="small" icon={<ImageIcon size={13} />} onClick={onManageAssets}>
+              {t('studio_bp_manage_assets')}
+            </Button>
+          ) : null}
           {selectedNode ? (
             <>
               <Button
@@ -300,6 +307,24 @@ export function StudioBlueprintCanvas(props: {
             icon={<Plus size={13} />}
             onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}
           />
+        </div>
+      </div>
+
+      {/* 新手 3 步导览 + 连线图例 */}
+      <div className="rb-studio-guide-bar">
+        <div className="rb-studio-guide-copy">
+          <span>{t('studio_bp_guide_intro')}</span>
+          <span className="rb-studio-guide-steps">{t('studio_bp_guide_steps')}</span>
+        </div>
+        <div className="rb-studio-bp-legend">
+          <span className="rb-studio-bp-legend-item">
+            <span className="rb-studio-bp-legend-line" data-kind="jump" />
+            {t('studio_bp_legend_jump')}
+          </span>
+          <span className="rb-studio-bp-legend-item">
+            <span className="rb-studio-bp-legend-line" data-kind="call" />
+            {t('studio_bp_legend_call')}
+          </span>
         </div>
       </div>
 
@@ -369,6 +394,7 @@ export function StudioBlueprintCanvas(props: {
             {layout.nodes.map((node) => {
               const selected = node.id === selectedNodeId;
               const preview = previewTextForNode(node);
+              const showImg = Boolean(node.background_image) && !brokenImages[node.background_image];
               return (
                 <div
                   key={node.id}
@@ -391,6 +417,7 @@ export function StudioBlueprintCanvas(props: {
                   }}
                   onMouseDown={(e) => {
                     e.stopPropagation();
+                    if ((e.target as HTMLElement).closest('button')) return;
                     onSelectNode(node);
                     dragRef.current = {
                       kind: 'node',
@@ -403,11 +430,14 @@ export function StudioBlueprintCanvas(props: {
                   }}
                 >
                   <div className="rb-studio-bp-node-banner">
-                    {node.background_image ? (
+                    {showImg ? (
                       <img
                         src={studioAssetUrl(node.background_image)}
                         alt={node.background_tag || node.id}
                         draggable={false}
+                        onError={() => {
+                          setBrokenImages((prev) => ({ ...prev, [node.background_image]: true }));
+                        }}
                       />
                     ) : (
                       <div className="rb-studio-bp-node-banner-fallback">
@@ -456,6 +486,29 @@ export function StudioBlueprintCanvas(props: {
                       )}
                     </div>
                   </div>
+
+                  <div
+                    className="rb-studio-bp-node-actions"
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<Pencil size={12} />}
+                      onClick={() => onOpenNodeEditor(node)}
+                    >
+                      {t('studio_bp_card_edit')}
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<Play size={12} />}
+                      onClick={() => onPlayNode(node)}
+                    >
+                      {t('studio_bp_card_play')}
+                    </Button>
+                  </div>
                 </div>
               );
             })}
@@ -485,6 +538,7 @@ export function StudioBlueprintCanvas(props: {
               placeholder={t('studio_bp_node_id_placeholder')}
               onChange={(e) => setNewNodeId(e.target.value)}
             />
+            <span className="rb-studio-field-help">{t('studio_bp_node_id_tip')}</span>
           </div>
 
           <div className="rb-studio-field">
@@ -519,6 +573,7 @@ export function StudioBlueprintCanvas(props: {
                   <Radio value="choice">{t('studio_bp_connect_choice')}</Radio>
                   <Radio value="jump">{t('studio_bp_connect_jump')}</Radio>
                 </Radio.Group>
+                <span className="rb-studio-field-help">{t('studio_bp_connect_tip')}</span>
               </div>
               {connectKind === 'choice' ? (
                 <div className="rb-studio-field">

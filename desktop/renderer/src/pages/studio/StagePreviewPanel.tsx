@@ -5,6 +5,7 @@
  * 3. 支持点击「居左 / 居中 / 居右」直接调整当前立绘站位（积木模式原地改卡片，代码模式插入语句）
  */
 
+import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Eye, EyeOff, Layers, Music, Sparkles, User } from 'lucide-react';
 import { Button, Tag, Tooltip } from 'antd';
 
@@ -29,6 +30,11 @@ export function StagePreviewPanel(props: {
   const { stage, defaultSpriteTag, stepInfo, onQuickPosition, onInsertSnippet } = props;
   const t = useT();
   const tf = (key: TextKey, vars: Record<string, string | number>) => formatText(t(key), vars);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setBrokenImages({});
+  }, [stage.background?.imagePath]);
 
   const activeSpriteTag = stage.sprites.at(-1)?.tag || defaultSpriteTag || 'character';
   const activeBaseTag = stage.sprites.at(-1)?.baseTag || activeSpriteTag.split(/\s+/)[0] || 'character';
@@ -62,11 +68,15 @@ export function StagePreviewPanel(props: {
       <div className="rb-studio-stage-body">
         {/* 16:9 实时舞台视口 */}
         <div className="rb-studio-stage-viewport" style={bgStyle}>
-          {stage.background?.imagePath ? (
+          {stage.background?.imagePath && !brokenImages[stage.background.imagePath] ? (
             <img
               className="rb-studio-stage-bg"
               src={studioAssetUrl(stage.background.imagePath)}
               alt={stage.background.tag}
+              onError={() => {
+                const path = stage.background?.imagePath;
+                if (path) setBrokenImages((prev) => ({ ...prev, [path]: true }));
+              }}
             />
           ) : null}
 
@@ -90,11 +100,15 @@ export function StagePreviewPanel(props: {
                 className="rb-studio-stage-sprite"
                 data-pos={sp.position}
               >
-                {sp.imagePath ? (
+                {sp.imagePath && !brokenImages[sp.imagePath] ? (
                   <img
                     className="rb-studio-stage-sprite-img"
                     src={studioAssetUrl(sp.imagePath)}
                     alt={sp.tag}
+                    onError={() => {
+                      const path = sp.imagePath;
+                      if (path) setBrokenImages((prev) => ({ ...prev, [path]: true }));
+                    }}
                   />
                 ) : (
                   <div className="rb-studio-stage-sprite-placeholder">

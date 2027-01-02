@@ -99,13 +99,30 @@ def test_studio_isolated_project_lifecycle_blueprint_asset_play_and_lint(
     assert any(n["id"] == "start" for n in bp_body["nodes"])
     assert any(n["id"] == "chapter_1" for n in bp_body["nodes"])
 
-    # 独立素材回源 + 越界拦截
+    # 独立素材回源 + 越界与非素材拦截
     bg = proj_dir / "game" / "images" / "bg_test.png"
     bg.write_bytes(b"\x89PNG\r\n\x1a\n123")
     asset_ok = client.get("/api/studio/asset", params={"path": "images/bg_test.png"})
     assert asset_ok.status_code == 200
     assert asset_ok.content.startswith(b"\x89PNG")
     assert client.get("/api/studio/asset", params={"path": "../options.rpy"}).status_code == 400
+    assert client.get("/api/studio/asset", params={"path": "script.rpy"}).status_code == 403
+
+    # 蓝图支持显式 image 声明与子目录背景图匹配
+    sub_bg = proj_dir / "game" / "images" / "bg" / "study.png"
+    sub_bg.parent.mkdir(parents=True, exist_ok=True)
+    sub_bg.write_bytes(b"\x89PNG\r\n\x1a\n456")
+    (proj_dir / "game" / "images_def.rpy").write_text(
+        'image bg study_room = "images/bg/study.png"\n'
+        'label study_scene:\n'
+        '    scene bg study_room\n'
+        '    "在书房里。"\n'
+        '    return\n',
+        encoding="utf-8",
+    )
+    bp_sub = client.get("/api/studio/blueprint").json()
+    study_node = next(n for n in bp_sub["nodes"] if n["id"] == "study_scene")
+    assert study_node["background_image"] == "images/bg/study.png"
 
     # 独立试玩与 Lint 路由只针对 studio_project_path
     seen_targets = []

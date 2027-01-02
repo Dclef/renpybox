@@ -1322,6 +1322,10 @@ export function StudioPage(props: {
           onSelectNode={(node) => setSelectedSceneId(node.id)}
           onOpenNodeEditor={handleOpenBlueprintNodeEditor}
           onPlayNode={(node) => void handleLaunch(`${node.file}:${node.line}`)}
+          onManageAssets={() => {
+            setLeftTab('assets');
+            setViewMode('blocks');
+          }}
           onCreateNode={handleCreateBlueprintNode}
         />
       ) : (

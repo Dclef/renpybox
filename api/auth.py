@@ -26,6 +26,7 @@ SIDECAR_TOKEN_FILENAME = ".sidecar_token"
 QUERY_TOKEN_GET_PATHS = frozenset({
     "/api/proofreading/asset",
     "/api/story-blueprint/asset",
+    "/api/studio/asset",
     "/api/agent/uploads",
 })
 

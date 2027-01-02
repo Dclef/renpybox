@@ -541,15 +541,63 @@ class StudioService:
         assets = cls.list_assets(root)
         images = assets.get("images", [])
 
+        # 收集显式 `image bg room = "images/bg/room.png"` 声明，补齐按文件名无法匹配的场景图
+        re_image_def = re.compile(
+            r"""^[ \t]*image[ \t]+([A-Za-z0-9_ -]+?)[ \t]*=[ \t]*["']([^"']+)["']"""
+        )
+        explicit_images: dict[str, str] = {}
+        image_by_path = {str(img.get("path") or "").casefold(): str(img.get("path") or "") for img in images}
+        for script in scripts:
+            if script["size"] > MAX_SCRIPT_BYTES:
+                continue
+            try:
+                script_text = (root / script["path"]).read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            for line in script_text.splitlines():
+                im = re_image_def.match(line)
+                if not im:
+                    continue
+                def_tag = re.sub(r"[\s_-]+", " ", im.group(1).strip().lower())
+                def_raw = im.group(2).strip().replace("\\", "/").lstrip("/")
+                if not def_tag or not def_raw:
+                    continue
+                matched_path = image_by_path.get(def_raw.casefold())
+                if not matched_path:
+                    try:
+                        cand, rel_path = resolve_safe_game_path(root, def_raw)
+                        if cand.is_file() and cand.suffix.casefold() in ASSET_EXTENSIONS["images"]:
+                            matched_path = rel_path
+                    except StudioPathError:
+                        matched_path = None
+                if matched_path:
+                    explicit_images.setdefault(def_tag, matched_path)
+
         def _match_image(tag: str) -> str:
             norm = re.sub(r"[\s_-]+", " ", tag.strip().lower())
             if not norm:
                 return ""
+            if norm in explicit_images:
+                return explicit_images[norm]
             for img in images:
                 itag = re.sub(r"[\s_-]+", " ", str(img.get("tag") or "").strip().lower())
                 if itag == norm:
                     return str(img.get("path") or "")
+            # 兼容 game/images/bg/room.png 这类子目录命名的素材
+            for img in images:
+                rel_no_ext = str(img.get("path") or "")
+                if rel_no_ext.lower().startswith("images/"):
+                    rel_no_ext = rel_no_ext[len("images/"):]
+                rel_no_ext = str(Path(rel_no_ext).with_suffix("").as_posix())
+                rtag = re.sub(r"[/\s_-]+", " ", rel_no_ext.strip().lower())
+                if rtag == norm:
+                    return str(img.get("path") or "")
             first = norm.split(" ")[0]
+            if first in explicit_images:
+                return explicit_images[first]
+            for def_tag, def_path in explicit_images.items():
+                if def_tag.startswith(f"{first} "):
+                    return def_path
             for img in images:
                 itag = re.sub(r"[\s_-]+", " ", str(img.get("tag") or "").strip().lower())
                 if itag == first or itag.startswith(f"{first} "):
