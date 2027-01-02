@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from './preload';
+import type { DesktopUpdateState } from '../preload';
 
 export function latestChangelogSection(markdown: string): string;
 export function shouldOfferUpdate(

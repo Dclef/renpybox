@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { applyTranslate, mapSubsetResults, translateSnapshotsMatch, translateTargetRows } from '../renderer/src/glossaryTranslate.mjs';
+import { applyTranslate, mapSubsetResults, translateSnapshotsMatch, translateTargetRows } from '../renderer/src/lib/glossaryTranslate.mjs';
 
 const pageSource = readFileSync(new URL('../renderer/src/pages/GlossaryPage.tsx', import.meta.url), 'utf8');
 

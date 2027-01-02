@@ -7,7 +7,7 @@ import {
   restoreJobErrorText,
   restoreJobProgress,
   type TlRestoreProgress,
-} from '../tlSnapshotRestore.mjs';
+} from '../lib/tlSnapshotRestore.mjs';
 
 const POLL_MS = 300;
 

@@ -28,10 +28,10 @@ import {
 import type { StartableProjectStatus, TranslationUpdateData } from '../types';
 import { Banner, Dialog, Empty, NumberInput, PageHeader } from '../ui';
 import type { AppState } from '../useAppState';
-import { Waveform } from '../Waveform';
+import { Waveform } from '../components/Waveform';
 import { useT } from '../i18n';
 import { LlmTraceModal } from './LlmTraceModal';
-import { describeTokenEstimate, elapsedSeconds, translationCommands } from '../translationView.mjs';
+import { describeTokenEstimate, elapsedSeconds, translationCommands } from '../lib/translationView.mjs';
 
 const STATUS_TEXT: Record<string, string> = {
   IDLE: '无任务',

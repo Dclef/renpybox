@@ -13,7 +13,7 @@ import {
   TOOLBOX_LANG_OPTIONS,
   translationModeSummary,
   translationProgressView,
-} from '../toolboxTranslateView.mjs';
+} from '../lib/toolboxTranslateView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, SettingsGroup } from '../ui';

@@ -9,7 +9,7 @@ import {
   formatPreviewSummary,
   importJsonReady,
   resolveGameFile,
-} from '../extractJsonView.mjs';
+} from '../lib/extractJsonView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, SettingsGroup } from '../ui';

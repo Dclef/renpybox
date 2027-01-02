@@ -20,7 +20,7 @@ import {
   isSelectionDirty,
   modeNeedsProfile,
   RPY_PAGE_SIZE,
-} from '../rpyExtractionView.mjs';
+} from '../lib/rpyExtractionView.mjs';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';
 import {

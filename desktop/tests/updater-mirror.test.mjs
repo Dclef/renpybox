@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { GITHUB_DOWNLOAD_MIRRORS, downloadCandidates, mirrorUrls } from '../main/updater-mirror.js';
-import { latestChangelogSection, shouldAnnounceUpdate, shouldOfferUpdate } from '../renderer/src/updateNotice.mjs';
+import { latestChangelogSection, shouldAnnounceUpdate, shouldOfferUpdate } from '../renderer/src/lib/updateNotice.mjs';
 
 const ASSET = 'https://github.com/dclef/renpybox/releases/download/v0.9.2/RenpyBox-0.9.2-x64.exe';
 

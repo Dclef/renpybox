@@ -25,7 +25,7 @@ import {
   prefixRequestBody,
   sameAndroidPath,
   shouldHydrateAndroidForm,
-} from '../renderer/src/androidBuildView.mjs';
+} from '../renderer/src/lib/androidBuildView.mjs';
 
 test('默认表单对齐 Config/Qt', () => {
   const form = defaultAndroidForm();

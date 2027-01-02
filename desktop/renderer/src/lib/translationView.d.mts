@@ -1,4 +1,4 @@
-import type { TokenEstimate, TranslationState } from './types';
+import type { TokenEstimate, TranslationState } from '../types';
 
 export interface TranslationCommands {
   start: boolean;

@@ -6,7 +6,7 @@
  * 部分入口与 Qt5 的 requires_project 有意不同。
  */
 
-import { TOOL_REQUIRES_PROJECT } from './toolRequiresProject.mjs';
+import { TOOL_REQUIRES_PROJECT } from './lib/toolRequiresProject.mjs';
 import archive from './icons/toolbox/archive.svg?raw';
 import bookOpenText from './icons/toolbox/book-open-text.svg?raw';
 import braces from './icons/toolbox/braces.svg?raw';

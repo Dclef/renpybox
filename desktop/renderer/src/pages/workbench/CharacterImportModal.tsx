@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Input, Modal, Select, Spin, Tag } from 'antd';
 import { charactersFromGlossary, charactersFromWorldbook, importCharactersFile } from '../../api';
-import { fillTemplate } from '../../glossaryView.mjs';
+import { fillTemplate } from '../../lib/glossaryView.mjs';
 import type { TextKey } from '../../i18n';
 import {
   IMPORT_FIELD_LABEL_KEYS,

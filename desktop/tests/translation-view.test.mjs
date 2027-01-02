@@ -8,7 +8,7 @@ import {
   mergeProgressUpdate,
   mergeTranslationSnapshot,
   translationCommands,
-} from '../renderer/src/translationView.mjs';
+} from '../renderer/src/lib/translationView.mjs';
 
 function snapshot(overrides = {}) {
   return {

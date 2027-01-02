@@ -1,4 +1,4 @@
-import type { JobSnapshot } from './types';
+import type { JobSnapshot } from '../types';
 
 export interface TlRestoreProgress {
   snapshotId: string;

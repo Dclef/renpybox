@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {previewCandidates,appendPreviewRows,previewApplyReason,previewLabels,scanResultApplicable,feedbackPhase} from '../renderer/src/glossaryPreview.mjs';
+import {previewCandidates,appendPreviewRows,previewApplyReason,previewLabels,scanResultApplicable,feedbackPhase} from '../renderer/src/lib/glossaryPreview.mjs';
 const candidate=(src,type='角色')=>({src,type,source:'script.rpy',line:198,evidence:'Evidence '+src});
 const result=items=>({extraction_progress:{candidate_count:999,candidates:items}});
 test('preview action copies only the actual first twenty displayed candidates, never the total count',()=>{const items=Array.from({length:25},(_,i)=>candidate('Name'+i));const before=structuredClone(items);assert.equal(previewCandidates(result(items)).length,20);assert.deepEqual(items,before);assert.deepEqual(previewCandidates(null),[]);assert.deepEqual(previewCandidates(result([null,{},candidate('')])),[]);});

@@ -22,7 +22,7 @@ import {
   isSelectionDirty,
   modeNeedsProfile,
   RPY_PAGE_SIZE,
-} from '../renderer/src/rpyExtractionView.mjs';
+} from '../renderer/src/lib/rpyExtractionView.mjs';
 
 test('builtin 不需要方案，combined/custom 需要', () => {
   assert.equal(modeNeedsProfile('builtin'), false);

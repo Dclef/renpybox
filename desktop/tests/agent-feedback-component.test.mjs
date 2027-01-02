@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { classifyWarning } from '../renderer/src/glossaryImport.mjs';
+import { classifyWarning } from '../renderer/src/lib/glossaryImport.mjs';
 import { buildSync } from 'esbuild';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';

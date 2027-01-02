@@ -5,15 +5,15 @@ import { Check, Copy, FileJson, FileSpreadsheet, FileText, Plus, Search } from '
 
 import { cancelJob, charactersFromGlossary, request } from '../api';
 import { DataSheet, type DataSheetEditTarget } from '../components/DataSheet';
-import { checkpointScanRequestBody, glossaryCaseConflictIndexes, glossaryConvertDoneMessage, glossaryScanOutcome } from '../glossaryView.mjs';
-import { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } from '../glossarySelection.mjs';
-import { applyTranslate, translateSnapshotsMatch, translateTargetRows } from '../glossaryTranslate.mjs';
-import type { RowSelectionState } from '../glossarySelection.mjs';
+import { checkpointScanRequestBody, glossaryCaseConflictIndexes, glossaryConvertDoneMessage, glossaryScanOutcome } from '../lib/glossaryView.mjs';
+import { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } from '../lib/glossarySelection.mjs';
+import { applyTranslate, translateSnapshotsMatch, translateTargetRows } from '../lib/glossaryTranslate.mjs';
+import type { RowSelectionState } from '../lib/glossarySelection.mjs';
 import { AgentExtractionFeedback, GlossaryTaskControls } from './AgentExtractionFeedback';
-import { appendPreviewRows, previewCandidates, previewLabels, previewApplyReason, scanResultApplicable } from '../glossaryPreview.mjs';
-import { mergeImportedRows, normalizeImportRows } from '../glossaryImport.mjs';
-import type { ImportedTerm } from '../glossaryImport.mjs';
-import type { PreviewContext } from '../glossaryPreview.mjs';
+import { appendPreviewRows, previewCandidates, previewLabels, previewApplyReason, scanResultApplicable } from '../lib/glossaryPreview.mjs';
+import { mergeImportedRows, normalizeImportRows } from '../lib/glossaryImport.mjs';
+import type { ImportedTerm } from '../lib/glossaryImport.mjs';
+import type { PreviewContext } from '../lib/glossaryPreview.mjs';
 import { ExtractionScanDialog } from './ExtractionScanDialog';
 import { GlossaryTranslateDialog } from './GlossaryTranslateDialog';
 import { useT } from '../i18n';

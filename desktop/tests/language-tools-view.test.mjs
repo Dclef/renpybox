@@ -5,7 +5,7 @@ import {
   defaultLanguagePathReady,
   fontInjectLanguageReady,
   resolveTargetLanguage,
-} from '../renderer/src/languageToolsView.mjs';
+} from '../renderer/src/lib/languageToolsView.mjs';
 
 test('自定义语言名优先于下拉选择', () => {
   assert.equal(resolveTargetLanguage('chinese', 'schinese'), 'schinese');

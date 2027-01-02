@@ -15,7 +15,7 @@ import {
   pageSlice,
   replaceImpact,
   stepMatch,
-} from '../renderer/src/proofreadingView.mjs';
+} from '../renderer/src/lib/proofreadingView.mjs';
 
 function row(overrides = {}) {
   return {

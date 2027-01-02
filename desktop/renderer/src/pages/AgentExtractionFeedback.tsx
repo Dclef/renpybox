@@ -17,10 +17,10 @@ import {
   warningDigest,
   warningHeadline,
   type WarningDigest,
-} from '../glossaryView.mjs';
+} from '../lib/glossaryView.mjs';
 import type { TextKey } from '../i18n';
-import { feedbackPhase, previewLabels } from '../glossaryPreview.mjs';
-import { classifyWarning, type WarningKind } from '../glossaryImport.mjs';
+import { feedbackPhase, previewLabels } from '../lib/glossaryPreview.mjs';
+import { classifyWarning, type WarningKind } from '../lib/glossaryImport.mjs';
 import { LlmTraceModal } from './LlmTraceModal';
 import '../styles/agentExtractionFeedback.css';
 

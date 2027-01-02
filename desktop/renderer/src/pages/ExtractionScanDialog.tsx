@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from 'antd';
 import { estimateGlossaryCandidates, type GlossaryEstimateResult } from '../api';
-import { estimateDialogActions, fillTemplate, readApiError } from '../glossaryView.mjs';
+import { estimateDialogActions, fillTemplate, readApiError } from '../lib/glossaryView.mjs';
 import { Dialog } from '../ui';
-import { checkpointScanRequestBody, hasCheckpointResumeCapability, isCheckpointScanPath } from '../glossaryView.mjs';
+import { checkpointScanRequestBody, hasCheckpointResumeCapability, isCheckpointScanPath } from '../lib/glossaryView.mjs';
 import type { TextKey } from '../i18n';
 
 type T = (key: TextKey) => string;

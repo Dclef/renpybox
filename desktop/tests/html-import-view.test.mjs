@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   htmlImportOwnerIdentity,
   htmlImportStatusTone,
-} from '../renderer/src/htmlImportView.mjs';
+} from '../renderer/src/lib/htmlImportView.mjs';
 
 test('owner_identity helper only accepts string arrays', () => {
   assert.deepEqual(htmlImportOwnerIdentity({ owner_identity: ['', ''] }), ['', '']);

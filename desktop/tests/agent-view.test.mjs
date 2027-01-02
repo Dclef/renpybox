@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, contextCompactedCount, contextCompactedNotice, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, isAskUserConfirmation, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/agentView.mjs';
+import { askUserOptions, budgetParts, canAutoSendQueuedMessage, canContinueAfterMaxIterations, contextCompactedCount, contextCompactedNotice, dequeueAgentMessage, enqueueAgentMessage, formatTokenCount, formatToolSeconds, isAskUserConfirmation, languageFromTlPath, latestAssistantMessage, latestPlanSteps, metricsParts, PLAN_STATUSES, planCurrentStep, planProgress, planSteps, removeQueuedAgentMessage, selectableAgentPlatforms, stageKey, toolArgSummary, toolStatusInfo } from '../renderer/src/lib/agentView.mjs';
 
 test('工具卡片按状态与错误码区分取消、超时和失败', () => {
   assert.deepEqual(toolStatusInfo({ status: 'running' }), { key: 'agent_page_tool_status_running', tone: 'running' });

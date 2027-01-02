@@ -31,7 +31,7 @@ import type {
 import { normalizeLang, type Lang } from './i18n';
 import { persistTheme, readStoredTheme } from './theme';
 import { useSidecarEvents } from './useSidecarEvents';
-import { mergeProgressUpdate, mergeTranslationSnapshot } from './translationView.mjs';
+import { mergeProgressUpdate, mergeTranslationSnapshot } from './lib/translationView.mjs';
 
 export type ThemeName = 'LIGHT' | 'DARK';
 

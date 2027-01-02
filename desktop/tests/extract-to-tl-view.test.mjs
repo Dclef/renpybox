@@ -9,7 +9,7 @@ import {
   preferredSuspiciousOpenPath,
   resolveExtractSwitches,
   shouldUseIncremental,
-} from '../renderer/src/extractToTlView.mjs';
+} from '../renderer/src/lib/extractToTlView.mjs';
 
 test('有效 tl rpy 排除 hook / 自动替换 / 默认语言脚本', () => {
   assert.equal(isEffectiveTlRpy('strings.rpy'), true);

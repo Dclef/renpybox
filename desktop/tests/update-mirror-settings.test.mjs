@@ -19,7 +19,7 @@ import {
   rankMirrorResults,
   speedOrderedMirrors,
   mirrorProbeCandidates,
-} from '../renderer/src/updateMirrorSettings.mjs';
+} from '../renderer/src/lib/updateMirrorSettings.mjs';
 // 防漂移断言要对照主进程真相源；该文件是纯 ESM，无 Electron 依赖，可直接 import
 import { GITHUB_DOWNLOAD_MIRRORS } from '../main/updater-mirror.js';
 

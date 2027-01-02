@@ -14,7 +14,7 @@ import {
   formatTypeBreakdown,
   repairTypeLabel,
   scanIsActionable,
-} from '../renderer/src/errorRepairView.mjs';
+} from '../renderer/src/lib/errorRepairView.mjs';
 
 test('默认只开安全项，高级项关闭', () => {
   assert.deepEqual(ERROR_REPAIR_DEFAULTS, {

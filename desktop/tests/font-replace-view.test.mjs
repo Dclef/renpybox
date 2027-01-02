@@ -19,7 +19,7 @@ import {
   replaceFontsReady,
   resolveFontInjectLanguage,
   resolveOriginalFonts,
-} from '../renderer/src/fontReplaceView.mjs';
+} from '../renderer/src/lib/fontReplaceView.mjs';
 
 test('替换全部时使用检测列表', () => {
   assert.deepEqual(

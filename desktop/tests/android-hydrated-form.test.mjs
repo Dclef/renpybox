@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { shouldHydrateAndroidForm as shouldHydrateForm } from '../renderer/src/androidBuildView.mjs';
+import { shouldHydrateAndroidForm as shouldHydrateForm } from '../renderer/src/lib/androidBuildView.mjs';
 
 test('同身份未水合未 dirty 允许水合', () => {
   assert.equal(shouldHydrateForm({ hydrated: false, dirty: false }), true);

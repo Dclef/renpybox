@@ -20,8 +20,8 @@ import {
   formatFontScanSummary,
   replaceFontsReady,
   resolveFontInjectLanguage,
-} from '../fontReplaceView.mjs';
-import { fontInjectLanguageReady } from '../languageToolsView.mjs';
+} from '../lib/fontReplaceView.mjs';
+import { fontInjectLanguageReady } from '../lib/languageToolsView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';
