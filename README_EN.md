@@ -110,6 +110,11 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2027-01-02 v0.11.0:
+  - Isolated Ren'Py Studio mode: added a top-bar Translation / Game Studio switcher with fully isolated Studio project state and recent projects; includes project scaffolding, AI script assistant with Lint fix, live stage preview, `tl/` bridge, and headless SDK distribution.
+  - Visual Blueprint Canvas & Block Editor: Studio now opens to an interactive story blueprint canvas with background thumbnails, Bezier branch edges, drag/pan/zoom, and auto-linked node creation; double-click any node for zero-code card-based editing losslessly synced with raw Ren'Py code.
+  - Fixes & directory cleanup: fixed the proofreading cancel state/lock race (#36) and `prepare-tl` nested `game/game/tl` path; removed dead files and organized renderer modules into `lib/`, `components/`, and `pages/studio/` (86 → 24 top-level entries).
+
 - 2026-12-30 v0.10.3:
   - Thinking control & Agent proxy: added Ollama thinking control and per-platform thinking parameter formats (#31); fixed Agent requests ignoring the app's Network Proxy setting and unified the shared `LLMTransport` layer across translation and Agent channels.
   - Slimming & performance: upgraded the bundled backend runtime to Python 3.12; focused strictly on Ren'Py by removing 105MB of unused NER models, non-Ren'Py format handlers, and `pandas`/`numpy` dependencies (all Ren'Py JSON and Excel import/export features remain intact); upgraded SQLite cache persistence to row-level incremental `UPDATE`, speeding up autosaves and proofreading writes by ~22x on large projects.
