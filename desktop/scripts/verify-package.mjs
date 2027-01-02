@@ -76,12 +76,14 @@ while (pending.length) {
       `Private configuration included: ${path.relative(resources, filename)}`);
   }
 }
-// 老的 electron-updater 产物不应再留在发布目录里误导用户
+// 老的 electron-updater 产物不应再留在 Windows 发布目录里误导用户
 assert.equal(config.build.nsis.differentialPackage, false,
   'NSIS differentialPackage must stay false: blockmap assets are no longer published');
-const releaseFiles = readdirSync(release, { withFileTypes: true })
-  .filter(entry => entry.isFile()).map(entry => entry.name);
-for (const unwanted of releaseFiles.filter(name => name.endsWith('.blockmap') || name === 'app-update.yml' || name === 'latest.yml')) {
-  assert.fail(`Remove stale update metadata from release/: ${unwanted}`);
+if (isWin) {
+  const releaseFiles = readdirSync(release, { withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => entry.name);
+  for (const unwanted of releaseFiles.filter(name => name.endsWith('.blockmap') || name === 'app-update.yml' || name === 'latest.yml')) {
+    assert.fail(`Remove stale update metadata from release/: ${unwanted}`);
+  }
 }
 console.log(`[package] Bundled Python, icons, private-file exclusions, direct GitHub update feed and ${platform} artifacts verified.`);

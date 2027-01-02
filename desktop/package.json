@@ -165,7 +165,7 @@
           ]
         }
       ],
-      "artifactName": "RenpyBox-${version}-linux-${arch}.${ext}"
+      "artifactName": "RenpyBox-${version}-linux-x64.${ext}"
     },
     "nsis": {
       "oneClick": false,
