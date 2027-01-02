@@ -39,8 +39,10 @@ assert(!('builder-util-runtime' in dependencies), 'builder-util-runtime was only
 assert.deepEqual(Object.keys(config.dependencies), [],
   'Desktop main/shell import no third-party runtime package; keep dependencies empty and let Vite bundle the renderer');
 assert(!existsSync(path.join(packaged, 'app-update.yml')), 'Stale app-update.yml found inside the packaged resources');
-// 安装包与免安装 zip 一次构建，两个产物共用同一个 win-unpacked。
-assert.match(config.scripts['pack:win'], /--win nsis zip/, 'pack:win must build both nsis and the portable zip');
+// 免安装 zip 与未打包目录由 electron-builder 产出，Windows 安装包由 Inno Setup 基于 win-unpacked 单次流式打包。
+assert.match(config.scripts['pack:win'], /--win dir zip/, 'pack:win must build win-unpacked dir and the portable zip');
+assert.match(config.scripts['pack:win'], /build-win-installer\.mjs/, 'pack:win must compile the Inno Setup installer');
+assert(existsSync(path.join(desktop, 'installer', 'renpybox.iss')), 'Missing Inno Setup script: desktop/installer/renpybox.iss');
 const backendBin = isWin ? 'backend/RenpyBoxBackend.exe' : 'backend/RenpyBoxBackend';
 const requiredFiles = [
   'app.asar',
@@ -77,8 +79,6 @@ while (pending.length) {
   }
 }
 // 老的 electron-updater 产物不应再留在 Windows 发布目录里误导用户
-assert.equal(config.build.nsis.differentialPackage, false,
-  'NSIS differentialPackage must stay false: blockmap assets are no longer published');
 if (isWin) {
   const releaseFiles = readdirSync(release, { withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => entry.name);

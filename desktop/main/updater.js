@@ -6,29 +6,35 @@ import { GITHUB_DOWNLOAD_MIRRORS, downloadCandidates } from './updater-mirror.js
 import {
   DESKTOP_TAG_PATTERN,
   compareDesktopVersions,
+  expectedInstallerName,
   parseDesktopVersion,
   pickLatestRelease,
   selectInstallerAsset,
 } from './updater-release.js';
 
 /**
- * 桌面更新：直接查 GitHub Releases 的桌面发布，只用完整安装包（exe）。
+ * 桌面更新：直接查 GitHub Releases 的桌面发布，按平台匹配官方安装包：
+ *   - Windows：`RenpyBox-<ver>-x64.exe`（Inno Setup 安装器）
+ *   - macOS：`RenpyBox-<ver>-mac-arm64.dmg`（挂载 DMG 后拖入应用程序）
+ *   - Linux：`RenpyBox-<ver>-linux-x64.AppImage`（赋予可执行权限并在文件管理器中定位）
  *
  * 有意不使用 electron-updater：那条链路要求每次发布同时上传 blockmap 与 app-update.yml，
  * 这些文件会出现在面向用户的 release 资产里。这里改为自己查 API、自己下载、
- * 自己拉起安装包，所以 release 只需要放 exe 与 zip。
- *
- * 更新只有一条路径：下载 `RenpyBox-<ver>-x64.exe` 后拉起 NSIS 安装器，
- * 一步升到最新版。原来的「优先文件级增量包、失败回退全量」已移除：
- * 增量包只覆盖上一版基线，跨版本用不上，应用失败还要再下一次全量，
- * 用户实际体验是白下一次 100MB+ 的增量包。
+ * 自己拉起安装包，所以 release 只需要放各平台安装包与免安装包。
  *
  * 发布解析在 updater-release.js（安装包必须与标签版本同名），
  * 下载校验在 updater-download.js（大小 + 逐字节 SHA-256）。
  */
 
 export const DEFAULT_UPDATE_REPO = 'dclef/renpybox';
-export { DESKTOP_TAG_PATTERN, compareDesktopVersions, parseDesktopVersion, pickLatestRelease, selectInstallerAsset };
+export {
+  DESKTOP_TAG_PATTERN,
+  compareDesktopVersions,
+  expectedInstallerName,
+  parseDesktopVersion,
+  pickLatestRelease,
+  selectInstallerAsset,
+};
 const API_ROOT = 'https://api.github.com';
 const USER_AGENT = 'RenpyBox';
 const REQUEST_HEADERS = Object.freeze({
@@ -202,16 +208,15 @@ export async function downloadWithMirrors(url, destination, options = {}) {
 }
 
 /**
- * NSIS 安装参数：把当前安装目录作为默认值传进去。
+ * Windows 安装器参数（Inno Setup）：把当前安装目录作为默认值传进去。
  *
- * 不传的话安装器永远默认到 `%LOCALAPPDATA%\Programs\RenpyBox`，用户把应用
- * 装在 D 盘更新时会被「搬」到 C 盘，还会留下两份。
- * NSIS 的 /D 必须是最后一个参数，且路径不能带引号（含空格也一样），
- * 所以调用方要用 windowsVerbatimArguments 原样传参。
+ * 不传的话安装器会落回默认目录，用户把应用装在 D 盘更新时容易装成两份；
+ * 使用 Inno Setup 原生 `/DIR=` 参数（Node 默认会对含空格路径自动加引号），
+ * 同时安装脚本也向后兼容旧版 NSIS 更新器传入的 `/D=` 参数。
  */
 export function installerArgs(installDir) {
   const dir = typeof installDir === 'string' ? installDir.trim() : '';
-  return dir ? [`/D=${dir}`] : [];
+  return dir ? [`/DIR=${dir}`] : [];
 }
 
 async function defaultLaunchInstaller(filePath, { installDir = '' } = {}) {
@@ -220,8 +225,6 @@ async function defaultLaunchInstaller(filePath, { installDir = '' } = {}) {
     const child = spawn(filePath, args, {
       detached: true,
       stdio: 'ignore',
-      // 必须原样传参：Node 默认会给含空格的参数加引号，NSIS 解析不了 /D="C:\a b"。
-      windowsVerbatimArguments: args.length > 0,
     });
     child.once('error', error => reject(Object.assign(error, { kind: 'install' })));
     child.once('spawn', () => { child.unref(); resolve(); });
@@ -254,7 +257,11 @@ export function createDesktopUpdater({
   launchInstaller = defaultLaunchInstaller,
   /** 当前安装目录：更新时作为安装器的默认目标，避免被搬到 C 盘。 */
   installDir = '',
+  /** 运行平台与架构：默认 win32/x64 保持既有单测兼容，主进程按真实 process.platform/arch 传入。 */
+  platform = 'win32',
+  arch = 'x64',
 }) {
+  const targetPlatform = { platform, arch };
   let state = {
     status: packaged ? 'idle' : 'dev',
     packaged,
@@ -284,8 +291,8 @@ export function createDesktopUpdater({
   /**
    * 下载安装包并上报进度。
    *
-   * 路径只有一个：发布里的完整安装包 exe。落盘位置取临时目录 +
-   * 发布资产名（缺失时用规范名），下载结果与校验在 downloadFile 里完成。
+   * 落盘位置取临时目录 + 发布资产名（缺失时按平台规范名兜底），
+   * 下载结果与大小/SHA-256 校验在 downloadFile 里完成。
    */
   const fetchAsset = async (url, name, size, digest, { signal } = {}) => {
     const destination = path.join(tempDir || '.', name);
@@ -329,12 +336,12 @@ export function createDesktopUpdater({
       checkPromise = Promise.resolve()
         .then(() => requestJson(`${API_ROOT}/repos/${repo}/releases?per_page=50`))
         .then(releases => {
-          const release = pickLatestRelease(releases, version);
+          const release = pickLatestRelease(releases, version, targetPlatform);
           if (!release) return update({
             status: 'latest', version: '', progress: 0, error: '', releaseNotes: '',
             releaseUrl: `https://github.com/${repo}/releases`,
           });
-          const asset = selectInstallerAsset(release);
+          const asset = selectInstallerAsset(release, targetPlatform);
           return update({
             status: 'available',
             version: String(release.tag_name ?? '').replace(/^v/, ''),
@@ -359,13 +366,13 @@ export function createDesktopUpdater({
       if (!packaged) return Promise.reject(new Error('开发模式不下载应用更新，请使用安装版测试。'));
       if (state.status !== 'available') return Promise.reject(new Error('请先检查更新，确认存在可下载的新版本。'));
       const assetUrl = state.assetUrl;
-      if (!assetUrl) return Promise.reject(new Error('发布版本缺少 Windows 安装包资产。'));
+      if (!assetUrl) return Promise.reject(new Error('发布版本缺少当前平台的安装包资产。'));
       cancelling = false;
       controller = new AbortController();
       const signal = controller.signal;
       downloadPromise = fetchAsset(
         assetUrl,
-        state.assetName || `RenpyBox-${state.version}-x64.exe`,
+        state.assetName || expectedInstallerName(state.version, targetPlatform),
         state.assetSize,
         state.assetDigest,
         { signal },
@@ -390,8 +397,8 @@ export function createDesktopUpdater({
       installing = true;
       try {
         await beforeInstall();
-        await launchInstaller(installerPath, { installDir });
-        // 安装器已拉起，主进程可以走正常退出清理。
+        await launchInstaller(installerPath, { installDir, platform });
+        // 安装器/更新包已拉起或打开，主进程可以走正常退出清理。
         quit();
         return snapshot();
       } catch (error) {

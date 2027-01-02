@@ -273,3 +273,56 @@ test('更新契约只走全量安装包：check 给 exe 资产，download 落地
   assert.deepEqual(f.launches, [downloaded.filePath]);
   assert.equal(f.quits.length, 1);
 });
+
+test('跨平台更新契约：macOS 匹配 .dmg、Linux 匹配 .AppImage，忽略其他平台资产', async () => {
+  const multiOsRelease = release('0.11.0', {
+    prerelease: false,
+    assets: [
+      installer('0.11.0'),
+      { name: 'RenpyBox-0.11.0-x64.zip', size: 220000000, browser_download_url: 'https://example.test/renpybox-0.11.0-x64.zip' },
+      { name: 'RenpyBox-0.11.0-mac-arm64.dmg', size: 210000000, browser_download_url: 'https://example.test/renpybox-0.11.0-mac-arm64.dmg' },
+      { name: 'RenpyBox-0.11.0-mac-arm64.zip', size: 205000000, browser_download_url: 'https://example.test/renpybox-0.11.0-mac-arm64.zip' },
+      { name: 'RenpyBox-0.11.0-linux-x64.AppImage', size: 230000000, browser_download_url: 'https://example.test/renpybox-0.11.0-linux-x64.AppImage' },
+      { name: 'RenpyBox-0.11.0-linux-x64.tar.gz', size: 225000000, browser_download_url: 'https://example.test/renpybox-0.11.0-linux-x64.tar.gz' },
+    ],
+  });
+
+  assert.equal(selectInstallerAsset(multiOsRelease, { platform: 'win32', arch: 'x64' })?.name, 'RenpyBox-0.11.0-x64.exe');
+  assert.equal(selectInstallerAsset(multiOsRelease, { platform: 'darwin', arch: 'arm64' })?.name, 'RenpyBox-0.11.0-mac-arm64.dmg');
+  assert.equal(selectInstallerAsset(multiOsRelease, { platform: 'linux', arch: 'x64' })?.name, 'RenpyBox-0.11.0-linux-x64.AppImage');
+
+  // 若某个旧版只有 Windows exe，macOS 与 Linux 不得误匹配 exe
+  const winOnly = release('0.10.3', { prerelease: false, assets: [installer('0.10.3')] });
+  assert.equal(selectInstallerAsset(winOnly, { platform: 'darwin', arch: 'arm64' }), null);
+  assert.equal(selectInstallerAsset(winOnly, { platform: 'linux', arch: 'x64' }), null);
+
+  for (const [platform, arch, expectedName] of [
+    ['darwin', 'arm64', 'RenpyBox-0.11.0-mac-arm64.dmg'],
+    ['linux', 'x64', 'RenpyBox-0.11.0-linux-x64.AppImage'],
+  ]) {
+    const launches = [];
+    const quits = [];
+    const updater = createDesktopUpdater({
+      packaged: true,
+      version: '0.10.3',
+      platform,
+      arch,
+      tempDir: path.join('tmp', 'renpybox-update'),
+      log: Object.assign(() => {}, { error: () => {} }),
+      requestJson: async () => [winOnly, multiOsRelease],
+      downloadFile: async (_url, destination) => ({ path: destination, size: 100, total: 100 }),
+      launchInstaller: async (filePath, opts) => { launches.push({ filePath, platform: opts.platform }); },
+      quit: () => quits.push(true),
+    });
+    const offered = await updater.check();
+    assert.equal(offered.status, 'available');
+    assert.equal(offered.assetName, expectedName);
+    const downloaded = await updater.download();
+    assert.equal(downloaded.status, 'downloaded');
+    assert.equal(downloaded.filePath, path.join('tmp', 'renpybox-update', expectedName));
+    await updater.install();
+    assert.deepEqual(launches, [{ filePath: downloaded.filePath, platform }]);
+    assert.equal(quits.length, 1);
+  }
+});
+

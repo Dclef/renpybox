@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mkdirSync, existsSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { Sidecar, SIDECAR_PORT, SIDECAR_URL } from './sidecar.js';
 import { createLogger } from './logger.js';
@@ -95,16 +95,30 @@ const updateFetch = createElectronFetch({
   log,
 });
 const updater = createDesktopUpdater({
-  packaged: !isDev && process.platform === 'win32', version: app.getVersion(), log,
+  packaged: !isDev, version: app.getVersion(), log,
+  platform: process.platform,
+  arch: process.arch,
   fetchImpl: updateFetch,
   // 下载镜像同理：每次更新前重读 config.json，用户改完设置不用重启。
   // 读出来是 null（没配/配坏）时下载层回退内置默认镜像。
   mirrorsFor: () => readUpdateMirrors(path.join(dataPath, 'config.json'), readFileSync),
   // 代理开启时下载只用原始地址，不再先试镜像。
   proxyEnabledFor: () => readProxySettings(path.join(dataPath, 'config.json'), readFileSync).enabled === true,
-  // 安装版把当前 exe 所在目录交给 NSIS，更新时默认装回原目录（便携解压目录同理）。
+  // 安装版把当前 exe 所在目录交给安装器，更新时默认装回原目录（便携解压目录同理）。
   installDir: isDev ? '' : path.dirname(app.getPath('exe')),
   tempDir: path.join(dataPath, 'update'),
+  // macOS 直接挂载 DMG 引导拖入应用程序；Linux 赋权可执行并在文件管理器高亮定位新 AppImage；Windows 启动 Inno Setup 安装器。
+  ...(process.platform === 'win32' ? {} : {
+    launchInstaller: async (filePath) => {
+      if (process.platform === 'darwin') {
+        const err = await shell.openPath(filePath);
+        if (err) throw Object.assign(new Error(err), { kind: 'install' });
+        return;
+      }
+      try { chmodSync(filePath, 0o755); } catch (error) { log.error('[update] chmod AppImage failed', error); }
+      shell.showItemInFolder(filePath);
+    },
+  }),
   broadcast: state => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send('app:update-state', state);
@@ -432,7 +446,7 @@ app.whenReady().then(async () => {
     await createMainWindow();
     // 双击 .rbox 启动：路径就在启动参数里，窗口就绪后交给项目设置页确认导入。
     sendProjectFileOpen(projectFileFromArgv(process.argv));
-    if (!isDev && process.platform === 'win32') setTimeout(() => void updater.check(), 2500).unref();
+    if (!isDev) setTimeout(() => void updater.check(), 2500).unref();
   } catch (err) {
     log.error('启动失败', err);
     dialog.showErrorBox('RenpyBox 启动失败', `${err.message || err}\n\n日志：${log.path}`);

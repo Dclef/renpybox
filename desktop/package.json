@@ -37,7 +37,7 @@
     "check:crawl": "node scripts/run-electron.mjs scripts/check-crawl.cjs",
     "check:all": "npm run check:window-close && npm run check:window-recovery && npm run check:font-parity && npm run check:desktop-dialogs && npm run check:toolbox-ui && npm run check:project-file",
     "pack:dir": "npm run build:backend && npm run build:renderer && electron-builder --dir --publish never && npm run verify:package",
-    "pack:win": "npm run build:backend && npm run build:renderer && electron-builder --win nsis zip --x64 --publish never && npm run verify:package",
+    "pack:win": "npm run build:backend && npm run build:renderer && electron-builder --win dir zip --x64 --publish never && node scripts/build-win-installer.mjs && npm run verify:package",
     "pack:mac": "npm run build:backend && npm run build:renderer && electron-builder --mac dmg zip --arm64 --publish never && npm run verify:package",
     "pack:linux": "npm run build:backend && npm run build:renderer && electron-builder --linux AppImage tar.gz --x64 --publish never && npm run verify:package",
     "dist": "npm run pack:win"
@@ -113,7 +113,7 @@
       ],
       "target": [
         {
-          "target": "nsis",
+          "target": "dir",
           "arch": [
             "x64"
           ]
@@ -166,14 +166,6 @@
         }
       ],
       "artifactName": "RenpyBox-${version}-linux-x64.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "differentialPackage": false
     }
   }
 }
