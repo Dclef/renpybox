@@ -17,7 +17,15 @@ export function toNumericWindowsVersion(version) {
   return parts.slice(0, 4).join('.');
 }
 
-/** 定位本机或 CI 上的 Inno Setup 6 编译器 ISCC.exe。 */
+function standardInnoDirs(env = process.env) {
+  return [
+    'C:\\Program Files (x86)\\Inno Setup 6',
+    'C:\\Program Files\\Inno Setup 6',
+    env.LOCALAPPDATA ? path.win32.join(env.LOCALAPPDATA, 'Programs', 'Inno Setup 6') : '',
+  ].filter(Boolean);
+}
+
+/** 定位本机或 CI 上的 Inno Setup 6 编译器 ISCC.exe（优先真实安装目录，避开 Chocolatey shim）。 */
 export function findIsccExecutable({
   env = process.env,
   exists = existsSync,
@@ -34,10 +42,8 @@ export function findIsccExecutable({
 } = {}) {
   const candidates = [
     env.ISCC_PATH,
+    ...standardInnoDirs(env).map(dir => path.win32.join(dir, 'ISCC.exe')),
     which(),
-    'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe',
-    'C:\\Program Files\\Inno Setup 6\\ISCC.exe',
-    env.LOCALAPPDATA ? path.win32.join(env.LOCALAPPDATA, 'Programs', 'Inno Setup 6', 'ISCC.exe') : '',
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -46,12 +52,18 @@ export function findIsccExecutable({
   return '';
 }
 
-/** 检查 Inno Setup 是否自带简体中文语言文件。 */
-export function resolveChineseIslFile(isccPath, { exists = existsSync } = {}) {
-  if (!isccPath) return '';
-  const dir = path.win32.dirname(isccPath);
-  const candidate = path.win32.join(dir, 'Languages', 'ChineseSimplified.isl');
-  return exists(candidate) ? 'compiler:Languages\\ChineseSimplified.isl' : '';
+/** 检查 Inno Setup 是否自带简体中文语言文件（兼容 Chocolatey shim 路径）。 */
+export function resolveChineseIslFile(isccPath, { env = process.env, exists = existsSync } = {}) {
+  const dirs = [
+    isccPath ? path.win32.dirname(isccPath) : '',
+    ...standardInnoDirs(env),
+  ].filter(Boolean);
+
+  for (const dir of dirs) {
+    const candidate = path.win32.join(dir, 'Languages', 'ChineseSimplified.isl');
+    if (exists(candidate)) return 'compiler:Languages\\ChineseSimplified.isl';
+  }
+  return '';
 }
 
 /** 构造传给 ISCC.exe 的参数列表（不含 shell，安全兼容含空格路径）。 */
@@ -122,6 +134,8 @@ function main() {
   console.log(`[installer] Building ${path.basename(expectedExe)} with Inno Setup: ${isccPath}`);
   if (chineseIslFile) {
     console.log(`[installer] Using Simplified Chinese language file: ${chineseIslFile}`);
+  } else if (process.env.CI) {
+    throw new Error('ChineseSimplified.isl not found in Inno Setup Languages/; refusing to ship an English-only CI installer.');
   } else {
     console.warn('[installer] ChineseSimplified.isl not found in Inno Setup Languages/; building English-only installer.');
   }

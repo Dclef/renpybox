@@ -52,8 +52,8 @@ UninstallDisplayIcon={app}\resources\renpybox\icon.ico
 UninstallDisplayName=RenpyBox {#AppVersion}
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
-; lzma2/fast + SolidCompression 兼顾体积与极速单次流式解压；4 线程加快 CI 打包速度
-Compression=lzma2/fast
+; lzma2/normal + SolidCompression 兼顾紧凑体积与高速单次流式解压；4 线程加快 CI 打包速度
+Compression=lzma2/normal
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 LZMANumBlockThreads=4

@@ -22,23 +22,32 @@ test('toNumericWindowsVersion normalizes semver and prerelease versions to 4 par
   assert.equal(toNumericWindowsVersion('2.3.4.5'), '2.3.4.5');
 });
 
-test('findIsccExecutable prioritizes ISCC_PATH, then PATH, then standard install dirs', () => {
+test('findIsccExecutable prefers real install dirs over Chocolatey shim on PATH', () => {
   const stdPath = 'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe';
+  const chocoShim = 'C:\\ProgramData\\Chocolatey\\bin\\ISCC.exe';
   assert.equal(
     findIsccExecutable({
       env: { ISCC_PATH: 'D:\\Tools\\ISCC.exe' },
-      exists: candidate => candidate === 'D:\\Tools\\ISCC.exe',
-      which: () => stdPath,
+      exists: candidate => candidate === 'D:\\Tools\\ISCC.exe' || candidate === stdPath,
+      which: () => chocoShim,
     }),
     'D:\\Tools\\ISCC.exe',
   );
   assert.equal(
     findIsccExecutable({
       env: {},
-      exists: candidate => candidate === stdPath,
-      which: () => '',
+      exists: candidate => candidate === stdPath || candidate === chocoShim,
+      which: () => chocoShim,
     }),
     stdPath,
+  );
+  assert.equal(
+    findIsccExecutable({
+      env: {},
+      exists: candidate => candidate === chocoShim,
+      which: () => chocoShim,
+    }),
+    chocoShim,
   );
   assert.equal(
     findIsccExecutable({
@@ -50,14 +59,14 @@ test('findIsccExecutable prioritizes ISCC_PATH, then PATH, then standard install
   );
 });
 
-test('resolveChineseIslFile returns compiler path only when Languages\\ChineseSimplified.isl exists', () => {
-  const iscc = 'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe';
+test('resolveChineseIslFile checks both ISCC dir and standard Inno Setup 6 dirs (Chocolatey shim safe)', () => {
+  const chocoShim = 'C:\\ProgramData\\Chocolatey\\bin\\ISCC.exe';
   const expectedIsl = 'C:\\Program Files (x86)\\Inno Setup 6\\Languages\\ChineseSimplified.isl';
   assert.equal(
-    resolveChineseIslFile(iscc, { exists: p => p === expectedIsl }),
+    resolveChineseIslFile(chocoShim, { env: {}, exists: p => p === expectedIsl }),
     'compiler:Languages\\ChineseSimplified.isl',
   );
-  assert.equal(resolveChineseIslFile(iscc, { exists: () => false }), '');
+  assert.equal(resolveChineseIslFile(chocoShim, { env: {}, exists: () => false }), '');
 });
 
 test('buildIsccArgs passes version, numeric version, paths, optional zh-CN isl and script path', () => {
@@ -97,14 +106,14 @@ test('installerArgs formats Inno Setup /DIR= parameter cleanly', () => {
   assert.deepEqual(installerArgs('C:\\Program Files\\RenpyBox'), ['/DIR=C:\\Program Files\\RenpyBox']);
 });
 
-test('renpybox.iss starts with UTF-8 BOM and keeps fast compression, x64compatible, .rbox assoc, and NSIS migration', () => {
+test('renpybox.iss starts with UTF-8 BOM and keeps lzma2/normal compression, x64compatible, .rbox assoc, and NSIS migration', () => {
   const raw = readFileSync(ISS_PATH);
   assert.equal(raw[0], 0xef, 'renpybox.iss must start with UTF-8 BOM for Inno Setup Chinese strings');
   assert.equal(raw[1], 0xbb);
   assert.equal(raw[2], 0xbf);
 
   const text = raw.toString('utf8');
-  assert.match(text, /^Compression=lzma2\/fast\r?$/m);
+  assert.match(text, /^Compression=lzma2\/normal\r?$/m);
   assert.match(text, /^SolidCompression=yes\r?$/m);
   assert.match(text, /^ArchitecturesAllowed=x64compatible\r?$/m);
   assert.match(text, /^ArchitecturesInstallIn64BitMode=x64compatible\r?$/m);
