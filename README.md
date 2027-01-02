@@ -86,16 +86,16 @@
 
 从 [GitHub Releases](https://github.com/dclef/RenpyBox/releases) 获取各平台桌面版安装包或便携包（已内嵌 Python 3.12 运行时，无需另装 Python），详细步骤见[桌面版使用说明](./desktop/README.md)。
 
-发布资产区分（以 `v0.11.0` 为例）：
+发布资产区分（以 `v0.11.1` 为例）：
 
 | 平台 | 文件 | 用途 |
 | --- | --- | --- |
-| **Windows x64** | `RenpyBox-0.11.0-x64.exe` | Inno Setup 6 简体中文安装程序（推荐使用，支持实时提取进度与旧版 NSIS 自动迁移） |
-| **Windows x64** | `RenpyBox-0.11.0-x64.zip` | 免安装便携版，完整解压后运行其中的程序 |
-| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.dmg` | Apple Silicon 磁盘镜像（未签名包首次打开可右键「打开」或执行 `xattr -cr /Applications/RenpyBox.app`） |
-| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.zip` | Apple Silicon 便携压缩包 |
-| **Linux x64** | `RenpyBox-0.11.0-linux-x64.AppImage` | 便携 AppImage（赋予可执行权限后直接运行） |
-| **Linux x64** | `RenpyBox-0.11.0-linux-x64.tar.gz` | 通用压缩包 |
+| **Windows x64** | `RenpyBox-0.11.1-x64.exe` | Inno Setup 6 简体中文安装程序（推荐使用，支持实时提取进度与旧版 NSIS 自动迁移） |
+| **Windows x64** | `RenpyBox-0.11.1-x64.zip` | 免安装便携版，完整解压后运行其中的程序 |
+| **macOS arm64** | `RenpyBox-0.11.1-mac-arm64.dmg` | Apple Silicon 磁盘镜像（未签名包首次打开可右键「打开」或执行 `xattr -cr /Applications/RenpyBox.app`） |
+| **macOS arm64** | `RenpyBox-0.11.1-mac-arm64.zip` | Apple Silicon 便携压缩包 |
+| **Linux x64** | `RenpyBox-0.11.1-linux-x64.AppImage` | 便携 AppImage（赋予可执行权限后直接运行） |
+| **Linux x64** | `RenpyBox-0.11.1-linux-x64.tar.gz` | 通用压缩包 |
 
 桌面正式包通过应用内检查更新按平台自动匹配并校验下载对应安装包（`.exe` / `.dmg` / `.AppImage`，含大小与 SHA-256 校验，校验通过才允许安装）；不提供差分/增量下载。应用配置位于 `%APPDATA%\RenpyBox`（旧版 `RenpyBox-newUI` 目录会在首次启动时自动迁移）；从旧 Python 版迁移时，在「接口管理」点击「新增接口 → 从旧版导入」选择旧版程序目录下的 `config.json` 即可，密钥保存在系统凭据管理器中，会自动沿用。
 
@@ -117,6 +117,11 @@
 
 ## 近期更新 📅
 
+- 2027-01-02 v0.11.1：
+  - 修复创作工作台图片预览 401（`/api/studio/asset` 放行查询令牌并限定媒体扩展名白名单），补充 `image` 声明与子目录路径匹配及加载失败兜底
+  - 重构 UE5 风格蓝图画布与 Scratch 风格积木编剧：新增 3 步流程导览条、节点角色色顶栏、精确执行引脚拖拽连线 / 悬停 `×` 断开，以及左侧彩色分类积木盒、圆顶帽子、C 形分支选项与折叠「高级代码」胶囊
+  - 优化应用内更新弹窗：新增下载进度弹窗（后台下载 / 取消下载）与下载完成后按平台适配文案的「新版本已就绪」立即安装确认弹窗
+
 - 2027-01-02 v0.11.0：
   - 独立游戏创作模式（Ren'Py Studio）：顶栏新增「汉化模式 / 游戏创作」双模式切换，创作工程与汉化工程彻底隔离；内置新建骨架、AI 编剧与 Lint 修复、实时舞台预览、`tl/` 多语言桥接与 SDK 无头打包分发
   - 可视化蓝图与积木编剧：创作模式默认进入可视化剧情蓝图画布（自动绘制分支连线与背景缩略图，支持拖拽/缩放与新建连线），双击节点即可零代码卡片式编剧，并与代码视图无损双向同步
@@ -126,9 +131,6 @@
   - 思考控制与 Agent 代理：适配 Ollama 思考控制并支持平台思考参数格式（#31）；修复 Agent 通道未走应用「网络代理」设置的问题，并统一翻译与 Agent 的底层 `LLMTransport`
   - 工程瘦身与性能：内嵌后端升级至 Python 3.12；聚焦 Ren'Py 移除 105MB 未使用 NER 模型、非 Ren'Py 通用格式代码及 `pandas`/`numpy` 依赖（JSON / Excel 导入导出不变）；SQLite 缓存改为行级增量 `UPDATE`，大项目自动保存与校对写入提速约 22 倍
   - 安全与架构底座：本地 sidecar 增加一次性随机令牌鉴权并收紧 CORS 白名单（桌面端与 MCP 自动适配）；抽取统一 `RenpySdkService` 与 `/api/sdk` 接口（SDK 探测、源码项目 Lint 回退、试玩启动与项目骨架），清理死本地化键并修复全部静态检查告警
-
-- 2026-12-27 v0.10.2：
-  - 修复原文含长重复字符或拟声内容时被流式退化检测误判的问题；纯拟声条目不再因相似度检查反复失败
 
 完整记录见 [CHANGELOG.md](./CHANGELOG.md)
 

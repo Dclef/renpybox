@@ -93,16 +93,16 @@ Open proofreading from Toolbox **Review & polish**, or from Translation Task via
 
 Get installers or portable archives for Windows, macOS, and Linux from [GitHub Releases](https://github.com/dclef/RenpyBox/releases). The desktop app bundles its Python 3.12 runtime, so a separate Python installation is not required. See the [desktop guide](./desktop/README.md) for details.
 
-Release assets (example: `v0.11.0`):
+Release assets (example: `v0.11.1`):
 
 | Platform | File | Purpose |
 | --- | --- | --- |
-| **Windows x64** | `RenpyBox-0.11.0-x64.exe` | Inno Setup 6 installer (recommended; live per-file extraction progress & automatic legacy NSIS migration) |
-| **Windows x64** | `RenpyBox-0.11.0-x64.zip` | Portable ZIP; extract fully, then run the app inside |
-| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.dmg` | Apple Silicon disk image (for unsigned builds, right-click → Open or run `xattr -cr /Applications/RenpyBox.app`) |
-| **macOS arm64** | `RenpyBox-0.11.0-mac-arm64.zip` | Apple Silicon portable ZIP |
-| **Linux x64** | `RenpyBox-0.11.0-linux-x64.AppImage` | Portable AppImage (`chmod +x` and run) |
-| **Linux x64** | `RenpyBox-0.11.0-linux-x64.tar.gz` | Portable tar.gz archive |
+| **Windows x64** | `RenpyBox-0.11.1-x64.exe` | Inno Setup 6 installer (recommended; live per-file extraction progress & automatic legacy NSIS migration) |
+| **Windows x64** | `RenpyBox-0.11.1-x64.zip` | Portable ZIP; extract fully, then run the app inside |
+| **macOS arm64** | `RenpyBox-0.11.1-mac-arm64.dmg` | Apple Silicon disk image (for unsigned builds, right-click → Open or run `xattr -cr /Applications/RenpyBox.app`) |
+| **macOS arm64** | `RenpyBox-0.11.1-mac-arm64.zip` | Apple Silicon portable ZIP |
+| **Linux x64** | `RenpyBox-0.11.1-linux-x64.AppImage` | Portable AppImage (`chmod +x` and run) |
+| **Linux x64** | `RenpyBox-0.11.1-linux-x64.tar.gz` | Portable tar.gz archive |
 
 Desktop packaged builds check GitHub Releases and download the full installer matching your platform (`.exe` / `.dmg` / `.AppImage`) with byte-size and SHA-256 verification before launch; incremental/differential patches are not used. The app keeps its config in `%APPDATA%\RenpyBox` (the legacy `RenpyBox-newUI` folder is migrated automatically on first launch). To migrate from the older Python app, open **Platforms** and choose **Add Platform → Import from older version**, then select the old app's `config.json`; keys live in Windows Credential Manager and are picked up automatically.
 
@@ -124,6 +124,11 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 ## Recent Updates 📅
 
+- 2027-01-02 v0.11.1:
+  - Fixed Studio asset previews returning HTTP 401 in desktop mode (allowed query tokens on `/api/studio/asset` with a media extension whitelist), added `image` definition and subfolder asset matching, and added broken-image fallbacks.
+  - Redesigned Studio into a 3-step workflow bar, a UE5-style Blueprint canvas (color-coded role headers, aligned exec pins, drag-to-connect rubber-band wiring, and hover `×` disconnect), and a Scratch/Blockly-style puzzle block editor (left color-coded drag/click palette, rounded Hat block, C-shaped choice container, flat Ending cap, and collapsed advanced code pill).
+  - Improved the in-app updater dialog with a live download progress modal (background / cancel) and a platform-aware install-ready confirmation modal.
+
 - 2027-01-02 v0.11.0:
   - Isolated Ren'Py Studio mode: added a top-bar Translation / Game Studio switcher with fully isolated Studio project state and recent projects; includes project scaffolding, AI script assistant with Lint fix, live stage preview, `tl/` bridge, and headless SDK distribution.
   - Visual Blueprint Canvas & Block Editor: Studio now opens to an interactive story blueprint canvas with background thumbnails, Bezier branch edges, drag/pan/zoom, and auto-linked node creation; double-click any node for zero-code card-based editing losslessly synced with raw Ren'Py code.
@@ -133,9 +138,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
   - Thinking control & Agent proxy: added Ollama thinking control and per-platform thinking parameter formats (#31); fixed Agent requests ignoring the app's Network Proxy setting and unified the shared `LLMTransport` layer across translation and Agent channels.
   - Slimming & performance: upgraded the bundled backend runtime to Python 3.12; focused strictly on Ren'Py by removing 105MB of unused NER models, non-Ren'Py format handlers, and `pandas`/`numpy` dependencies (all Ren'Py JSON and Excel import/export features remain intact); upgraded SQLite cache persistence to row-level incremental `UPDATE`, speeding up autosaves and proofreading writes by ~22x on large projects.
   - Security & SDK foundation: added a per-launch 256-bit `X-RenpyBox-Token` ASGI auth middleware, WebSocket token check, and strict local CORS allowlist (with automatic Electron & MCP token wiring); introduced unified `RenpySdkService` and `/api/sdk` endpoints for SDK detection, source-project lint fallback, playtest launch, and Ren'Py 8 project scaffolding.
-
-- 2026-12-27 v0.10.2:
-  - Fixed false stream-degradation detection when source lines contain long repeated characters or onomatopoeia; pure onomatopoeia lines no longer fail similarity checks and retry indefinitely.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 
