@@ -1,4 +1,4 @@
-import type { StudioAssets, StudioAssetItem, StudioCharacter, StudioLabel } from './types';
+import type { StudioAssets, StudioAssetItem, StudioCharacter, StudioLabel } from '../../types';
 
 export type StudioSnippetKind =
   | 'dialogue'

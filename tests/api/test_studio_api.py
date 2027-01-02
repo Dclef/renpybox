@@ -20,10 +20,14 @@ from module.Renpy.StudioAiService import StudioAiService
 
 @pytest.fixture
 def studio_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tl_proj = tmp_path / "ExistingTranslationGame"
+    (tl_proj / "game").mkdir(parents=True)
     config = Config()
-    config.renpy_project_path = ""
-    config.renpy_game_folder = ""
-    config.renpy_tl_folder = ""
+    config.renpy_project_path = str(tl_proj)
+    config.renpy_game_folder = str(tl_proj / "game")
+    config.renpy_tl_folder = str(tl_proj / "game" / "tl" / "chinese")
+    config.studio_project_path = ""
+    config.studio_recent_projects = []
     config.renpy_sdk_path = ""
     config.platforms = [
         {"id": 1, "name": "Bing", "api_format": str(Base.APIFormat.BING), "model": ""},
@@ -41,9 +45,14 @@ def studio_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield client, config, tmp_path, app
 
 
-def test_studio_unbound_overview_and_scaffold_binds_project(studio_client) -> None:
+def test_studio_isolated_project_lifecycle_blueprint_asset_play_and_lint(
+    studio_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client, config, tmp_path, _app = studio_client
+    orig_tl_project = config.renpy_project_path
 
+    # 即使汉化模式已绑定项目，创作工作台仍独立未绑定
     unbound = client.get("/api/studio/overview")
     assert unbound.status_code == 200
     assert unbound.json()["bound"] is False
@@ -52,7 +61,7 @@ def test_studio_unbound_overview_and_scaffold_binds_project(studio_client) -> No
     # 未绑定工程时读取脚本返回 409
     assert client.get("/api/studio/script", params={"path": "script.rpy"}).status_code == 409
 
-    # 创建脚手架并自动绑定
+    # 创建脚手架只绑定 studio_project_path，绝不覆盖 renpy_project_path
     proj_dir = tmp_path / "MyVN"
     res = client.post(
         "/api/studio/scaffold",
@@ -71,13 +80,67 @@ def test_studio_unbound_overview_and_scaffold_binds_project(studio_client) -> No
     assert body["bound"] is True
     assert (proj_dir / "game" / "script.rpy").is_file()
     assert (proj_dir / "game" / "characters.rpy").is_file()
-    assert config.renpy_project_path == str(proj_dir.resolve())
+    assert config.studio_project_path == str(proj_dir.resolve())
+    assert config.renpy_project_path == orig_tl_project
+    assert str(proj_dir.resolve()) in config.studio_recent_projects
 
     overview = client.get("/api/studio/overview").json()
     assert overview["bound"] is True
     assert overview["project"]["name"] == "MyVN"
     assert any(s["path"] == "script.rpy" for s in overview["scripts"])
     assert any(c["var"] == "guide" for c in overview["characters"])
+    assert len(overview["recent_projects"]) == 1
+
+    # 独立蓝图端点
+    bp = client.get("/api/studio/blueprint")
+    assert bp.status_code == 200
+    bp_body = bp.json()
+    assert bp_body["ok"] is True
+    assert any(n["id"] == "start" for n in bp_body["nodes"])
+    assert any(n["id"] == "chapter_1" for n in bp_body["nodes"])
+
+    # 独立素材回源 + 越界拦截
+    bg = proj_dir / "game" / "images" / "bg_test.png"
+    bg.write_bytes(b"\x89PNG\r\n\x1a\n123")
+    asset_ok = client.get("/api/studio/asset", params={"path": "images/bg_test.png"})
+    assert asset_ok.status_code == 200
+    assert asset_ok.content.startswith(b"\x89PNG")
+    assert client.get("/api/studio/asset", params={"path": "../options.rpy"}).status_code == 400
+
+    # 独立试玩与 Lint 路由只针对 studio_project_path
+    seen_targets = []
+    monkeypatch.setattr(
+        RenpySdkService,
+        "launch_project",
+        classmethod(lambda cls, project, **kw: (seen_targets.append(Path(project)), {"ok": True, "pid": 4321, "runtime_source": "sdk", "command": [], "project_root": str(project)})[1]),
+    )
+    play_res = client.post("/api/studio/play", json={"warp": "script.rpy:4"})
+    assert play_res.status_code == 200
+    assert seen_targets[-1] == proj_dir.resolve()
+
+    monkeypatch.setattr(
+        RenpySdkService,
+        "run_lint",
+        classmethod(lambda cls, project, **kw: (seen_targets.append(Path(project)), SdkCommandResult(ok=True, returncode=0, stdout="", stderr="", output="", runtime_source="sdk"))[1]),
+    )
+    lint_res = client.post("/api/studio/lint", json={"prefer_sdk": True})
+    assert lint_res.status_code == 200
+    assert lint_res.json()["ok"] is True
+    assert seen_targets[-1] == proj_dir.resolve()
+
+    # 关闭 & 重新打开均不影响汉化工程
+    closed = client.post("/api/studio/project/close").json()
+    assert closed["bound"] is False
+    assert config.studio_project_path == ""
+    assert config.renpy_project_path == orig_tl_project
+    assert len(closed["recent_projects"]) == 1
+
+    reopened = client.post("/api/studio/project/open", json={"project_path": str(proj_dir)}).json()
+    assert reopened["bound"] is True
+    assert config.studio_project_path == str(proj_dir.resolve())
+    assert config.renpy_project_path == orig_tl_project
+
+    assert client.post("/api/studio/project/open", json={"project_path": str(tmp_path / "missing")}).status_code == 400
 
 
 def test_studio_script_character_asset_crud_and_cache_invalidation(

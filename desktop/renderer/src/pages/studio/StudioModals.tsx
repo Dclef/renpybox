@@ -299,9 +299,10 @@ export function StudioExportModal(props: {
 
   const [tab, setTab] = useState<'tl' | 'dist'>('tl');
 
-  // TL 抽取状态
+  // TL 抽取状态（默认不覆盖汉化模式当前项目，由用户显式勾选交接）
   const [tlLang, setTlLang] = useState('english');
   const [tlUseOfficial, setTlUseOfficial] = useState(true);
+  const [tlHandoff, setTlHandoff] = useState(false);
   const [tlBusy, setTlBusy] = useState(false);
   const [tlResult, setTlResult] = useState<StudioPrepareTlResponse | null>(null);
 
@@ -352,11 +353,13 @@ export function StudioExportModal(props: {
       const res = await api.prepareStudioTl({
         language: lang,
         use_official: tlUseOfficial,
-        bind_for_translation: true,
+        bind_for_translation: tlHandoff,
       });
       setTlResult(res);
       pushToast('success', tf('studio_tl_done', { count: res.file_count, method: res.method }));
-      await reloadProject();
+      if (tlHandoff) {
+        await reloadProject();
+      }
     } catch (err) {
       pushToast('error', String(err instanceof Error ? err.message : err));
     } finally {
@@ -455,6 +458,13 @@ export function StudioExportModal(props: {
               onChange={(e) => setTlUseOfficial(e.target.checked)}
             >
               {t('studio_tl_use_official')}
+            </Checkbox>
+
+            <Checkbox
+              checked={tlHandoff}
+              onChange={(e) => setTlHandoff(e.target.checked)}
+            >
+              {t('studio_tl_handoff_checkbox')}
             </Checkbox>
 
             <div className="rb-studio-field-row" style={{ justifyContent: 'flex-end' }}>

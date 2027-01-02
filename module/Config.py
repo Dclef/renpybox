@@ -342,8 +342,10 @@ class Config():
     renpy_workbench_generated_worldbook_draft: dict[str, Any] = dataclasses.field(default_factory = dict)
     renpy_workbench_generated_character_drafts: list[dict[str, Any]] = dataclasses.field(default_factory = list)
 
-    # AndroidBuildPage
+    # AndroidBuildPage & Ren'Py Studio（创作工作台独立工程配置，与汉化项目完全隔离）
     renpy_sdk_path: str = ""
+    studio_project_path: str = ""
+    studio_recent_projects: list[str] = dataclasses.field(default_factory = list)
     android_app_name: str = ""
     android_package_name: str = ""
     android_version: str = ""
