@@ -234,6 +234,12 @@ export function StudioPage(props: {
     sceneId?: string;
     targetView?: ViewMode;
   } | null>(null);
+  const [pendingProjectAction, setPendingProjectAction] = useState<
+    | { kind: 'close' }
+    | { kind: 'open'; folder: string }
+    | { kind: 'pick' }
+    | null
+  >(null);
   const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -537,6 +543,13 @@ export function StudioPage(props: {
     choiceText: string;
   }) => {
     const cleanTargetFile = opts.filePath || selectedPath || 'script.rpy';
+    // 先校验全工程是否已存在同名 label（Ren'Py 全局 label 不可重名），避免写坏来源脚本
+    const dupNode = blueprint?.nodes.find((n) => n.id === opts.nodeId);
+    if (dupNode) {
+      pushToast('warning', `节点 ${opts.nodeId} 已存在于 game/${dupNode.file}`);
+      return;
+    }
+
     // 先保存当前未保存修改，防止跨文件连线丢失
     if (isDirty) {
       const ok = await handleSaveScript(false);
@@ -544,7 +557,15 @@ export function StudioPage(props: {
     }
 
     try {
-      // 1. 如需连线，先更新来源节点所在文件
+      // 目标文件兜底查重（防止外部新增但蓝图尚未刷新）
+      const preDstDetail = await api.readStudioScript(cleanTargetFile);
+      const preDstGraph = parseScriptToSceneGraph(preDstDetail.content);
+      if (preDstGraph.scenes.some((s) => s.id === opts.nodeId)) {
+        pushToast('warning', `节点 ${opts.nodeId} 已存在于 game/${cleanTargetFile}`);
+        return;
+      }
+
+      // 1. 如需连线，先更新来源节点所在文件（插在末尾 return 之前，确保分支可达）
       if (opts.connectFrom) {
         const srcNode = blueprint?.nodes.find((n) => n.id === opts.connectFrom);
         const srcFile = srcNode?.file || cleanTargetFile;
@@ -555,8 +576,12 @@ export function StudioPage(props: {
         const targetScene = srcGraph.scenes.find((s) => s.id === opts.connectFrom);
         if (targetScene) {
           const nextBlocks = [...targetScene.blocks];
+          let insertAt = nextBlocks.length;
+          while (insertAt > 0 && nextBlocks[insertAt - 1].type === 'return') {
+            insertAt -= 1;
+          }
           if (opts.connectKind === 'jump') {
-            nextBlocks.push(createDefaultBlock('jump', { target: opts.nodeId }));
+            nextBlocks.splice(insertAt, 0, createDefaultBlock('jump', { target: opts.nodeId }));
           } else {
             const newChoice: StudioMenuChoice = {
               id: makeBlockId('ch'),
@@ -574,7 +599,7 @@ export function StudioPage(props: {
                 nextBlocks[realIdx] = { ...existingMenu, choices: [...existingMenu.choices, newChoice] };
               }
             } else {
-              nextBlocks.push({ id: makeBlockId('menu'), type: 'menu', choices: [newChoice] });
+              nextBlocks.splice(insertAt, 0, { id: makeBlockId('menu'), type: 'menu', choices: [newChoice] });
             }
           }
           const updatedSrc = serializeSceneGraphToScript({
@@ -587,13 +612,9 @@ export function StudioPage(props: {
         }
       }
 
-      // 2. 在目标文件追加新节点 label
+      // 2. 在目标文件追加新节点 label（若与来源文件相同，重新读取最新内容）
       const dstDetail = await api.readStudioScript(cleanTargetFile);
       const dstGraph = parseScriptToSceneGraph(dstDetail.content);
-      if (dstGraph.scenes.some((s) => s.id === opts.nodeId)) {
-        pushToast('warning', `节点 ${opts.nodeId} 已存在于 game/${cleanTargetFile}`);
-        return;
-      }
       const newScene = {
         id: opts.nodeId,
         params: '',
@@ -779,7 +800,7 @@ export function StudioPage(props: {
   };
 
   // ---------- 独立工程开关 / 新建（零污染汉化项目） ----------
-  const handleOpenProjectPath = async (folder: string) => {
+  const executeOpenProjectPath = async (folder: string) => {
     const clean = folder.trim();
     if (!clean) return;
     setOpenProjectBusy(true);
@@ -787,6 +808,7 @@ export function StudioPage(props: {
       const next = await api.openStudioProject(clean);
       setOpenProjectModal(false);
       setOpenProjectInput('');
+      setLintResult(null);
       setViewMode('blueprint');
       await applyOverview(next);
     } catch (err) {
@@ -796,23 +818,48 @@ export function StudioPage(props: {
     }
   };
 
-  const handlePickExistingProject = async () => {
+  const handleOpenProjectPath = async (folder: string) => {
+    if (isDirty) {
+      setPendingProjectAction({ kind: 'open', folder });
+      return;
+    }
+    await executeOpenProjectPath(folder);
+  };
+
+  const executePickExistingProject = async () => {
     if (window.renpy?.pickFolder) {
       const folder = await window.renpy.pickFolder();
       if (!folder) return;
-      await handleOpenProjectPath(folder);
+      await executeOpenProjectPath(folder);
     } else {
       setOpenProjectModal(true);
     }
   };
 
-  const handleCloseProject = async () => {
+  const handlePickExistingProject = async () => {
+    if (isDirty) {
+      setPendingProjectAction({ kind: 'pick' });
+      return;
+    }
+    await executePickExistingProject();
+  };
+
+  const executeCloseProject = async () => {
     try {
       const next = await api.closeStudioProject();
+      setLintResult(null);
       await applyOverview(next);
     } catch (err) {
       pushToast('error', String(err instanceof Error ? err.message : err));
     }
+  };
+
+  const handleCloseProject = async () => {
+    if (isDirty) {
+      setPendingProjectAction({ kind: 'close' });
+      return;
+    }
+    await executeCloseProject();
   };
 
   const handleCreateScaffold = async () => {
@@ -834,6 +881,7 @@ export function StudioPage(props: {
       setScaffoldOpen(false);
       setScaffoldDir('');
       setScaffoldTitle('');
+      setLintResult(null);
       setViewMode('blueprint');
       pushToast('success', tf('studio_scaffold_created', { title }));
       await loadOverview({ selectScript: 'script.rpy', selectScene: 'start' });
@@ -1017,6 +1065,25 @@ export function StudioPage(props: {
     requestOpenScript(node.file, { line: node.line, sceneId: node.id, targetView: 'blocks' });
   };
 
+  const handleChangeViewMode = (nextView: ViewMode) => {
+    if (nextView === viewMode) return;
+    if (nextView === 'blueprint') {
+      if (!isDirty) void refreshBlueprint();
+      setViewMode('blueprint');
+      return;
+    }
+    const chosenNode = blueprint?.nodes.find((n) => n.id === selectedSceneId);
+    if (chosenNode && chosenNode.file !== selectedPath) {
+      requestOpenScript(chosenNode.file, {
+        line: chosenNode.line,
+        sceneId: chosenNode.id,
+        targetView: nextView,
+      });
+      return;
+    }
+    setViewMode(nextView);
+  };
+
   const runtimeReady = Boolean(overview?.sdk.valid || overview?.runtime?.runnable);
   const sdkPillText = overview?.sdk.valid
     ? tf('studio_sdk_ready', { version: overview.sdk.version || 'Ren\'Py' })
@@ -1024,9 +1091,10 @@ export function StudioPage(props: {
       ? t('studio_sdk_game_runtime')
       : t('studio_sdk_unset');
 
-  const warpTarget = selectedPath
-    ? `${selectedPath}:${activeScene ? (liveLabels.find((l) => l.id === activeScene.id)?.line ?? cursorLine) : cursorLine}`
-    : '';
+  const warpLine = viewMode === 'blocks' && activeScene
+    ? (liveLabels.find((l) => l.id === activeScene.id)?.line ?? cursorLine)
+    : cursorLine;
+  const warpTarget = selectedPath ? `${selectedPath}:${warpLine}` : '';
   const assetItems = overview?.assets?.[assetCategory] ?? [];
   const recentProjects = overview?.recent_projects ?? [];
 
@@ -1050,7 +1118,7 @@ export function StudioPage(props: {
             <Segmented
               size="small"
               value={viewMode}
-              onChange={(val) => setViewMode(val as ViewMode)}
+              onChange={(val) => handleChangeViewMode(val as ViewMode)}
               options={[
                 {
                   value: 'blueprint',
@@ -1625,96 +1693,6 @@ export function StudioPage(props: {
               </div>
             )}
 
-            {/* 底部 Lint 诊断抽屉 */}
-            {lintResult ? (
-              <div className="rb-studio-diagnostics">
-                <div className="rb-studio-diag-head">
-                  <div className="rb-studio-diag-title">
-                    {lintResult.ok && lintResult.issue_count === 0 ? (
-                      <CheckCircle2 size={15} style={{ color: 'var(--rb-success)' }} />
-                    ) : (
-                      <ShieldCheck size={15} style={{ color: 'var(--rb-warning)' }} />
-                    )}
-                    <span>{t('studio_lint_panel_title')}</span>
-                    <Tag color={lintResult.ok && lintResult.issue_count === 0 ? 'success' : 'warning'}>
-                      {lintResult.ok && lintResult.issue_count === 0
-                        ? 'OK'
-                        : tf('studio_lint_issues_count', { count: lintResult.issue_count })}
-                    </Tag>
-                    {lintResult.runtime_source ? <Tag>{lintResult.runtime_source}</Tag> : null}
-                  </div>
-                  <div className="rb-studio-editor-controls">
-                    {lintResult.issues.length > 0 && selectedPath ? (
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<Wand2 size={12} />}
-                        onClick={() => openAiModal('fix_lint')}
-                      >
-                        {t('studio_ai_fix_lint_btn')}
-                      </Button>
-                    ) : null}
-                    {lintResult.output ? (
-                      <Button size="small" type="text" onClick={() => setShowRawLint((prev) => !prev)}>
-                        {t('studio_lint_raw_output')}
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={lintExpanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-                      onClick={() => setLintExpanded((prev) => !prev)}
-                    />
-                  </div>
-                </div>
-
-                {lintExpanded ? (
-                  <div className="rb-studio-diag-body">
-                    {showRawLint ? (
-                      <pre className="rb-studio-diag-raw">{lintResult.output || lintResult.error}</pre>
-                    ) : lintResult.error ? (
-                      <div className="rb-studio-diag-row">
-                        <span className="rb-studio-diag-msg">{lintResult.error}</span>
-                      </div>
-                    ) : lintResult.issues.length === 0 ? (
-                      <div className="rb-studio-diag-row">
-                        <span className="rb-studio-diag-msg">{t('studio_lint_no_issues')}</span>
-                      </div>
-                    ) : (
-                      lintResult.issues.map((issue, idx) => {
-                        const relPath = normalizeLintFilePath(issue.file);
-                        const clickable = Boolean(relPath);
-                        return (
-                          <button
-                            key={`${idx}:${issue.raw}`}
-                            type="button"
-                            className="rb-studio-diag-row"
-                            data-clickable={clickable ? 'true' : 'false'}
-                            disabled={!clickable}
-                            onClick={() => {
-                              if (relPath) {
-                                requestOpenScript(relPath, { line: issue.line || 1, targetView: 'code' });
-                              }
-                            }}
-                          >
-                            {issue.file ? (
-                              <span className="rb-studio-diag-loc">
-                                {relPath || issue.file}
-                                {issue.line ? `:${issue.line}` : ''}
-                              </span>
-                            ) : null}
-                            <span className="rb-studio-diag-msg">
-                              {issue.message || issue.raw}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
           </section>
 
           {/* 右栏：互动舞台预览 */}
@@ -1729,6 +1707,97 @@ export function StudioPage(props: {
           ) : null}
         </div>
       )}
+
+      {/* 底部 Lint 诊断抽屉（蓝图 / 积木 / 代码视图均可见，点击报错自动跳至对应代码行） */}
+      {overview?.bound && lintResult ? (
+        <div className="rb-studio-diagnostics">
+          <div className="rb-studio-diag-head">
+            <div className="rb-studio-diag-title">
+              {lintResult.ok && lintResult.issue_count === 0 ? (
+                <CheckCircle2 size={15} style={{ color: 'var(--rb-success)' }} />
+              ) : (
+                <ShieldCheck size={15} style={{ color: 'var(--rb-warning)' }} />
+              )}
+              <span>{t('studio_lint_panel_title')}</span>
+              <Tag color={lintResult.ok && lintResult.issue_count === 0 ? 'success' : 'warning'}>
+                {lintResult.ok && lintResult.issue_count === 0
+                  ? 'OK'
+                  : tf('studio_lint_issues_count', { count: lintResult.issue_count })}
+              </Tag>
+              {lintResult.runtime_source ? <Tag>{lintResult.runtime_source}</Tag> : null}
+            </div>
+            <div className="rb-studio-editor-controls">
+              {lintResult.issues.length > 0 && selectedPath ? (
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<Wand2 size={12} />}
+                  onClick={() => openAiModal('fix_lint')}
+                >
+                  {t('studio_ai_fix_lint_btn')}
+                </Button>
+              ) : null}
+              {lintResult.output ? (
+                <Button size="small" type="text" onClick={() => setShowRawLint((prev) => !prev)}>
+                  {t('studio_lint_raw_output')}
+                </Button>
+              ) : null}
+              <Button
+                size="small"
+                type="text"
+                icon={lintExpanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                onClick={() => setLintExpanded((prev) => !prev)}
+              />
+            </div>
+          </div>
+
+          {lintExpanded ? (
+            <div className="rb-studio-diag-body">
+              {showRawLint ? (
+                <pre className="rb-studio-diag-raw">{lintResult.output || lintResult.error}</pre>
+              ) : lintResult.error ? (
+                <div className="rb-studio-diag-row">
+                  <span className="rb-studio-diag-msg">{lintResult.error}</span>
+                </div>
+              ) : lintResult.issues.length === 0 ? (
+                <div className="rb-studio-diag-row">
+                  <span className="rb-studio-diag-msg">{t('studio_lint_no_issues')}</span>
+                </div>
+              ) : (
+                lintResult.issues.map((issue, idx) => {
+                  const relPath = normalizeLintFilePath(issue.file);
+                  const clickable = Boolean(relPath);
+                  return (
+                    <button
+                      key={`${idx}:${issue.raw}`}
+                      type="button"
+                      className="rb-studio-diag-row"
+                      data-clickable={clickable ? 'true' : 'false'}
+                      disabled={!clickable}
+                      onClick={() => {
+                        if (relPath) {
+                          requestOpenScript(relPath, { line: issue.line || 1, targetView: 'code' });
+                        }
+                      }}
+                    >
+                      {issue.file ? (
+                        <span className="rb-studio-diag-loc">
+                          {relPath || issue.file}
+                          {issue.line ? `:${issue.line}` : ''}
+                        </span>
+                      ) : null}
+                      <span className="rb-studio-diag-msg">
+                        {issue.message || issue.raw}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 弹窗：新建 Ren'Py 8 工程 */}
       <Modal
@@ -2036,6 +2105,30 @@ export function StudioPage(props: {
             void loadScript(target.path, { line: target.line, sceneId: target.sceneId }).then(() => {
               if (target.targetView) setViewMode(target.targetView);
             });
+          }
+        }}
+      >
+        <p style={{ margin: 0 }}>{t('studio_unsaved_switch_confirm')}</p>
+      </Modal>
+
+      {/* 确认弹窗：切换/关闭工程丢弃未保存改动 */}
+      <Modal
+        open={Boolean(pendingProjectAction)}
+        title={t('studio_unsaved')}
+        okText={t('studio_reload')}
+        okButtonProps={{ danger: true }}
+        cancelText={t('studio_cancel')}
+        onCancel={() => setPendingProjectAction(null)}
+        onOk={() => {
+          const action = pendingProjectAction;
+          setPendingProjectAction(null);
+          if (!action) return;
+          if (action.kind === 'close') {
+            void executeCloseProject();
+          } else if (action.kind === 'pick') {
+            void executePickExistingProject();
+          } else if (action.kind === 'open') {
+            void executeOpenProjectPath(action.folder);
           }
         }}
       >

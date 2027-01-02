@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import updater
+from buildtools import updater
 from buildtools.update_assets import build_manifest
 
 

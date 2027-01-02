@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Self-contained API backend; deliberately excludes the legacy Qt application."""
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
@@ -27,7 +28,7 @@ if skills_dir.is_dir():
         datas.append((str(skill_file), f"module/Agent/skills/{skill_file.parent.name}"))
 
 # Agent tools and provider SDKs are imported with importlib at runtime.
-hiddenimports = ["update_integrity", "update_path_policy", "unrpa"]
+hiddenimports = ["buildtools.update_integrity", "buildtools.update_path_policy", "unrpa"]
 for package in ("api", "base", "module", "utils"):
     for source in (project_root / package).rglob("*.py"):
         if "__pycache__" not in source.parts:
@@ -67,6 +68,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True, name="RenpyBoxBackend",
-    console=True, upx=False, icon=str(staging / "resource" / "icon.ico"),
+    console=True, upx=False,
+    icon=str(staging / "resource" / "icon.ico") if sys.platform == "win32" else None,
 )
 collect = COLLECT(exe, a.binaries, a.datas, name="backend", upx=False)

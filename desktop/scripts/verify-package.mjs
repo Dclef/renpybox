@@ -8,7 +8,24 @@ import { parseDesktopVersion } from '../main/updater.js';
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const config = JSON.parse(readFileSync(path.join(desktop, 'package.json'), 'utf8'));
 const release = path.resolve(desktop, process.argv[2] || 'release');
-const packaged = path.join(release, 'win-unpacked', 'resources');
+const platform = process.platform;
+const isWin = platform === 'win32';
+const isMac = platform === 'darwin';
+
+function resolvePackagedResources() {
+  if (isWin) return path.join(release, 'win-unpacked', 'resources');
+  if (isMac) {
+    const candidates = [
+      path.join(release, 'mac-arm64', 'RenpyBox.app', 'Contents', 'Resources'),
+      path.join(release, 'mac-universal', 'RenpyBox.app', 'Contents', 'Resources'),
+      path.join(release, 'mac', 'RenpyBox.app', 'Contents', 'Resources'),
+    ];
+    return candidates.find(candidate => existsSync(candidate)) || candidates[0];
+  }
+  return path.join(release, 'linux-unpacked', 'resources');
+}
+
+const packaged = resolvePackagedResources();
 const hash = filename => createHash('sha256').update(readFileSync(filename)).digest('hex');
 assert(parseDesktopVersion(config.version), 'Expected a desktop release version');
 // 更新逻辑改为 desktop/main/updater.js 直接查 GitHub Releases API：不再需要 electron-builder
@@ -24,12 +41,29 @@ assert.deepEqual(Object.keys(config.dependencies), [],
 assert(!existsSync(path.join(packaged, 'app-update.yml')), 'Stale app-update.yml found inside the packaged resources');
 // 安装包与免安装 zip 一次构建，两个产物共用同一个 win-unpacked。
 assert.match(config.scripts['pack:win'], /--win nsis zip/, 'pack:win must build both nsis and the portable zip');
-for (const file of ['app.asar', 'backend/RenpyBoxBackend.exe',
-  'backend/_internal/resource/icon.ico', 'backend/build-manifest.json', 'renpybox/icon.ico']) {
-  assert(existsSync(path.join(packaged, file)), `Missing packaged file: ${file}`);
+const backendBin = isWin ? 'backend/RenpyBoxBackend.exe' : 'backend/RenpyBoxBackend';
+const requiredFiles = [
+  'app.asar',
+  backendBin,
+  'backend/_internal/resource/icon.ico',
+  'backend/build-manifest.json',
+  'renpybox/icon.ico',
+  'renpybox/icon.png',
+];
+for (const file of requiredFiles) {
+  assert(existsSync(path.join(packaged, file)), `Missing packaged file: ${file} (in ${packaged})`);
 }
 const backendFiles = readdirSync(path.join(packaged, 'backend', '_internal'));
-assert(backendFiles.some(name => /^python[0-9]+[.]dll$/.test(name)), 'Bundled Python DLL is missing');
+if (isWin) {
+  assert(backendFiles.some(name => /^python[0-9]+[.]dll$/.test(name)), 'Bundled Python DLL is missing');
+} else if (isMac) {
+  assert(
+    backendFiles.some(name => /^libpython.*\.(dylib|so)$/.test(name) || name === 'Python' || name === 'Python.framework'),
+    'Bundled Python runtime library is missing on macOS',
+  );
+} else {
+  assert(backendFiles.some(name => /^libpython[0-9.]+[.]so/.test(name)), 'Bundled libpython shared library is missing on Linux');
+}
 assert.equal(hash(path.join(packaged, 'renpybox', 'icon.ico')), hash(path.join(desktop, '..', 'resource', 'icon.ico')));
 const resources = path.join(packaged, 'backend', '_internal', 'resource');
 const pending = [resources];
@@ -50,4 +84,4 @@ const releaseFiles = readdirSync(release, { withFileTypes: true })
 for (const unwanted of releaseFiles.filter(name => name.endsWith('.blockmap') || name === 'app-update.yml' || name === 'latest.yml')) {
   assert.fail(`Remove stale update metadata from release/: ${unwanted}`);
 }
-console.log('[package] Bundled Python, original icon, private-file exclusions, direct GitHub update feed and portable zip verified.');
+console.log(`[package] Bundled Python, icons, private-file exclusions, direct GitHub update feed and ${platform} artifacts verified.`);

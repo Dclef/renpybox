@@ -107,7 +107,7 @@
 - 2027-01-02 v0.11.0：
   - 独立游戏创作模式（Ren'Py Studio）：顶栏新增「汉化模式 / 游戏创作」双模式切换，创作工程与汉化工程彻底隔离；内置新建骨架、AI 编剧与 Lint 修复、实时舞台预览、`tl/` 多语言桥接与 SDK 无头打包分发
   - 可视化蓝图与积木编剧：创作模式默认进入可视化剧情蓝图画布（自动绘制分支连线与背景缩略图，支持拖拽/缩放与新建连线），双击节点即可零代码卡片式编剧，并与代码视图无损双向同步
-  - 修复与目录整理：修复校对重译取消竞态（#36）与 `prepare-tl` 双层 `game/game/tl` 问题；清理无引用死文件并将前端根目录纯逻辑模块与组件整理至 `lib/`、`components/` 与 `pages/studio/`
+  - 跨平台与目录整理：新增 macOS（Apple Silicon DMG/ZIP）与 Linux（x64 AppImage/tar.gz）桌面版同步发布；修复校对重译取消竞态（#36）与 Studio 积木编辑细节问题；精简仓库根目录并将前端模块整理至 `lib/`、`components/` 与 `pages/studio/`
 
 - 2026-12-30 v0.10.3：
   - 思考控制与 Agent 代理：适配 Ollama 思考控制并支持平台思考参数格式（#31）；修复 Agent 通道未走应用「网络代理」设置的问题，并统一翻译与 Agent 的底层 `LLMTransport`
@@ -116,23 +116,6 @@
 
 - 2026-12-27 v0.10.2：
   - 修复原文含长重复字符或拟声内容时被流式退化检测误判的问题；纯拟声条目不再因相似度检查反复失败
-
-- 2026-12-20 v0.10.1：
-  - 外部 Harness 接入：新增零依赖 stdio MCP Server（`scripts/renpybox_mcp/`），把项目信息、快照、抽取、禁翻表、术语表、角色卡与世界观、任务状态与 AI 调用追踪等 16 个接口暴露给 DSH / Claude Code / Cursor
-  - Agent 体验：`ask_user` 提问工具、迭代上限后「继续」、运行中输入排队、任务计划清单与随会话恢复、工具卡耗时与关键参数、思考过程实时展开、阶段栏当前计划步骤、最近一轮耗时与生成口径 tok/s、上下文压缩提示；设置新增「完全权限」开关（默认关闭，开启后确认类工具自动放行）
-  - 翻译与工作台：术语提取分块等价提速（约 3.0s→0.4s）、预估 token 中文校准、`read_translation_batch` 只读审阅模式、`translation_status` 的 `wait_seconds`、角色卡导入逐列映射与世界观补建勾选编辑、世界观人名进候选、回档 job 进度与快照压缩提速、`/reinject` 预占引擎
-  - 追踪与日志：追踪上限默认放宽（思考 64KB、分块/返回 32KB、翻译预览 8KB）、TTFT / HTTP 状态码 / 尝试次数、上下文超长自动压缩重试与 usage 校准、`app.log` 轮转与落盘脱敏、断点清理
-  - 多项修复：工具文案中英双语、禁翻表 tl 回退只扫当前语言（含 `<lang>_new` 与 new/translate python 行）、导入列映射边界、Agent 文件工具沙箱与 grep ReDoS 加固、快照回档原子化、Agent 计划跨会话隔离等
-
-- 2026-12-17 v0.9.18：
-  - AI 调用全程留痕与可观测：术语提取、世界观/角色卡分析、翻译与 Agent 请求记录请求、返回与思考过程；日志窗口支持级别与「仅看 LLM / 显示 THINK」筛选，术语提取与工作台分析可直接查看分块原文、思考过程与原始返回
-  - 术语提取改为按文件顺序连续分块，开始前先显示不消耗额度的预估弹窗；增量抽取默认直接原地合并到 `tl/<语言>`，并在改写前自动打快照，支持「查看/恢复快照」与回档撤销
-  - 角色卡扫描补全带优先级 define、default、DynamicCharacter 与 `[变量]` 说话人，新增从世界观补建、从术语表导入及 Excel/CSV 导入（先预览再写入）；禁翻表「重扫变量」改为非破坏性合并，源码已打包时改扫现有 tl
-  - Agent 助手支持图片输入与还原台词画面，新增源码只读探索、角色卡/世界观/词库维护、受快照保护的译文修改与回档、日志与 LLM 追踪排查等工程工具；同时修复 Claude 思考模式报 400、一键流程原地合并后应用译文报错等问题
-
-- 2026-12-16 v0.9.17：
-  - 修复自定义按钮和战斗文字替换字体后仍显示方框的问题。请在「字体注入」的高级选项中执行「一键替换」，以覆盖 `style` 和 `text` 中写死的字体。
-  - 扫描会显示缺少源码的编译脚本数量。仅有 `.rpyc` 或 `.rpymc` 的脚本需先反编译才能替换字体。
 
 完整记录见 [CHANGELOG.md](./CHANGELOG.md)
 
@@ -149,7 +132,6 @@
 
 
 ## 致谢 🙏
-- 部分代码与架构参考 [AiNiee](https://github.com/NEKOparapa/AiNiee)和 [LinguaGacha](https://github.com/neavo/LinguaGacha)
 - 模块的设计理念来自于[renpy-translator](https://github.com/anonymousException/renpy-translator)
 - 本工具使用教程请看[RenpyBox使用教程](https://www.bilibili.com/video/BV1KPBoBhEMD)
 - 本工具使用文档请看[Renpy汉化教程](https://docs.dclef.com/)

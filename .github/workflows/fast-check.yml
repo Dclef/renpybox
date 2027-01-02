@@ -12,6 +12,7 @@ on:
     paths:
       - "api/**"
       - "base/**"
+      - "buildtools/**"
       - "module/**"
       - "utils/**"
       - "scripts/**"
@@ -23,11 +24,11 @@ on:
       - ".github/workflows/fast-check.yml"
   push:
     branches:
-      - dev
       - main
     paths:
       - "api/**"
       - "base/**"
+      - "buildtools/**"
       - "module/**"
       - "utils/**"
       - "scripts/**"

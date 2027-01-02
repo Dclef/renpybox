@@ -133,6 +133,8 @@ export function StudioBlueprintCanvas(props: {
     [nodes, selectedNodeId],
   );
 
+  const pendingFitRef = useRef(false);
+
   const handleFitView = useCallback(() => {
     const el = canvasRef.current;
     if (!el || layout.nodes.length === 0) {
@@ -152,10 +154,16 @@ export function StudioBlueprintCanvas(props: {
     });
   }, [layout.height, layout.nodes.length, layout.width]);
 
+  useEffect(() => {
+    if (!pendingFitRef.current) return;
+    pendingFitRef.current = false;
+    handleFitView();
+  }, [handleFitView, savedPositions]);
+
   const handleAutoLayout = () => {
+    pendingFitRef.current = true;
     setSavedPositions({});
     writeSavedPositions(projectRoot, {});
-    requestAnimationFrame(handleFitView);
   };
 
   useEffect(() => {

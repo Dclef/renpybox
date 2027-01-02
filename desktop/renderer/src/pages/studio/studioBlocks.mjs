@@ -39,7 +39,7 @@ const NON_SAY_KEYWORDS = new Set([
 ]);
 
 function unescapeRenpyString(str) {
-  return String(str || '').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  return String(str || '').replace(/\\([\\"n])/g, (_, ch) => (ch === 'n' ? '\n' : ch));
 }
 
 function escapeRenpyString(str) {
@@ -75,6 +75,10 @@ function stripOneIndent(line, baseIndent) {
   return line.slice(i);
 }
 
+const RE_UNSUPPORTED_SCENE_CLAUSE = /\s+(?:at|as|behind|onlayer|zorder)\b/i;
+const RE_UNSUPPORTED_SHOW_CLAUSE = /\s+(?:as|behind|onlayer|zorder)\b/i;
+const RE_SHOW_AT_CLAUSE = /\s+at\s+([A-Za-z0-9_().]+)(?:\s+.*)?$/i;
+
 function parsePositionToken(clause) {
   const m = /\bat\s+([A-Za-z0-9_]+)/i.exec(clause);
   if (!m) return '';
@@ -90,7 +94,7 @@ function parseTagToken(clause) {
     .trim();
 }
 
-function parseMenuChoices(lines, startIdx, menuIndent) {
+function parseMenuChoices(lines, startIdx, menuIndent, blockKey) {
   const choices = [];
   let i = startIdx;
   let choiceIndent = -1;
@@ -151,7 +155,7 @@ function parseMenuChoices(lines, startIdx, menuIndent) {
         }
       }
       choices.push({
-        id: makeBlockId('ch'),
+        id: `${blockKey}:c${choices.length}`,
         text: choiceText,
         action,
         target,
@@ -169,8 +173,9 @@ function parseMenuChoices(lines, startIdx, menuIndent) {
   return { choices, nextIdx: i };
 }
 
-function parseSingleBodyLines(bodyLines, baseIndent = 4) {
+function parseSingleBodyLines(bodyLines, baseIndent = 4, sceneId = 'scene') {
   const blocks = [];
+  const nextStableId = (type) => `${sceneId}::b${blocks.length}:${type}`;
   let i = 0;
 
   while (i < bodyLines.length) {
@@ -191,7 +196,7 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
       }
       while (rawChunk.length > 0 && rawChunk[rawChunk.length - 1] === '') rawChunk.pop();
       if (rawChunk.length > 0) {
-        blocks.push({ id: makeBlockId('raw'), type: 'raw', code: rawChunk.join('\n') });
+        blocks.push({ id: nextStableId('raw'), type: 'raw', code: rawChunk.join('\n') });
       }
       continue;
     }
@@ -200,17 +205,18 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
     const relTrim = relLine.trim();
 
     if (relTrim.startsWith('#')) {
-      blocks.push({ id: makeBlockId('raw'), type: 'raw', code: relLine });
+      blocks.push({ id: nextStableId('raw'), type: 'raw', code: relLine });
       i += 1;
       continue;
     }
 
     const menuMatch = RE_MENU.exec(rawLine);
     if (menuMatch) {
-      const parsedMenu = parseMenuChoices(bodyLines, i + 1, ind);
+      const menuKey = nextStableId('menu');
+      const parsedMenu = parseMenuChoices(bodyLines, i + 1, ind, menuKey);
       if (parsedMenu && parsedMenu.choices.length > 0) {
         blocks.push({
-          id: makeBlockId('menu'),
+          id: menuKey,
           type: 'menu',
           choices: parsedMenu.choices,
         });
@@ -227,40 +233,46 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
         j += 1;
       }
       while (rawChunk.length > 0 && rawChunk[rawChunk.length - 1] === '') rawChunk.pop();
-      blocks.push({ id: makeBlockId('raw'), type: 'raw', code: rawChunk.join('\n') });
+      blocks.push({ id: nextStableId('raw'), type: 'raw', code: rawChunk.join('\n') });
       i = j;
       continue;
     }
 
     const sceneMatch = RE_SCENE.exec(relLine);
-    if (sceneMatch && !relTrim.endsWith(':')) {
+    if (sceneMatch && !relTrim.endsWith(':') && !RE_UNSUPPORTED_SCENE_CLAUSE.test(sceneMatch[1])) {
       blocks.push({
-        id: makeBlockId('scene'),
+        id: nextStableId('scene'),
         type: 'scene',
         tag: parseTagToken(sceneMatch[1]),
-        transition: sceneMatch[2] || 'fade',
+        transition: sceneMatch[2] || '',
       });
       i += 1;
       continue;
     }
 
     const showMatch = RE_SHOW.exec(relLine);
-    if (showMatch && !relTrim.endsWith(':')) {
-      blocks.push({
-        id: makeBlockId('show'),
-        type: 'show',
-        tag: parseTagToken(showMatch[1]),
-        position: parsePositionToken(showMatch[1]) || 'center',
-        transition: showMatch[2] || '',
-      });
-      i += 1;
-      continue;
+    if (showMatch && !relTrim.endsWith(':') && !RE_UNSUPPORTED_SHOW_CLAUSE.test(showMatch[1])) {
+      const atMatch = RE_SHOW_AT_CLAUSE.exec(showMatch[1]);
+      const rawPos = atMatch ? atMatch[1].toLowerCase() : '';
+      const hasComplexAt = Boolean(atMatch) && rawPos !== 'left' && rawPos !== 'center' && rawPos !== 'right';
+      const hasTrailingAfterAt = Boolean(atMatch) && /\s+at\s+[A-Za-z0-9_]+\s+\S/i.test(showMatch[1]);
+      if (!hasComplexAt && !hasTrailingAfterAt) {
+        blocks.push({
+          id: nextStableId('show'),
+          type: 'show',
+          tag: parseTagToken(showMatch[1]),
+          position: parsePositionToken(showMatch[1]) || '',
+          transition: showMatch[2] || '',
+        });
+        i += 1;
+        continue;
+      }
     }
 
     const hideMatch = RE_HIDE.exec(relLine);
     if (hideMatch) {
       blocks.push({
-        id: makeBlockId('hide'),
+        id: nextStableId('hide'),
         type: 'hide',
         tag: hideMatch[1],
       });
@@ -271,10 +283,10 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
     const playMatch = RE_PLAY_MUSIC.exec(relLine);
     if (playMatch) {
       blocks.push({
-        id: makeBlockId('music'),
+        id: nextStableId('music'),
         type: 'music',
         path: playMatch[1],
-        fadein: playMatch[2] || '1.0',
+        fadein: playMatch[2] || '',
       });
       i += 1;
       continue;
@@ -283,9 +295,9 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
     const stopMatch = RE_STOP_MUSIC.exec(relLine);
     if (stopMatch) {
       blocks.push({
-        id: makeBlockId('stop'),
+        id: nextStableId('stop_music'),
         type: 'stop_music',
-        fadeout: stopMatch[1] || '1.0',
+        fadeout: stopMatch[1] || '',
       });
       i += 1;
       continue;
@@ -293,28 +305,28 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
 
     const jumpMatch = RE_JUMP.exec(relLine);
     if (jumpMatch) {
-      blocks.push({ id: makeBlockId('jump'), type: 'jump', target: jumpMatch[1] });
+      blocks.push({ id: nextStableId('jump'), type: 'jump', target: jumpMatch[1] });
       i += 1;
       continue;
     }
 
     const callMatch = RE_CALL.exec(relLine);
     if (callMatch) {
-      blocks.push({ id: makeBlockId('call'), type: 'call', target: callMatch[1] });
+      blocks.push({ id: nextStableId('call'), type: 'call', target: callMatch[1] });
       i += 1;
       continue;
     }
 
     const pauseMatch = RE_PAUSE.exec(relLine);
     if (pauseMatch) {
-      blocks.push({ id: makeBlockId('pause'), type: 'pause', duration: pauseMatch[1] || '' });
+      blocks.push({ id: nextStableId('pause'), type: 'pause', duration: pauseMatch[1] || '' });
       i += 1;
       continue;
     }
 
     const returnMatch = RE_RETURN.exec(relLine);
     if (returnMatch && !returnMatch[1]) {
-      blocks.push({ id: makeBlockId('ret'), type: 'return' });
+      blocks.push({ id: nextStableId('return'), type: 'return' });
       i += 1;
       continue;
     }
@@ -322,7 +334,7 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
     const speakerMatch = RE_SPEAKER_SAY.exec(relLine);
     if (speakerMatch && !NON_SAY_KEYWORDS.has(speakerMatch[1].toLowerCase())) {
       blocks.push({
-        id: makeBlockId('dlg'),
+        id: nextStableId('dialogue'),
         type: 'dialogue',
         speaker: speakerMatch[1],
         text: unescapeRenpyString(speakerMatch[2]),
@@ -334,7 +346,7 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
     const narratorMatch = RE_NARRATOR_SAY.exec(relLine);
     if (narratorMatch) {
       blocks.push({
-        id: makeBlockId('dlg'),
+        id: nextStableId('dialogue'),
         type: 'dialogue',
         speaker: '',
         text: unescapeRenpyString(narratorMatch[1]),
@@ -355,7 +367,7 @@ function parseSingleBodyLines(bodyLines, baseIndent = 4) {
       }
       while (rawChunk.length > 0 && rawChunk[rawChunk.length - 1] === '') rawChunk.pop();
     }
-    blocks.push({ id: makeBlockId('raw'), type: 'raw', code: rawChunk.join('\n') });
+    blocks.push({ id: nextStableId('raw'), type: 'raw', code: rawChunk.join('\n') });
     i = j;
   }
 
@@ -411,7 +423,7 @@ export function parseScriptToSceneGraph(content) {
         id: labelId,
         params,
         line: startLine,
-        blocks: parseSingleBodyLines(bodyLines, bodyIndent),
+        blocks: parseSingleBodyLines(bodyLines, bodyIndent, labelId),
         trailingLines: [],
       });
       i = j;
@@ -479,7 +491,7 @@ export function serializeBlock(block) {
       if (choices.length === 0) return [];
       const out = ['menu:'];
       for (const ch of choices) {
-        const label = escapeRenpyString(ch.text || '选项');
+        const label = escapeRenpyString(ch.text ?? '');
         out.push(`    "${label}":`);
         if (ch.action === 'jump' && String(ch.target || '').trim()) {
           out.push(`        jump ${String(ch.target).trim()}`);

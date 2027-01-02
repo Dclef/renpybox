@@ -13,7 +13,10 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from update_path_policy import (
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from buildtools.update_path_policy import (
     safe_target,
     safe_target_cached,
     validate_manifest_paths,

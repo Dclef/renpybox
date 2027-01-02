@@ -6,6 +6,7 @@
  * 遇到复杂手写逻辑自动折叠为「进阶代码块」无损保留，保证双向同步绝不丢代码。
  */
 
+import { useEffect, useState } from 'react';
 import { Button, Input, Segmented, Select, Tag, Tooltip } from 'antd';
 import {
   ArrowDown,
@@ -38,6 +39,58 @@ const TRANSITION_OPTIONS = [
   { label: 'dissolve', value: 'dissolve' },
   { label: 'None', value: '' },
 ];
+
+/** 允许用户清空输入再重新键入而不触发空值删除整张积木卡。 */
+function NonEmptyInput(props: {
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const { value, onCommit } = props;
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+  return (
+    <Input
+      size="small"
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (next.trim()) onCommit(next);
+      }}
+      onBlur={() => {
+        if (!draft.trim()) setDraft(value);
+      }}
+    />
+  );
+}
+
+function NonEmptyRawArea(props: {
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const { value, onCommit } = props;
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+  return (
+    <TextArea
+      className="rb-studio-raw-area"
+      autoSize={{ minRows: 2, maxRows: 8 }}
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (next.trim()) onCommit(next);
+      }}
+      onBlur={() => {
+        if (!draft.trim()) setDraft(value);
+      }}
+    />
+  );
+}
 
 export function StudioBlockEditor(props: {
   sceneId: string;
@@ -158,6 +211,18 @@ export function StudioBlockEditor(props: {
               ? charColorMap.get(block.speaker) || 'var(--rb-accent)'
               : 'var(--rb-text-tertiary)';
 
+            const effectiveSpeakerOptions = block.type === 'dialogue'
+              && block.speaker
+              && !speakerOptions.some((o) => o.value === block.speaker)
+              ? [...speakerOptions, { label: block.speaker, value: block.speaker }]
+              : speakerOptions;
+
+            const effectiveTransitions = block.type === 'scene'
+              && block.transition
+              && !TRANSITION_OPTIONS.some((o) => o.value === block.transition)
+              ? [...TRANSITION_OPTIONS, { label: block.transition, value: block.transition }]
+              : TRANSITION_OPTIONS;
+
             return (
               <article
                 key={block.id}
@@ -233,7 +298,7 @@ export function StudioBlockEditor(props: {
                           size="small"
                           style={{ minWidth: 160 }}
                           value={block.speaker}
-                          options={speakerOptions}
+                          options={effectiveSpeakerOptions}
                           onChange={(val) => updateBlock(index, { speaker: val })}
                         />
                       </div>
@@ -260,7 +325,7 @@ export function StudioBlockEditor(props: {
                         size="small"
                         style={{ width: 112 }}
                         value={block.transition}
-                        options={TRANSITION_OPTIONS}
+                        options={effectiveTransitions}
                         onChange={(val) => updateBlock(index, { transition: val })}
                       />
                     </div>
@@ -277,9 +342,10 @@ export function StudioBlockEditor(props: {
                       />
                       <Segmented
                         size="small"
-                        value={['left', 'center', 'right'].includes(block.position) ? block.position : 'center'}
+                        value={['', 'left', 'center', 'right'].includes(block.position) ? block.position : ''}
                         onChange={(val) => updateBlock(index, { position: String(val) })}
                         options={[
+                          { label: '—', value: '' },
                           { label: t('studio_stage_pos_left'), value: 'left' },
                           { label: t('studio_stage_pos_center'), value: 'center' },
                           { label: t('studio_stage_pos_right'), value: 'right' },
@@ -287,10 +353,9 @@ export function StudioBlockEditor(props: {
                       />
                     </div>
                   ) : block.type === 'hide' ? (
-                    <Input
-                      size="small"
+                    <NonEmptyInput
                       value={block.tag}
-                      onChange={(e) => updateBlock(index, { tag: e.target.value })}
+                      onCommit={(tag) => updateBlock(index, { tag })}
                     />
                   ) : block.type === 'music' ? (
                     <div className="rb-studio-blk-inline">
@@ -428,11 +493,9 @@ export function StudioBlockEditor(props: {
                   ) : block.type === 'return' ? (
                     <span className="rb-studio-cursor-meta">return</span>
                   ) : (
-                    <TextArea
-                      className="rb-studio-raw-area"
-                      autoSize={{ minRows: 2, maxRows: 8 }}
+                    <NonEmptyRawArea
                       value={block.code}
-                      onChange={(e) => updateBlock(index, { code: e.target.value })}
+                      onCommit={(code) => updateBlock(index, { code })}
                     />
                   )}
                 </div>

@@ -19,7 +19,7 @@ if __package__ in {None, ""}:
     # 兼容 CI 继续以脚本路径执行，同时让规则只保留一份权威实现。
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from update_path_policy import (  # noqa: E402
+from buildtools.update_path_policy import (  # noqa: E402
     validate_manifest_paths,
     validate_zip_members,
 )

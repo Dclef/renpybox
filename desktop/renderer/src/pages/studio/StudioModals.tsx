@@ -4,7 +4,7 @@
  * 2. StudioExportModal — 一键抽取多语言 tl/ 进入翻译流水线 & Ren'Py SDK 分发打包（PC/Android）
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -312,6 +312,19 @@ export function StudioExportModal(props: {
   const [distJobId, setDistJobId] = useState('');
   const [distJob, setDistJob] = useState<JobSnapshot | null>(null);
   const [distBusy, setDistBusy] = useState(false);
+  const notifiedJobRef = useRef('');
+
+  const notifyTerminalJob = (snap: JobSnapshot) => {
+    if (notifiedJobRef.current === snap.id) return;
+    if (snap.status === 'done') {
+      notifiedJobRef.current = snap.id;
+      const dest = String((snap.result as Record<string, unknown> | undefined)?.destination || '');
+      pushToast('success', tf('studio_dist_done', { dest }));
+    } else if (snap.status === 'failed') {
+      notifiedJobRef.current = snap.id;
+      pushToast('error', tf('studio_dist_failed', { error: snap.error || 'Unknown error' }));
+    }
+  };
 
   // 同步 state.jobs 或按需轮询，实时展示后台打包日志
   useEffect(() => {
@@ -319,6 +332,7 @@ export function StudioExportModal(props: {
     const fromState = state.jobs.find((j) => j.id === distJobId);
     if (fromState) {
       setDistJob(fromState);
+      notifyTerminalJob(fromState);
     }
   }, [distJobId, state.jobs]);
 
@@ -331,12 +345,7 @@ export function StudioExportModal(props: {
       void api.getJob(distJobId).then((snap) => {
         if (!active) return;
         setDistJob(snap);
-        if (snap.status === 'done') {
-          const dest = String((snap.result as Record<string, unknown> | undefined)?.destination || '');
-          pushToast('success', tf('studio_dist_done', { dest }));
-        } else if (snap.status === 'failed') {
-          pushToast('error', tf('studio_dist_failed', { error: snap.error || 'Unknown error' }));
-        }
+        notifyTerminalJob(snap);
       }).catch(() => {});
     }, 1000);
     return () => {

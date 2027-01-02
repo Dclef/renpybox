@@ -668,6 +668,7 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
               // 已在本 Dialog 确认放弃修改，主进程不再追加退出确认。
               window.renpy?.closeConfirmed?.();
             } else if (next) {
+              if (next !== 'studio') lastTranslatePageRef.current = next;
               setActive(next);
             }
           })();

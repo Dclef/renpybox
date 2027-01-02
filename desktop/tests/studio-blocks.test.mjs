@@ -133,3 +133,80 @@ test('sanitizeLabelId normalizes arbitrary names into valid Ren\'Py label identi
   assert.equal(sanitizeLabelId('123intro'), 'scene_123intro');
   assert.equal(sanitizeLabelId('   '), 'new_scene');
 });
+
+test('parseScriptToSceneGraph produces deterministic IDs across edits to prevent input focus loss', () => {
+  const before = [
+    'label start:',
+    '    a "你好"',
+    '    menu:',
+    '        "选项A":',
+    '            "回应A"',
+  ].join('\n');
+  const after = [
+    'label start:',
+    '    a "你好，世界"',
+    '    menu:',
+    '        "选项A已改":',
+    '            "回应A已改"',
+  ].join('\n');
+
+  const g1 = parseScriptToSceneGraph(before);
+  const g2 = parseScriptToSceneGraph(after);
+  assert.equal(g1.scenes[0].blocks[0].id, g2.scenes[0].blocks[0].id);
+  assert.equal(g1.scenes[0].blocks[1].id, g2.scenes[0].blocks[1].id);
+  assert.equal(g1.scenes[0].blocks[1].choices[0].id, g2.scenes[0].blocks[1].choices[0].id);
+});
+
+test('multi-line dialogue, backslashes, quotes, and empty choice labels round-trip without double-escaping', () => {
+  const graph = parseScriptToSceneGraph([
+    'label start:',
+    '    a "第一行\\n第二行 \\\\ \\"引用\\""',
+    '    menu:',
+    '        "":',
+    '            return',
+  ].join('\n'));
+
+  assert.equal(graph.scenes[0].blocks[0].text, '第一行\n第二行 \\ "引用"');
+  assert.equal(graph.scenes[0].blocks[1].choices[0].text, '');
+
+  const serialized = serializeSceneGraphToScript(graph);
+  const reparsed = parseScriptToSceneGraph(serialized);
+  assert.equal(reparsed.scenes[0].blocks[0].text, '第一行\n第二行 \\ "引用"');
+  assert.equal(reparsed.scenes[0].blocks[1].choices[0].text, '');
+});
+
+test('lossless round-trip preserves omitted optional clauses and keeps advanced scene/show transforms in raw', () => {
+  const source = [
+    'label start:',
+    '    scene bg hall',
+    '    show alice',
+    '    play music "audio/bgm.ogg"',
+    '    stop music',
+    '    scene bg hall at truecenter with fade',
+    '    show alice at custom_transform with dissolve',
+    '    show alice as hero behind bob',
+  ].join('\n');
+
+  const graph = parseScriptToSceneGraph(source);
+  const blocks = graph.scenes[0].blocks;
+  assert.deepEqual(blocks.map((b) => b.type), [
+    'scene',
+    'show',
+    'music',
+    'stop_music',
+    'raw',
+    'raw',
+    'raw',
+  ]);
+  assert.equal(blocks[0].transition, '');
+  assert.equal(blocks[1].position, '');
+  assert.equal(blocks[2].fadein, '');
+  assert.equal(blocks[3].fadeout, '');
+  assert.equal(blocks[4].code, 'scene bg hall at truecenter with fade');
+  assert.equal(blocks[5].code, 'show alice at custom_transform with dissolve');
+  assert.equal(blocks[6].code, 'show alice as hero behind bob');
+
+  const serialized = serializeSceneGraphToScript(graph);
+  assert.equal(serialized.trim(), source);
+});
+

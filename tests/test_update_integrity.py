@@ -1,7 +1,7 @@
 import pytest
 
 from buildtools.update_assets import build_manifest
-from update_integrity import validate_installed_files
+from buildtools.update_integrity import validate_installed_files
 
 
 def _installed_tree(tmp_path):

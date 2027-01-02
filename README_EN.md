@@ -113,7 +113,7 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 - 2027-01-02 v0.11.0:
   - Isolated Ren'Py Studio mode: added a top-bar Translation / Game Studio switcher with fully isolated Studio project state and recent projects; includes project scaffolding, AI script assistant with Lint fix, live stage preview, `tl/` bridge, and headless SDK distribution.
   - Visual Blueprint Canvas & Block Editor: Studio now opens to an interactive story blueprint canvas with background thumbnails, Bezier branch edges, drag/pan/zoom, and auto-linked node creation; double-click any node for zero-code card-based editing losslessly synced with raw Ren'Py code.
-  - Fixes & directory cleanup: fixed the proofreading cancel state/lock race (#36) and `prepare-tl` nested `game/game/tl` path; removed dead files and organized renderer modules into `lib/`, `components/`, and `pages/studio/` (86 → 24 top-level entries).
+  - Cross-platform & cleanup: added macOS (Apple Silicon DMG/ZIP) and Linux (x64 AppImage/tar.gz) desktop releases alongside Windows; fixed the proofreading cancel race (#36) and Studio block editor issues; decluttered repo root and organized renderer modules into `lib/`, `components/`, and `pages/studio/`.
 
 - 2026-12-30 v0.10.3:
   - Thinking control & Agent proxy: added Ollama thinking control and per-platform thinking parameter formats (#31); fixed Agent requests ignoring the app's Network Proxy setting and unified the shared `LLMTransport` layer across translation and Agent channels.
@@ -122,23 +122,6 @@ An `.rbox` file is a manual snapshot: save it again after further translation or
 
 - 2026-12-27 v0.10.2:
   - Fixed false stream-degradation detection when source lines contain long repeated characters or onomatopoeia; pure onomatopoeia lines no longer fail similarity checks and retry indefinitely.
-
-- 2026-12-20 v0.10.1:
-  - External harness support: a zero-dependency stdio MCP server (`scripts/renpybox_mcp/`) exposes 16 tools for project info, snapshots, extraction, do-not-translate lists, glossary, character cards and worldbook, job status and LLM traces to DSH, Claude Code and Cursor.
-  - Agent experience: the `ask_user` question tool, Continue after hitting the iteration limit, input queueing while running, task-plan checklist saved with the session, tool card durations and key arguments, live expanded thinking, current plan step in the stage strip, per-round seconds and generation-time tok/s, context-compression notices, and a Full access setting (off by default; when enabled, confirmation-gated tools run without prompts).
-  - Translation and workbench: glossary chunking speedup with identical output (about 3.0s to 0.4s), CJK-calibrated token estimates, read-only `read_translation_batch` review mode, `translation_status` `wait_seconds`, per-column import mapping and selectable worldbook backfill, worldbook names as candidates, job-based snapshot restore with progress and faster snapshot compression, and engine reservation before `/reinject`.
-  - Tracing and logs: larger default trace limits (thinking 64KB, chunk/response 32KB, translate preview 8KB), TTFT / HTTP status / attempt count, usage-calibrated context estimation with auto-compress retry, `app.log` rotation and disk log redaction, and checkpoint cleanup.
-  - Many fixes: bilingual tool texts, do-not-translate tl fallback scanning only the current language (including `<lang>_new` and new/translate-python lines), import mapping edge cases, Agent file-tool sandbox and grep ReDoS hardening, atomic snapshot restore, and cross-session plan isolation.
-
-- 2026-12-17 v0.9.18:
-  - Full LLM observability: glossary extraction, worldbook/character analysis, translation, and Agent calls now log requests, responses, and thinking traces; Runtime Logs adds level, LLM-only, and THINK filters, and extraction / workbench pages can inspect chunk inputs, full thinking, and raw responses.
-  - Glossary extraction now builds sequential file-order chunks with a read-only pre-run estimate dialog; incremental extraction merges directly into `tl/<language>` by default with automatic zip snapshots and reversible one-click restore.
-  - Character scanning now catches prioritized `define`, `default`, `DynamicCharacter`, and `[variable]` speakers, and Workbench adds previewed Backfill from Worldbook, Import from Glossary, and Excel/CSV import; do-not-translate Rescan now merges non-destructively and falls back to existing tl files when source scripts are packaged.
-  - Agent Assistant adds image input and scene restoration, plus localization harness tools for read-only source search, character/worldbook/lexicon editing, snapshot-protected tl edits and rollback, and log/LLM trace inspection; also fixes Claude thinking 400 errors and one-click apply errors under in-place incremental mode.
-
-- 2026-12-16 v0.9.17:
-  - Fixed missing glyphs on custom buttons and combat text. Run **One-click replace** under **Font Injection** > **Advanced** to update hard-coded `style` and `text` fonts.
-  - Font scans report the number of compiled scripts without sources. Decompile those `.rpyc` or `.rpymc` files before replacing their fonts.
 
 See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 
@@ -156,7 +139,6 @@ See [CHANGELOG.md](./CHANGELOG.md) for the complete change history.
 
 ## Acknowledgements 🙏
 
-- Early versions referenced the former Python version of [LinguaGacha](https://github.com/neavo/LinguaGacha); the related code has since been reimplemented. Some code and architecture were adapted from [AiNiee](https://github.com/NEKOparapa/AiNiee).
 - The module design was inspired by [renpy-translator](https://github.com/anonymousException/renpy-translator).
 - See the [RenpyBox user tutorial](https://www.bilibili.com/video/BV1KPBoBhEMD) for a walkthrough.
 - See the [Ren'Py translation documentation](https://docs.dclef.com/) for more information.

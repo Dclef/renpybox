@@ -3,7 +3,7 @@ import zipfile
 
 import pytest
 
-from update_path_policy import validate_relative_path, validate_zip_members
+from buildtools.update_path_policy import validate_relative_path, validate_zip_members
 
 
 @pytest.mark.parametrize(

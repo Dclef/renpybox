@@ -54,8 +54,8 @@ def self_test() -> None:
     from module.Cache.CacheItem import CacheItem
     from module.Agent.ToolDispatcher import ToolDispatcher
     from module.OpenCCHelper import OpenCCHelper
-    from update_integrity import validate_installed_files
-    from update_path_policy import validate_manifest_paths
+    from buildtools.update_integrity import validate_installed_files
+    from buildtools.update_path_policy import validate_manifest_paths
 
     for module in ("openai", "anthropic", "google.genai", "google.genai.types",
                    "httpx", "pygtrans", "translators", "openpyxl", "unrpa",

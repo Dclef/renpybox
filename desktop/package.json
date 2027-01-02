@@ -38,6 +38,8 @@
     "check:all": "npm run check:window-close && npm run check:window-recovery && npm run check:font-parity && npm run check:desktop-dialogs && npm run check:toolbox-ui && npm run check:project-file",
     "pack:dir": "npm run build:backend && npm run build:renderer && electron-builder --dir --publish never && npm run verify:package",
     "pack:win": "npm run build:backend && npm run build:renderer && electron-builder --win nsis zip --x64 --publish never && npm run verify:package",
+    "pack:mac": "npm run build:backend && npm run build:renderer && electron-builder --mac dmg zip --arm64 --publish never && npm run verify:package",
+    "pack:linux": "npm run build:backend && npm run build:renderer && electron-builder --linux AppImage tar.gz --x64 --publish never && npm run verify:package",
     "dist": "npm run pack:win"
   },
   "dependencies": {},
@@ -77,6 +79,10 @@
         "to": "renpybox/icon.ico"
       },
       {
+        "from": "../resource/icon.png",
+        "to": "renpybox/icon.png"
+      },
+      {
         "from": "runtime/backend",
         "to": "backend"
       },
@@ -94,17 +100,17 @@
       "zh-CN",
       "zh-TW"
     ],
-    "fileAssociations": [
-      {
-        "ext": "rbox",
-        "name": "RenpyBox Project",
-        "description": "RenpyBox 工程文件（翻译缓存与项目设置快照）",
-        "role": "Editor",
-        "icon": "icon.ico"
-      }
-    ],
     "win": {
       "icon": "icon.ico",
+      "fileAssociations": [
+        {
+          "ext": "rbox",
+          "name": "RenpyBox Project",
+          "description": "RenpyBox 工程文件（翻译缓存与项目设置快照）",
+          "role": "Editor",
+          "icon": "icon.ico"
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -114,6 +120,52 @@
         }
       ],
       "artifactName": "RenpyBox-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "icon": "icon.png",
+      "category": "public.app-category.developer-tools",
+      "fileAssociations": [
+        {
+          "ext": "rbox",
+          "name": "RenpyBox Project",
+          "description": "RenpyBox Project Snapshot",
+          "role": "Editor"
+        }
+      ],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "RenpyBox-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "icon.png",
+      "category": "Utility",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "RenpyBox-${version}-linux-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

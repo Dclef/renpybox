@@ -3,7 +3,7 @@
 import hashlib
 from pathlib import Path
 
-from update_path_policy import safe_target_cached, validate_manifest_paths
+from buildtools.update_path_policy import safe_target_cached, validate_manifest_paths
 
 
 def validate_installed_files(install_dir: Path, manifest: dict) -> None:

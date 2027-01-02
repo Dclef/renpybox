@@ -10,15 +10,17 @@
 - **可视化剧情蓝图画布**：创作模式默认进入剧情蓝图，自动解析 `label`、`jump`、`call`、`menu` 分支与背景缩略图，支持节点拖拽、画布平移缩放、贝塞尔连线、入口/返回/孤立节点标识与新建节点自动连线
 - **零代码积木编剧与实时舞台预览**：双击蓝图节点即可用卡片式积木编辑对白、场景、立绘（含舞台直接拖拽定位）、音乐、选项菜单、跳转与暂停，支持上移/下移/复制/删除与 `raw` 代码兜底，并保留「剧情蓝图 | 积木编剧 | 代码」三视图无损双向同步
 - **Studio Phase 2 全流程工具**：内置 AI 编剧助手与 Lint 一键修复、独立试玩（`/api/studio/play`）与校验（`/api/studio/lint`）、`tl/` 多语言桥接（`prepare-tl`，默认不污染汉化工程），以及调用 Ren'Py SDK 无头打包分发（`distribute`）
+- **跨平台桌面版发布**：新增 **macOS（Apple Silicon arm64 DMG / ZIP）** 与 **Linux（x64 AppImage / tar.gz）** 打包与发布流水线，与 Windows x64 安装包 / 免安装包同步构建（macOS 首次打开未签名包可右键「打开」或执行 `xattr -cr /Applications/RenpyBox.app`）
 
 ### 修复
 
 - 修复校对页重译任务取消结束时先释放锁再写入终态的竞态问题（#36）
 - 修复 Studio 多语言准备调用 `UnifiedExtractor.extract_regular` 时传入 `game/` 目录导致双重嵌套 `game/game/tl` 的问题
+- 修复 Studio 积木编辑器输入失焦、多行对白 `\n` 往返转义、蓝图新建连线插入在 `return` 之后以及蓝图视图 Lint 诊断抽屉不可见等细节问题
 
 ### 优化
 
-- 清理全仓库确认无引用的死文件与残留目录（`build_sanitized_config.json`、`module/Engine/APITester`、`ProgressRing.tsx`、`module/File/TRANS/`）
+- 精简仓库根目录与死文件：清理 `__init__.py`、`uv.lock`、`build_sanitized_config.json`、`module/Engine/APITester`、`ProgressRing.tsx` 等无引用残留，将更新校验与更新器模块归入 `buildtools/`
 - 重整桌面前端源码目录：`studioView` / `studioBlocks` 移入 `pages/studio/`，28 对纯逻辑 `.mjs`/`.d.mts` 辅助模块归入 `lib/`，散落组件归入 `components/`，`renderer/src/` 顶层由 86 项精简至 24 项
 
 ## v0.10.3 - 2026-12-30（桌面版）

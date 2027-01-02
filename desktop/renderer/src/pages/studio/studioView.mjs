@@ -266,8 +266,7 @@ const RE_NARRATOR_SAY = /^[ \t]*"((?:\\.|[^"\\])*)"/;
  */
 export function stripRenpyTextTags(text) {
   return String(text || '')
-    .replace(/\\"/g, '"')
-    .replace(/\\n/g, '\n')
+    .replace(/\\([\\"n])/g, (_, ch) => (ch === 'n' ? '\n' : ch))
     .replace(/\{\{/g, '\u0000LBRACE\u0000')
     .replace(/\[\[/g, '\u0000LBRACK\u0000')
     .replace(/\{[^}]*\}/g, '')

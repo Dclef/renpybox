@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import updater
+from buildtools import updater
 from buildtools.update_assets import (
     MANIFEST_NAME,
     build_manifest,

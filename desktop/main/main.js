@@ -53,7 +53,8 @@ const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173
 
 const dataPath = isDev ? path.resolve(DESKTOP_ROOT, '..') : app.getPath('userData');
 const logDirectory = path.join(dataPath, 'log');
-const appIcon = isDev ? path.join(DESKTOP_ROOT, '..', 'resource', 'icon.ico') : path.join(process.resourcesPath, 'renpybox', 'icon.ico');
+const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+const appIcon = isDev ? path.join(DESKTOP_ROOT, '..', 'resource', iconFile) : path.join(process.resourcesPath, 'renpybox', iconFile);
 // 打包版每次启动生成一次性 256-bit 令牌并写入 process.env，供 sidecar 与 preload 共享；
 // 开发版优先沿用 dev.mjs 传入的令牌，避免外部网页跨域探测 127.0.0.1:9712。
 const sidecarToken = String(process.env.RENPYBOX_SIDECAR_TOKEN || '').trim()
@@ -69,9 +70,10 @@ try {
   app.exit(1);
   throw error;
 }
+const backendBin = process.platform === 'win32' ? 'RenpyBoxBackend.exe' : 'RenpyBoxBackend';
 const sidecar = new Sidecar({
   onLog: line => line.startsWith('[backend') ? log.debug(line) : log(line),
-  backendExecutable: isDev ? undefined : path.join(process.resourcesPath, 'backend', 'RenpyBoxBackend.exe'),
+  backendExecutable: isDev ? undefined : path.join(process.resourcesPath, 'backend', backendBin),
   appRoot: dataPath,
   expectedAppVersion: app.getVersion().split('-')[0],
   allowReuse: isDev,
@@ -93,7 +95,7 @@ const updateFetch = createElectronFetch({
   log,
 });
 const updater = createDesktopUpdater({
-  packaged: !isDev, version: app.getVersion(), log,
+  packaged: !isDev && process.platform === 'win32', version: app.getVersion(), log,
   fetchImpl: updateFetch,
   // 下载镜像同理：每次更新前重读 config.json，用户改完设置不用重启。
   // 读出来是 null（没配/配坏）时下载层回退内置默认镜像。
@@ -430,7 +432,7 @@ app.whenReady().then(async () => {
     await createMainWindow();
     // 双击 .rbox 启动：路径就在启动参数里，窗口就绪后交给项目设置页确认导入。
     sendProjectFileOpen(projectFileFromArgv(process.argv));
-    if (!isDev) setTimeout(() => void updater.check(), 2500).unref();
+    if (!isDev && process.platform === 'win32') setTimeout(() => void updater.check(), 2500).unref();
   } catch (err) {
     log.error('启动失败', err);
     dialog.showErrorBox('RenpyBox 启动失败', `${err.message || err}\n\n日志：${log.path}`);
