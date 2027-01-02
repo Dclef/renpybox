@@ -9,7 +9,7 @@ import {
   gamePathReady,
   modCopy,
   modStatusLabel,
-} from '../gameModView.mjs';
+} from '../lib/gameModView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';

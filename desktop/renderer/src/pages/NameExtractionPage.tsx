@@ -7,7 +7,7 @@ import { cancelJob, request } from '../api';
 import {
   CHARACTER_SCAN_KIND, CHARACTER_SCAN_PATH, acceptLexiconJob, characterScanDialogBody,
   checkpointScanRequestBody, glossaryScanOutcome, lexiconJobRunning,
-} from '../glossaryView.mjs';
+} from '../lib/glossaryView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';

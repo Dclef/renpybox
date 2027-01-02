@@ -5,7 +5,7 @@
  */
 import { useRef } from 'react';
 
-import { shouldHydrateAndroidForm } from '../androidBuildView.mjs';
+import { shouldHydrateAndroidForm } from '../lib/androidBuildView.mjs';
 
 export interface HydrateFlags {
   hydrated?: boolean;

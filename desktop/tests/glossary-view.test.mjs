@@ -24,7 +24,7 @@ import {
   glossaryRowsForScan,
   lexiconJobRunning,
   acceptLexiconJob,
-} from '../renderer/src/glossaryView.mjs';
+} from '../renderer/src/lib/glossaryView.mjs';
 
 test('零候选且 written=false：不覆盖草稿、不标脏、无警告', () => {
   const outcome = glossaryScanOutcome(

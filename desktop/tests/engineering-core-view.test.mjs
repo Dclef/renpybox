@@ -8,13 +8,13 @@ import {
   errorRepairStatusPath,
   formatFixSummary,
   formatScanSummary,
-} from '../renderer/src/errorRepairView.mjs';
+} from '../renderer/src/lib/errorRepairView.mjs';
 import {
   formatReuseSummary,
   reuseOwnerProjectKey,
   reusePathsConflict,
   translationReuseStatusPath,
-} from '../renderer/src/translationReuseView.mjs';
+} from '../renderer/src/lib/translationReuseView.mjs';
 
 test('error repair defaults match product contract', () => {
   assert.equal(ERROR_REPAIR_DEFAULTS.fixIndent, true);

@@ -13,7 +13,7 @@ import {
   onekeyLexiconSummaryLines,
   prepareFailureSummary,
   prepareStageSummaryLines,
-} from '../onekeyView.mjs';
+} from '../lib/onekeyView.mjs';
 import { LANGUAGE_OPTIONS } from '../settingsSchema';
 import type { JobSnapshot } from '../types';
 import type { AppState } from '../useAppState';

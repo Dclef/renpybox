@@ -5,7 +5,7 @@ import {
   createSidecarWsSession,
   RECONNECT_BASE_MS,
   RECONNECT_MAX_MS,
-} from '../renderer/src/sidecarWsSession.mjs';
+} from '../renderer/src/lib/sidecarWsSession.mjs';
 
 function mockClock() {
   let now = 0;

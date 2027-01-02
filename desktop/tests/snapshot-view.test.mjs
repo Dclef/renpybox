@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
-import { formatSnapshotLocalTime, snapshotReasonLabel, SNAPSHOT_REASON_KEYS } from '../renderer/src/snapshotView.mjs';
+import { formatSnapshotLocalTime, snapshotReasonLabel, SNAPSHOT_REASON_KEYS } from '../renderer/src/lib/snapshotView.mjs';
 
 const zh = readFileSync(new URL('../renderer/src/i18n/zh.ts', import.meta.url), 'utf8');
 const en = readFileSync(new URL('../renderer/src/i18n/en.ts', import.meta.url), 'utf8');

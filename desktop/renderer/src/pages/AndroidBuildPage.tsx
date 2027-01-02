@@ -25,7 +25,7 @@ import {
   prefixRequestBody,
   sameAndroidPath,
   serializeAndroidDraft,
-} from '../androidBuildView.mjs';
+} from '../lib/androidBuildView.mjs';
 import { useT } from '../i18n';
 import { useHydratedForm } from './useHydratedForm';
 import type { AppState } from '../useAppState';

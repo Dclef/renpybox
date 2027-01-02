@@ -7,7 +7,7 @@ import {
   reuseOwnerProjectKey,
   reusePathsConflict,
   translationReuseStatusPath,
-} from '../translationReuseView.mjs';
+} from '../lib/translationReuseView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';

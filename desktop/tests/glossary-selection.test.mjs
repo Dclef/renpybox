@@ -5,7 +5,7 @@ import { parseSync, traverse } from '@babel/core';
 import { transformSync as stripTypes } from 'esbuild';
 const staged = process.env.GLOSSARY_SELECTION_CANDIDATE === '1';
 const path = name => new URL(staged ? './.tmp/glossary-selection-' + name : '../renderer/src/' + name, import.meta.url);
-const { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } = await import(path('glossarySelection.mjs'));
+const { readRowSelection, selectionContextChanged, selectActiveRow, selectCheckedRows, deleteCheckedRows, clearCheckedTranslations, glossarySelectionLabels } = await import(path(staged ? 'glossarySelection.mjs' : 'lib/glossarySelection.mjs'));
 const context = JSON.stringify(['project-a', '']);
 const fixture = () => ['Help', 'History', 'Renpy', 'Mouse'].map((src, index) => ({ src, dst: 'translated-' + src, case_sensitive: index < 3, extra: { keep: index } }));
 

@@ -11,7 +11,7 @@ import {
   onekeyLexiconSummaryLines,
   prepareFailureSummary,
   prepareStageSummaryLines,
-} from '../renderer/src/onekeyView.mjs';
+} from '../renderer/src/lib/onekeyView.mjs';
 
 const labels = {
   detect: '检测完成',

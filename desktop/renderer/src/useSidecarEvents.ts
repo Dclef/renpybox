@@ -10,7 +10,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { WsEventMessage, WsJobMessage } from './types';
-import { createSidecarWsSession, type SidecarSocket } from './sidecarWsSession.mjs';
+import { createSidecarWsSession, type SidecarSocket } from './lib/sidecarWsSession.mjs';
 
 export type WsStatus = 'connecting' | 'open' | 'closed';
 

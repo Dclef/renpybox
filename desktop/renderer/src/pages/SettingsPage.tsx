@@ -46,8 +46,8 @@ import {
   rankMirrorResults,
   reconcileMirrorSelection,
   speedOrderedMirrors,
-} from '../updateMirrorSettings.mjs';
-import { displayVersion, formatMegabytes, resolveWebUpdateUi } from '../webUpdateStatus.mjs';
+} from '../lib/updateMirrorSettings.mjs';
+import { displayVersion, formatMegabytes, resolveWebUpdateUi } from '../lib/webUpdateStatus.mjs';
 
 type Variant = 'basic' | 'expert' | 'app';
 

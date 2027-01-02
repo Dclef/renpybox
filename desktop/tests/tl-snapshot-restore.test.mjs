@@ -7,7 +7,7 @@ import {
   restoreJobErrorText,
   restoreJobProgress,
   stripRestoreErrorPrefix,
-} from '../renderer/src/tlSnapshotRestore.mjs';
+} from '../renderer/src/lib/tlSnapshotRestore.mjs';
 
 test('回档 job 进度读取 message / done / total / percent', () => {
   const progress = restoreJobProgress({

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { classifyWarning, importMergeLabels, mergeImportedRows, normalizeImportRows } from '../renderer/src/glossaryImport.mjs';
+import { classifyWarning, importMergeLabels, mergeImportedRows, normalizeImportRows } from '../renderer/src/lib/glossaryImport.mjs';
 
 const term = (src, extra = {}) => ({ src, dst: '', type: '', info: '', case_sensitive: false, regex: false, ...extra });
 

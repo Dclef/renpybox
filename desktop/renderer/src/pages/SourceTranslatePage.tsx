@@ -18,7 +18,7 @@ import {
   translationModeSummary,
   translationProgressView,
   validateSourceLayout,
-} from '../toolboxTranslateView.mjs';
+} from '../lib/toolboxTranslateView.mjs';
 import type { PageKey } from '../nav';
 import type { AppState } from '../useAppState';
 import type { JobSnapshot, TranslationResumableInfo } from '../types';

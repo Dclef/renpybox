@@ -12,7 +12,7 @@ import {
   toolboxTlLanguageName,
   TOOLBOX_LANG_OPTIONS,
   translationProgressView,
-} from '../toolboxTranslateView.mjs';
+} from '../lib/toolboxTranslateView.mjs';
 import type { PageKey } from '../nav';
 import type { AppState } from '../useAppState';
 import { Banner, SettingsGroup, Switch } from '../ui';

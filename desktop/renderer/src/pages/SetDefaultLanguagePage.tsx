@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Form, Input, Progress, Select } from 'antd';
 
-import { defaultLanguagePathReady, resolveTargetLanguage } from '../languageToolsView.mjs';
+import { defaultLanguagePathReady, resolveTargetLanguage } from '../lib/languageToolsView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';

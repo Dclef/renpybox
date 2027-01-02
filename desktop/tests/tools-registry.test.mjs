@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { TOOL_REQUIRES_PROJECT } from '../renderer/src/toolRequiresProject.mjs';
+import { TOOL_REQUIRES_PROJECT } from '../renderer/src/lib/toolRequiresProject.mjs';
 
 /**
  * 2026-10-12 用户决策（只改新 UI）：

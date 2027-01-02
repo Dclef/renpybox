@@ -1,4 +1,4 @@
-import type { UpdateState } from './types';
+import type { UpdateState } from '../types';
 
 export interface WebUpdateUi {
   status: string;

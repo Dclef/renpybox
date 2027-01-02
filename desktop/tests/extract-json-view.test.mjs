@@ -8,7 +8,7 @@ import {
   formatPreviewSummary,
   importJsonReady,
   resolveGameFile,
-} from '../renderer/src/extractJsonView.mjs';
+} from '../renderer/src/lib/extractJsonView.mjs';
 
 test('游戏文件回落默认根目录', () => {
   assert.equal(resolveGameFile('', 'C:/Demo'), 'C:/Demo');

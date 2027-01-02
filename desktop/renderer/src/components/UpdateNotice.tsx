@@ -16,7 +16,7 @@ import { ChangelogView } from './ChangelogView';
 import { useT } from '../i18n';
 import type { DesktopUpdateState } from '../preload';
 import { Dialog } from '../ui';
-import { latestChangelogSection, shouldAnnounceUpdate, shouldOfferUpdate } from '../updateNotice.mjs';
+import { latestChangelogSection, shouldAnnounceUpdate, shouldOfferUpdate } from '../lib/updateNotice.mjs';
 
 const DISMISS_KEY = 'renpybox.dismissedUpdateVersion';
 const LAST_RUN_KEY = 'renpybox.lastRunVersion';

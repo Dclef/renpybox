@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Form, Input, Progress } from 'antd';
 
 import { cancelJob, request } from '../api';
-import { archiveJobCancellable, derivePackOutput, isGameFolder, resolvePackOutput } from '../archiveView.mjs';
+import { archiveJobCancellable, derivePackOutput, isGameFolder, resolvePackOutput } from '../lib/archiveView.mjs';
 import { useT } from '../i18n';
 import type { JobSnapshot } from '../types';
 import type { AppState } from '../useAppState';

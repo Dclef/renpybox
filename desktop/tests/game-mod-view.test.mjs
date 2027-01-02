@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   gameModOwnerIdentity,
   gameModStatusTone,
-} from '../renderer/src/gameModView.mjs';
+} from '../renderer/src/lib/gameModView.mjs';
 
 test('owner_identity helper only accepts string arrays', () => {
   assert.deepEqual(gameModOwnerIdentity({ owner_identity: ['a', 'b'] }), ['a', 'b']);

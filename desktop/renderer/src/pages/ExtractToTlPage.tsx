@@ -8,7 +8,7 @@ import {
   extractToTlStatusTone,
   preferredSuspiciousOpenPath,
   resolveExtractSwitches,
-} from '../extractToTlView.mjs';
+} from '../lib/extractToTlView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, SettingsGroup } from '../ui';

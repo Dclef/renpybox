@@ -1,8 +1,8 @@
 import { Button, Modal, Progress, Tag } from 'antd';
 import type { TlSnapshotEntry } from '../api';
-import { fillTemplate } from '../glossaryView.mjs';
-import { formatSnapshotLocalTime, snapshotReasonLabel } from '../snapshotView.mjs';
-import type { TlRestoreProgress } from '../tlSnapshotRestore.mjs';
+import { fillTemplate } from '../lib/glossaryView.mjs';
+import { formatSnapshotLocalTime, snapshotReasonLabel } from '../lib/snapshotView.mjs';
+import type { TlRestoreProgress } from '../lib/tlSnapshotRestore.mjs';
 import { Dialog } from '../ui';
 import type { TextKey } from '../i18n';
 

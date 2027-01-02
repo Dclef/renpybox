@@ -12,7 +12,7 @@ import {
   htmlImportStatusPath,
   htmlImportStatusTone,
   siblingOutput,
-} from '../htmlImportView.mjs';
+} from '../lib/htmlImportView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, SettingsGroup } from '../ui';

@@ -19,7 +19,7 @@ import {
   formatTypeBreakdown,
   repairTypeLabel,
   scanIsActionable,
-} from '../errorRepairView.mjs';
+} from '../lib/errorRepairView.mjs';
 import { useT } from '../i18n';
 import type { AppState } from '../useAppState';
 import { Banner, Dialog, SettingsGroup } from '../ui';

@@ -13,7 +13,7 @@ import { useT } from '../i18n';
 import {
   NO_WARNING, collectGlossaryTerms, compilePattern, exportFilename, exportText,
   matchRowIndices, replaceImpact, stepMatch,
-} from '../proofreadingView.mjs';
+} from '../lib/proofreadingView.mjs';
 
 interface GlossaryTerm {
   key: string;

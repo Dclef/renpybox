@@ -15,7 +15,7 @@ import {
   toolboxTlLanguageName,
   TOOLBOX_TRANSLATE_MODES,
   validateSourceLayout,
-} from '../renderer/src/toolboxTranslateView.mjs';
+} from '../renderer/src/lib/toolboxTranslateView.mjs';
 
 test('目录模式默认输出为 input.parent / name_source_out', () => {
   assert.equal(

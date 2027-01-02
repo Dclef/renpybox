@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveWebUpdateUi } from '../renderer/src/webUpdateStatus.mjs';
+import { resolveWebUpdateUi } from '../renderer/src/lib/webUpdateStatus.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const settingsPage = fs.readFileSync(path.join(root, 'renderer/src/pages/SettingsPage.tsx'), 'utf8');

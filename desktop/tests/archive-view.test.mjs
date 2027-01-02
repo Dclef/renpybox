@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { archiveJobCancellable, derivePackOutput, isGameFolder, resolvePackOutput } from '../renderer/src/archiveView.mjs';
+import { archiveJobCancellable, derivePackOutput, isGameFolder, resolvePackOutput } from '../renderer/src/lib/archiveView.mjs';
 
 test('只有打包任务显示和执行取消，与 Qt5 一致', () => {
   assert.equal(archiveJobCancellable({ kind: 'archive_pack' }), true);
