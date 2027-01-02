@@ -110,7 +110,7 @@ export const TOOLBOX_PAGES: PageKey[] = ['proofreading', 'glossary', 'preserve',
 export const NAV_SECTIONS: NavItem[][] = [
   [page('translation'), page('agent')],
   [page('project'), page('platform')],
-  [{ ...page('toolbox'), members: TOOLBOX_PAGES }, page('workbench'), page('story-blueprint'), page('studio')],
+  [{ ...page('toolbox'), members: TOOLBOX_PAGES }, page('workbench'), page('story-blueprint')],
   [page('basic-settings'), page('expert-settings'), page('custom-prompt')],
 ];
 

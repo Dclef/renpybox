@@ -1,23 +1,34 @@
 /**
- * Ren'Py 创作工作台右侧「实时舞台预览」面板：
- * 跟随光标行号渲染背景、立绘位置（左/中/右）、BGM 标记、分支按钮与对白框，
- * 并提供一键插入立绘调度与转场指令的快捷工具条。
+ * Ren'Py 创作工作台右侧「实时互动舞台预览」面板：
+ * 1. 使用创作工程独立素材接口 `studioAssetUrl`（不与汉化项目串用）
+ * 2. 支持积木模式下「上一步 / 下一步」翻页试看演出节奏
+ * 3. 支持点击「居左 / 居中 / 居右」直接调整当前立绘站位（积木模式原地改卡片，代码模式插入语句）
  */
 
-import { Eye, EyeOff, Layers, Music, Sparkles, User } from 'lucide-react';
-import { Tag, Tooltip } from 'antd';
+import { ChevronLeft, ChevronRight, Eye, EyeOff, Layers, Music, Sparkles, User } from 'lucide-react';
+import { Button, Tag, Tooltip } from 'antd';
 
-import { blueprintAssetUrl } from '../../api';
-import { useT } from '../../i18n';
+import { studioAssetUrl } from '../../api';
+import { useT, type TextKey } from '../../i18n';
 import type { StagePreviewState } from '../../studioView.mjs';
+
+function formatText(template: string, vars: Record<string, string | number>): string {
+  return Object.entries(vars).reduce(
+    (acc, [key, value]) => acc.replaceAll(`{${key}}`, String(value)),
+    template,
+  );
+}
 
 export function StagePreviewPanel(props: {
   stage: StagePreviewState;
   defaultSpriteTag: string;
+  stepInfo?: { current: number; total: number; onPrev: () => void; onNext: () => void } | null;
+  onQuickPosition?: (position: 'left' | 'center' | 'right', spriteTag: string) => void;
   onInsertSnippet: (snippet: string) => void;
 }) {
-  const { stage, defaultSpriteTag, onInsertSnippet } = props;
+  const { stage, defaultSpriteTag, stepInfo, onQuickPosition, onInsertSnippet } = props;
   const t = useT();
+  const tf = (key: TextKey, vars: Record<string, string | number>) => formatText(t(key), vars);
 
   const activeSpriteTag = stage.sprites.at(-1)?.tag || defaultSpriteTag || 'character';
   const activeBaseTag = stage.sprites.at(-1)?.baseTag || activeSpriteTag.split(/\s+/)[0] || 'character';
@@ -25,6 +36,14 @@ export function StagePreviewPanel(props: {
   const bgStyle = stage.background?.color
     ? { background: stage.background.color }
     : undefined;
+
+  const moveSprite = (pos: 'left' | 'center' | 'right') => {
+    if (onQuickPosition) {
+      onQuickPosition(pos, activeSpriteTag);
+    } else {
+      onInsertSnippet(`show ${activeSpriteTag} at ${pos}`);
+    }
+  };
 
   return (
     <aside className="rb-studio-stage-panel" aria-label={t('studio_stage_title')}>
@@ -46,12 +65,11 @@ export function StagePreviewPanel(props: {
           {stage.background?.imagePath ? (
             <img
               className="rb-studio-stage-bg"
-              src={blueprintAssetUrl(stage.background.imagePath)}
+              src={studioAssetUrl(stage.background.imagePath)}
               alt={stage.background.tag}
             />
           ) : null}
 
-          {/* 顶部元信息条 */}
           <div className="rb-studio-stage-hud">
             <span className="rb-studio-stage-chip">
               <Layers size={11} />
@@ -65,7 +83,6 @@ export function StagePreviewPanel(props: {
             ) : null}
           </div>
 
-          {/* 舞台立绘层（左 / 中 / 右） */}
           <div className="rb-studio-stage-sprites">
             {stage.sprites.map((sp) => (
               <div
@@ -76,7 +93,7 @@ export function StagePreviewPanel(props: {
                 {sp.imagePath ? (
                   <img
                     className="rb-studio-stage-sprite-img"
-                    src={blueprintAssetUrl(sp.imagePath)}
+                    src={studioAssetUrl(sp.imagePath)}
                     alt={sp.tag}
                   />
                 ) : (
@@ -89,7 +106,6 @@ export function StagePreviewPanel(props: {
             ))}
           </div>
 
-          {/* 分支选项浮层 */}
           {stage.choices.length > 0 ? (
             <div className="rb-studio-stage-choices">
               {stage.choices.slice(0, 4).map((choice, idx) => (
@@ -100,7 +116,6 @@ export function StagePreviewPanel(props: {
             </div>
           ) : null}
 
-          {/* 底部经典视觉小说对白框 */}
           <div className="rb-studio-stage-textbox">
             {stage.dialogue?.speakerName ? (
               <div
@@ -120,7 +135,32 @@ export function StagePreviewPanel(props: {
           </div>
         </div>
 
-        {/* 舞台状态摘要与快速立绘调度条 */}
+        {/* 翻页步进预览条 */}
+        {stepInfo && stepInfo.total > 0 ? (
+          <div className="rb-studio-stage-stepper">
+            <Button
+              size="small"
+              icon={<ChevronLeft size={13} />}
+              disabled={stepInfo.current <= 1}
+              onClick={stepInfo.onPrev}
+            >
+              {t('studio_stage_prev')}
+            </Button>
+            <span className="rb-studio-cursor-meta">
+              {tf('studio_stage_step', { current: stepInfo.current, total: stepInfo.total })}
+            </span>
+            <Button
+              size="small"
+              icon={<ChevronRight size={13} />}
+              disabled={stepInfo.current >= stepInfo.total}
+              onClick={stepInfo.onNext}
+            >
+              {t('studio_stage_next')}
+            </Button>
+          </div>
+        ) : null}
+
+        {/* 快速立绘站位调度 */}
         <div className="rb-studio-stage-meta">
           <div className="rb-studio-stage-section-label">
             <span>{t('studio_stage_quick_stage')}</span>
@@ -129,29 +169,29 @@ export function StagePreviewPanel(props: {
             ) : null}
           </div>
           <div className="rb-studio-stage-controls">
-            <Tooltip title={`show ${activeSpriteTag} at left`}>
+            <Tooltip title={t('studio_stage_reposition_hint')}>
               <button
                 type="button"
                 className="rb-studio-snippet-btn"
-                onClick={() => onInsertSnippet(`show ${activeSpriteTag} at left`)}
+                onClick={() => moveSprite('left')}
               >
                 {t('studio_stage_pos_left')}
               </button>
             </Tooltip>
-            <Tooltip title={`show ${activeSpriteTag} at center`}>
+            <Tooltip title={t('studio_stage_reposition_hint')}>
               <button
                 type="button"
                 className="rb-studio-snippet-btn"
-                onClick={() => onInsertSnippet(`show ${activeSpriteTag} at center`)}
+                onClick={() => moveSprite('center')}
               >
                 {t('studio_stage_pos_center')}
               </button>
             </Tooltip>
-            <Tooltip title={`show ${activeSpriteTag} at right`}>
+            <Tooltip title={t('studio_stage_reposition_hint')}>
               <button
                 type="button"
                 className="rb-studio-snippet-btn"
-                onClick={() => onInsertSnippet(`show ${activeSpriteTag} at right`)}
+                onClick={() => moveSprite('right')}
               >
                 {t('studio_stage_pos_right')}
               </button>

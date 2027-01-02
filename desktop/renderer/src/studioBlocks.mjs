@@ -1,0 +1,804 @@
+/**
+ * Ren'Py 可视化创作引擎（纯函数层）：
+ * 1. 无损双向转换：Ren'Py 8 `.rpy` 文本 <-> 剧情段落与可视化积木卡片（sceneGraph）
+ * 2. 蓝图画布布局：基于 BFS 的章节分层自动排版与贝塞尔分支连线
+ * 3. 积木级实时舞台步进状态：支持按任意积木卡片预览画面、立绘位置与分支选项
+ */
+
+import { computeStagePreviewState, resolveImageAsset, stripRenpyTextTags } from './studioView.mjs';
+
+let nextBlockSeq = 1;
+
+export function makeBlockId(prefix = 'blk') {
+  const id = `${prefix}_${nextBlockSeq}`;
+  nextBlockSeq += 1;
+  return id;
+}
+
+const RE_LABEL_DEF = /^([ \t]*)label[ \t]+([A-Za-z_][A-Za-z0-9_.]*)(\([^)]*\))?[ \t]*:[ \t]*$/;
+const RE_SCENE = /^[ \t]*scene[ \t]+(.+?)(?:[ \t]+with[ \t]+([A-Za-z0-9_().]+))?[ \t]*:?[ \t]*$/;
+const RE_SHOW = /^[ \t]*show[ \t]+(.+?)(?:[ \t]+with[ \t]+([A-Za-z0-9_().]+))?[ \t]*:?[ \t]*$/;
+const RE_HIDE = /^[ \t]*hide[ \t]+([A-Za-z0-9_-]+)[ \t]*$/;
+const RE_PLAY_MUSIC = /^[ \t]*play[ \t]+music[ \t]+["']([^"']+)["'](?:[ \t]+fadein[ \t]+([0-9.]+))?[ \t]*$/;
+const RE_STOP_MUSIC = /^[ \t]*stop[ \t]+music(?:[ \t]+fadeout[ \t]+([0-9.]+))?[ \t]*$/;
+const RE_JUMP = /^[ \t]*jump[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]*$/;
+const RE_CALL = /^[ \t]*call[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]*$/;
+const RE_PAUSE = /^[ \t]*pause(?:[ \t]+([0-9.]+))?[ \t]*$/;
+const RE_RETURN = /^[ \t]*return(?:[ \t]+(.+))?[ \t]*$/;
+const RE_MENU = /^([ \t]*)menu(?:\s+[A-Za-z0-9_]+)?[ \t]*:[ \t]*$/;
+const RE_CHOICE = /^([ \t]*)["']((?:\\.|[^"'\\])*)["'][ \t]*:[ \t]*$/;
+const RE_SPEAKER_SAY = /^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]+"((?:\\.|[^"\\])*)"[ \t]*$/;
+const RE_NARRATOR_SAY = /^[ \t]*"((?:\\.|[^"\\])*)"[ \t]*$/;
+
+const NON_SAY_KEYWORDS = new Set([
+  'label', 'jump', 'call', 'return', 'menu', 'scene', 'show', 'hide',
+  'play', 'stop', 'queue', 'pause', 'with', 'if', 'elif', 'else', 'pass',
+  'define', 'default', 'init', 'python', 'screen', 'image', 'transform',
+  'style', 'window', 'voice', 'nvl', 'translate', 'old', 'new', 'while',
+  'for', 'try', 'except', 'finally', 'import', 'from', 'class', 'def',
+]);
+
+function unescapeRenpyString(str) {
+  return String(str || '').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+}
+
+function escapeRenpyString(str) {
+  return String(str ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n');
+}
+
+function lineIndent(line) {
+  let count = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charCodeAt(i);
+    if (ch === 32) count += 1;
+    else if (ch === 9) count += 4;
+    else break;
+  }
+  return count;
+}
+
+function stripOneIndent(line, baseIndent) {
+  let removed = 0;
+  let i = 0;
+  while (i < line.length && removed < baseIndent) {
+    const ch = line.charCodeAt(i);
+    if (ch === 32) {
+      removed += 1;
+      i += 1;
+    } else if (ch === 9) {
+      removed += 4;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return line.slice(i);
+}
+
+function parsePositionToken(clause) {
+  const m = /\bat\s+([A-Za-z0-9_]+)/i.exec(clause);
+  if (!m) return '';
+  const pos = m[1].toLowerCase();
+  if (pos === 'left' || pos === 'center' || pos === 'right') return pos;
+  return m[1];
+}
+
+function parseTagToken(clause) {
+  return String(clause || '')
+    .split(/\s+(?:at|as|behind|onlayer|zorder|with)\b/i)[0]
+    .replace(/:$/, '')
+    .trim();
+}
+
+function parseMenuChoices(lines, startIdx, menuIndent) {
+  const choices = [];
+  let i = startIdx;
+  let choiceIndent = -1;
+
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    const ind = lineIndent(rawLine);
+    if (ind <= menuIndent) break;
+
+    const cm = RE_CHOICE.exec(rawLine);
+    if (cm && (choiceIndent === -1 || ind === choiceIndent)) {
+      if (choiceIndent === -1) choiceIndent = ind;
+      const choiceText = unescapeRenpyString(cm[2]);
+      const bodyLines = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const bLine = lines[j];
+        const bTrim = bLine.trim();
+        if (!bTrim) {
+          bodyLines.push('');
+          j += 1;
+          continue;
+        }
+        const bInd = lineIndent(bLine);
+        if (bInd <= choiceIndent) break;
+        bodyLines.push(stripOneIndent(bLine, choiceIndent + 4));
+        j += 1;
+      }
+      while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === '') {
+        bodyLines.pop();
+      }
+      const nonEmpty = bodyLines.filter((l) => l.trim() && !l.trim().startsWith('#'));
+      let action = 'raw';
+      let target = '';
+      let replyText = '';
+      if (nonEmpty.length === 1) {
+        const only = nonEmpty[0].trim();
+        const jm = RE_JUMP.exec(only);
+        const clm = RE_CALL.exec(only);
+        const rm = RE_RETURN.exec(only);
+        const nm = RE_NARRATOR_SAY.exec(only);
+        if (jm) {
+          action = 'jump';
+          target = jm[1];
+        } else if (clm) {
+          action = 'call';
+          target = clm[1];
+        } else if (rm && !rm[1]) {
+          action = 'return';
+        } else if (nm) {
+          action = 'say';
+          replyText = unescapeRenpyString(nm[1]);
+        }
+      }
+      choices.push({
+        id: makeBlockId('ch'),
+        text: choiceText,
+        action,
+        target,
+        replyText,
+        rawLines: action === 'raw' ? bodyLines : [],
+      });
+      i = j;
+      continue;
+    }
+
+    // menu 内部存在带条件选项或复杂结构时交回 raw
+    return null;
+  }
+
+  return { choices, nextIdx: i };
+}
+
+function parseSingleBodyLines(bodyLines, baseIndent = 4) {
+  const blocks = [];
+  let i = 0;
+
+  while (i < bodyLines.length) {
+    const rawLine = bodyLines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    const ind = lineIndent(rawLine);
+    // 顶层 label 内只把标准缩进的单行语句解析成积木；带嵌套控制流（if/while/python/screen）整体保留到 raw 积木
+    if (ind > baseIndent) {
+      const rawChunk = [];
+      while (i < bodyLines.length && (bodyLines[i].trim() === '' || lineIndent(bodyLines[i]) > baseIndent)) {
+        rawChunk.push(stripOneIndent(bodyLines[i], baseIndent));
+        i += 1;
+      }
+      while (rawChunk.length > 0 && rawChunk[rawChunk.length - 1] === '') rawChunk.pop();
+      if (rawChunk.length > 0) {
+        blocks.push({ id: makeBlockId('raw'), type: 'raw', code: rawChunk.join('\n') });
+      }
+      continue;
+    }
+
+    const relLine = stripOneIndent(rawLine, baseIndent);
+    const relTrim = relLine.trim();
+
+    if (relTrim.startsWith('#')) {
+      blocks.push({ id: makeBlockId('raw'), type: 'raw', code: relLine });
+      i += 1;
+      continue;
+    }
+
+    const menuMatch = RE_MENU.exec(rawLine);
+    if (menuMatch) {
+      const parsedMenu = parseMenuChoices(bodyLines, i + 1, ind);
+      if (parsedMenu && parsedMenu.choices.length > 0) {
+        blocks.push({
+          id: makeBlockId('menu'),
+          type: 'menu',
+          choices: parsedMenu.choices,
+        });
+        i = parsedMenu.nextIdx;
+        continue;
+      }
+      // 无法无损结构化的 menu: 整块保留到 raw
+      const rawChunk = [relLine];
+      let j = i + 1;
+      while (j < bodyLines.length) {
+        const b = bodyLines[j];
+        if (b.trim() && lineIndent(b) <= ind) break;
+        rawChunk.push(b.trim() ? stripOneIndent(b, baseIndent) : '');
+        j += 1;
+      }
+      while (rawChunk.length > 0 && rawChunk[rawChunk.length - 1] === '') rawChunk.pop();
+      blocks.push({ id: makeBlockId('raw'), type: 'raw', code: rawChunk.join('\n') });
+      i = j;
+      continue;
+    }
+
+    const sceneMatch = RE_SCENE.exec(relLine);
+    if (sceneMatch && !relTrim.endsWith(':')) {
+      blocks.push({
+        id: makeBlockId('scene'),
+        type: 'scene',
+        tag: parseTagToken(sceneMatch[1]),
+        transition: sceneMatch[2] || 'fade',
+      });
+      i += 1;
+      continue;
+    }
+
+    const showMatch = RE_SHOW.exec(relLine);
+    if (showMatch && !relTrim.endsWith(':')) {
+      blocks.push({
+        id: makeBlockId('show'),
+        type: 'show',
+        tag: parseTagToken(showMatch[1]),
+        position: parsePositionToken(showMatch[1]) || 'center',
+        transition: showMatch[2] || '',
+      });
+      i += 1;
+      continue;
+    }
+
+    const hideMatch = RE_HIDE.exec(relLine);
+    if (hideMatch) {
+      blocks.push({
+        id: makeBlockId('hide'),
+        type: 'hide',
+        tag: hideMatch[1],
+      });
+      i += 1;
+      continue;
+    }
+
+    const playMatch = RE_PLAY_MUSIC.exec(relLine);
+    if (playMatch) {
+      blocks.push({
+        id: makeBlockId('music'),
+        type: 'music',
+        path: playMatch[1],
+        fadein: playMatch[2] || '1.0',
+      });
+      i += 1;
+      continue;
+    }
+
+    const stopMatch = RE_STOP_MUSIC.exec(relLine);
+    if (stopMatch) {
+      blocks.push({
+        id: makeBlockId('stop'),
+        type: 'stop_music',
+        fadeout: stopMatch[1] || '1.0',
+      });
+      i += 1;
+      continue;
+    }
+
+    const jumpMatch = RE_JUMP.exec(relLine);
+    if (jumpMatch) {
+      blocks.push({ id: makeBlockId('jump'), type: 'jump', target: jumpMatch[1] });
+      i += 1;
+      continue;
+    }
+
+    const callMatch = RE_CALL.exec(relLine);
+    if (callMatch) {
+      blocks.push({ id: makeBlockId('call'), type: 'call', target: callMatch[1] });
+      i += 1;
+      continue;
+    }
+
+    const pauseMatch = RE_PAUSE.exec(relLine);
+    if (pauseMatch) {
+      blocks.push({ id: makeBlockId('pause'), type: 'pause', duration: pauseMatch[1] || '' });
+      i += 1;
+      continue;
+    }
+
+    const returnMatch = RE_RETURN.exec(relLine);
+    if (returnMatch && !returnMatch[1]) {
+      blocks.push({ id: makeBlockId('ret'), type: 'return' });
+      i += 1;
+      continue;
+    }
+
+    const speakerMatch = RE_SPEAKER_SAY.exec(relLine);
+    if (speakerMatch && !NON_SAY_KEYWORDS.has(speakerMatch[1].toLowerCase())) {
+      blocks.push({
+        id: makeBlockId('dlg'),
+        type: 'dialogue',
+        speaker: speakerMatch[1],
+        text: unescapeRenpyString(speakerMatch[2]),
+      });
+      i += 1;
+      continue;
+    }
+
+    const narratorMatch = RE_NARRATOR_SAY.exec(relLine);
+    if (narratorMatch) {
+      blocks.push({
+        id: makeBlockId('dlg'),
+        type: 'dialogue',
+        speaker: '',
+        text: unescapeRenpyString(narratorMatch[1]),
+      });
+      i += 1;
+      continue;
+    }
+
+    // 复杂语句（如 if / while / python: / $ var = 1 / screen）及其子块原样保留到 raw 积木
+    const rawChunk = [relLine];
+    let j = i + 1;
+    if (relTrim.endsWith(':')) {
+      while (j < bodyLines.length) {
+        const b = bodyLines[j];
+        if (b.trim() && lineIndent(b) <= ind) break;
+        rawChunk.push(b.trim() ? stripOneIndent(b, baseIndent) : '');
+        j += 1;
+      }
+      while (rawChunk.length > 0 && rawChunk[rawChunk.length - 1] === '') rawChunk.pop();
+    }
+    blocks.push({ id: makeBlockId('raw'), type: 'raw', code: rawChunk.join('\n') });
+    i = j;
+  }
+
+  return blocks;
+}
+
+/**
+ * 将 `.rpy` 脚本无损解析为 `{ preamble, scenes }` 剧情图模型。
+ * preamble 保留所有顶层注释 / define / default / init 代码；每个顶层 label 解析为一个 scene。
+ */
+export function parseScriptToSceneGraph(content) {
+  const source = typeof content === 'string' ? content : '';
+  const lines = source.split(/\r?\n/);
+  const preambleLines = [];
+  const scenes = [];
+
+  let i = 0;
+  let seenFirstLabel = false;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const m = RE_LABEL_DEF.exec(line);
+    if (m && lineIndent(line) === 0) {
+      seenFirstLabel = true;
+      const labelId = m[2];
+      const params = m[3] || '';
+      const startLine = i + 1;
+      const bodyLines = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextLine = lines[j];
+        const nextLabel = RE_LABEL_DEF.exec(nextLine);
+        if (nextLabel && lineIndent(nextLine) === 0) break;
+        // 遇到顶格的非空非注释语句（如 init python:）停止当前 label 收集，作为 trailing raw 保留
+        if (nextLine.trim() && !nextLine.trim().startsWith('#') && lineIndent(nextLine) === 0) {
+          break;
+        }
+        bodyLines.push(nextLine);
+        j += 1;
+      }
+      while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
+        bodyLines.pop();
+      }
+      // 探测该 label 主体首行有效缩进，兼容 2/4/8 空格
+      let bodyIndent = 4;
+      for (const b of bodyLines) {
+        if (b.trim() && !b.trim().startsWith('#')) {
+          bodyIndent = Math.max(1, lineIndent(b));
+          break;
+        }
+      }
+      scenes.push({
+        id: labelId,
+        params,
+        line: startLine,
+        blocks: parseSingleBodyLines(bodyLines, bodyIndent),
+        trailingLines: [],
+      });
+      i = j;
+      continue;
+    }
+
+    if (!seenFirstLabel) {
+      preambleLines.push(line);
+    } else if (scenes.length > 0) {
+      scenes[scenes.length - 1].trailingLines.push(line);
+    } else {
+      preambleLines.push(line);
+    }
+    i += 1;
+  }
+
+  while (preambleLines.length > 0 && preambleLines[preambleLines.length - 1].trim() === '') {
+    preambleLines.pop();
+  }
+
+  return {
+    preamble: preambleLines.join('\n'),
+    scenes,
+  };
+}
+
+/**
+ * 将单个可视化积木序列化为标准 4 空格缩进的 Ren'Py 8 语句。
+ */
+export function serializeBlock(block) {
+  if (!block || typeof block !== 'object') return [];
+  switch (block.type) {
+    case 'scene': {
+      const tag = String(block.tag || 'black').trim() || 'black';
+      const trans = String(block.transition || '').trim();
+      return [`scene ${tag}${trans ? ` with ${trans}` : ''}`];
+    }
+    case 'show': {
+      const tag = String(block.tag || 'character').trim() || 'character';
+      const pos = String(block.position || '').trim();
+      const trans = String(block.transition || '').trim();
+      return [`show ${tag}${pos ? ` at ${pos}` : ''}${trans ? ` with ${trans}` : ''}`];
+    }
+    case 'hide': {
+      const tag = String(block.tag || '').trim();
+      return tag ? [`hide ${tag}`] : [];
+    }
+    case 'music': {
+      const path = String(block.path || '').trim();
+      if (!path) return [];
+      const fadein = String(block.fadein || '').trim();
+      return [`play music ${JSON.stringify(path)}${fadein ? ` fadein ${fadein}` : ''}`];
+    }
+    case 'stop_music': {
+      const fadeout = String(block.fadeout || '').trim();
+      return [`stop music${fadeout ? ` fadeout ${fadeout}` : ''}`];
+    }
+    case 'dialogue': {
+      const speaker = String(block.speaker || '').trim();
+      const text = escapeRenpyString(block.text ?? '');
+      return [speaker ? `${speaker} "${text}"` : `"${text}"`];
+    }
+    case 'menu': {
+      const choices = Array.isArray(block.choices) ? block.choices : [];
+      if (choices.length === 0) return [];
+      const out = ['menu:'];
+      for (const ch of choices) {
+        const label = escapeRenpyString(ch.text || '选项');
+        out.push(`    "${label}":`);
+        if (ch.action === 'jump' && String(ch.target || '').trim()) {
+          out.push(`        jump ${String(ch.target).trim()}`);
+        } else if (ch.action === 'call' && String(ch.target || '').trim()) {
+          out.push(`        call ${String(ch.target).trim()}`);
+        } else if (ch.action === 'return') {
+          out.push('        return');
+        } else if (ch.action === 'say') {
+          out.push(`        "${escapeRenpyString(ch.replyText ?? '')}"`);
+        } else if (Array.isArray(ch.rawLines) && ch.rawLines.length > 0) {
+          for (const rl of ch.rawLines) {
+            out.push(rl ? `        ${rl}` : '');
+          }
+        } else {
+          out.push('        pass');
+        }
+      }
+      return out;
+    }
+    case 'jump': {
+      const target = String(block.target || '').trim();
+      return target ? [`jump ${target}`] : [];
+    }
+    case 'call': {
+      const target = String(block.target || '').trim();
+      return target ? [`call ${target}`] : [];
+    }
+    case 'pause': {
+      const dur = String(block.duration || '').trim();
+      return [`pause${dur ? ` ${dur}` : ''}`];
+    }
+    case 'return':
+      return ['return'];
+    case 'raw': {
+      const code = String(block.code ?? '');
+      return code ? code.split(/\r?\n/) : [];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * 将剧情图序列化为干净规范的 Ren'Py 8 `.rpy` 文本。
+ */
+export function serializeSceneGraphToScript(graph) {
+  const parts = [];
+  const preamble = String(graph?.preamble || '').trimEnd();
+  if (preamble) {
+    parts.push(preamble);
+  }
+  const scenes = Array.isArray(graph?.scenes) ? graph.scenes : [];
+  for (const scene of scenes) {
+    const lines = [`label ${scene.id}${scene.params || ''}:`];
+    const bodyLines = [];
+    const blocks = Array.isArray(scene.blocks) ? scene.blocks : [];
+    for (const block of blocks) {
+      const serialized = serializeBlock(block);
+      if (serialized.length === 0) continue;
+      if (block.type === 'menu' && bodyLines.length > 0 && bodyLines[bodyLines.length - 1] !== '') {
+        bodyLines.push('');
+      }
+      for (const sLine of serialized) {
+        bodyLines.push(sLine ? `    ${sLine}` : '');
+      }
+    }
+    if (bodyLines.length === 0) {
+      lines.push('    pass');
+    } else {
+      lines.push(...bodyLines);
+    }
+    if (Array.isArray(scene.trailingLines) && scene.trailingLines.some((l) => l.trim())) {
+      const trailing = [...scene.trailingLines];
+      while (trailing.length > 0 && trailing[trailing.length - 1].trim() === '') trailing.pop();
+      lines.push('', ...trailing);
+    }
+    parts.push(lines.join('\n'));
+  }
+  return parts.length > 0 ? `${parts.join('\n\n')}\n` : '';
+}
+
+/**
+ * 创建指定类型的默认可视化积木卡片。
+ */
+export function createDefaultBlock(type, defaults = {}) {
+  switch (type) {
+    case 'dialogue':
+      return {
+        id: makeBlockId('dlg'),
+        type: 'dialogue',
+        speaker: defaults.speaker ?? '',
+        text: defaults.text ?? '在这里输入角色对白。',
+      };
+    case 'scene':
+      return {
+        id: makeBlockId('scene'),
+        type: 'scene',
+        tag: defaults.tag || 'black',
+        transition: defaults.transition ?? 'fade',
+      };
+    case 'show':
+      return {
+        id: makeBlockId('show'),
+        type: 'show',
+        tag: defaults.tag || 'character',
+        position: defaults.position || 'center',
+        transition: defaults.transition ?? 'dissolve',
+      };
+    case 'hide':
+      return { id: makeBlockId('hide'), type: 'hide', tag: defaults.tag || 'character' };
+    case 'music':
+      return {
+        id: makeBlockId('music'),
+        type: 'music',
+        path: defaults.path || 'audio/bgm.ogg',
+        fadein: '1.0',
+      };
+    case 'stop_music':
+      return { id: makeBlockId('stop'), type: 'stop_music', fadeout: '1.0' };
+    case 'menu':
+      return {
+        id: makeBlockId('menu'),
+        type: 'menu',
+        choices: [
+          { id: makeBlockId('ch'), text: '选项一', action: 'say', target: '', replyText: '你选择了第一个选项。', rawLines: [] },
+          { id: makeBlockId('ch'), text: '选项二', action: 'return', target: '', replyText: '', rawLines: [] },
+        ],
+      };
+    case 'jump':
+      return { id: makeBlockId('jump'), type: 'jump', target: defaults.target || 'start' };
+    case 'call':
+      return { id: makeBlockId('call'), type: 'call', target: defaults.target || 'start' };
+    case 'pause':
+      return { id: makeBlockId('pause'), type: 'pause', duration: '1.0' };
+    case 'return':
+      return { id: makeBlockId('ret'), type: 'return' };
+    default:
+      return { id: makeBlockId('raw'), type: 'raw', code: defaults.code || '# 自定义 Ren\'Py 语句' };
+  }
+}
+
+/**
+ * 将积木列表模拟为指定积木索引处的 16:9 实时舞台预览状态（复用 computeStagePreviewState）。
+ */
+export function computeStageFromBlocks(blocks, activeIndex, characters = [], assets = null, sceneId = '') {
+  const safeBlocks = Array.isArray(blocks) ? blocks : [];
+  const header = `label ${sceneId || 'preview'}:`;
+  const lines = [header];
+  const limit = Math.max(-1, Math.min(safeBlocks.length - 1, Number(activeIndex)));
+  let targetLine = 1;
+
+  for (let i = 0; i < safeBlocks.length; i += 1) {
+    const serialized = serializeBlock(safeBlocks[i]);
+    if (serialized.length === 0) continue;
+    for (const sLine of serialized) {
+      lines.push(sLine ? `    ${sLine}` : '');
+    }
+    if (i <= limit) {
+      targetLine = lines.length;
+    }
+  }
+  if (limit >= 0 && safeBlocks[limit]?.type === 'menu') {
+    // 指向 `menu:` 行以便 computeStagePreviewState 弹出全部选项按钮
+    let lineCursor = 2;
+    for (let i = 0; i < safeBlocks.length; i += 1) {
+      const serialized = serializeBlock(safeBlocks[i]);
+      if (i === limit) {
+        targetLine = lineCursor;
+        break;
+      }
+      lineCursor += serialized.length;
+    }
+  }
+
+  return computeStagePreviewState(lines.join('\n'), targetLine, characters, assets);
+}
+
+/**
+ * 计算蓝图画布的 BFS 分层自动排版与贝塞尔分支连线路径。
+ */
+export function layoutStudioBlueprint(nodes, edges, savedPositions = null) {
+  const NODE_W = 248;
+  const NODE_H = 148;
+  const GAP_X = 96;
+  const GAP_Y = 44;
+  const PAD = 56;
+
+  const safeNodes = Array.isArray(nodes) ? nodes : [];
+  const safeEdges = Array.isArray(edges) ? edges : [];
+  const nodeMap = new Map(safeNodes.map((n) => [n.id, n]));
+  const outgoing = new Map();
+  for (const e of safeEdges) {
+    if (!nodeMap.has(e.from) || !nodeMap.has(e.to)) continue;
+    if (!outgoing.has(e.from)) outgoing.set(e.from, []);
+    outgoing.get(e.from).push(e.to);
+  }
+
+  const levels = new Map();
+  const entryIds = safeNodes.filter((n) => n.is_entry || n.id === 'start').map((n) => n.id);
+  const queue = entryIds.length > 0 ? [...entryIds] : (safeNodes[0] ? [safeNodes[0].id] : []);
+  for (const id of queue) levels.set(id, 0);
+
+  let head = 0;
+  while (head < queue.length) {
+    const curr = queue[head];
+    head += 1;
+    const currLevel = levels.get(curr) ?? 0;
+    const nexts = outgoing.get(curr) || [];
+    for (const nxt of nexts) {
+      if (!levels.has(nxt)) {
+        levels.set(nxt, currLevel + 1);
+        queue.push(nxt);
+      }
+    }
+  }
+
+  // 未连接到的孤立节点统一排在最右列之后（或底部行），确保清晰可见
+  let maxConnectedLevel = -1;
+  for (const lv of levels.values()) {
+    if (lv > maxConnectedLevel) maxConnectedLevel = lv;
+  }
+  const orphanIds = [];
+  for (const n of safeNodes) {
+    if (!levels.has(n.id)) orphanIds.push(n.id);
+  }
+
+  const columns = new Map();
+  for (const [id, lv] of levels.entries()) {
+    if (!columns.has(lv)) columns.set(lv, []);
+    columns.get(lv).push(id);
+  }
+
+  const positionedNodes = [];
+  const posMap = new Map();
+
+  for (const n of safeNodes) {
+    const manual = savedPositions && savedPositions[n.id];
+    let x = 0;
+    let y = 0;
+    if (manual && Number.isFinite(manual.x) && Number.isFinite(manual.y)) {
+      x = manual.x;
+      y = manual.y;
+    } else if (levels.has(n.id)) {
+      const lv = levels.get(n.id);
+      const col = columns.get(lv) || [n.id];
+      const row = col.indexOf(n.id);
+      x = PAD + lv * (NODE_W + GAP_X);
+      y = PAD + row * (NODE_H + GAP_Y);
+    } else {
+      const oIdx = orphanIds.indexOf(n.id);
+      const colIdx = Math.max(0, maxConnectedLevel + 1) + (oIdx % 2);
+      const rowIdx = Math.floor(oIdx / 2);
+      x = PAD + colIdx * (NODE_W + GAP_X);
+      y = PAD + rowIdx * (NODE_H + GAP_Y);
+    }
+    const item = { ...n, x, y, width: NODE_W, height: NODE_H };
+    positionedNodes.push(item);
+    posMap.set(n.id, item);
+  }
+
+  const laidEdges = [];
+  const pairSeen = new Map();
+  for (const e of safeEdges) {
+    const src = posMap.get(e.from);
+    const dst = posMap.get(e.to);
+    if (!src || !dst) continue;
+    const pk = `${e.from}->${e.to}`;
+    const dupIdx = pairSeen.get(pk) || 0;
+    pairSeen.set(pk, dupIdx + 1);
+
+    const sameBack = dst.x <= src.x;
+    const x1 = sameBack ? src.x + src.width / 2 : src.x + src.width;
+    const y1 = sameBack ? src.y + src.height : src.y + src.height / 2 + dupIdx * 16;
+    const x2 = sameBack ? dst.x + dst.width / 2 : dst.x;
+    const y2 = sameBack ? dst.y + dst.height : dst.y + dst.height / 2 + dupIdx * 16;
+    let d;
+    let lx;
+    let ly;
+    if (sameBack) {
+      const arc = Math.max(56, Math.abs(y2 - y1) * 0.4 + 44 + dupIdx * 24);
+      d = `M ${x1} ${y1} C ${x1} ${y1 + arc}, ${x2} ${y2 + arc}, ${x2} ${y2}`;
+      lx = (x1 + x2) / 2;
+      ly = Math.max(y1, y2) + arc * 0.72;
+    } else {
+      const dx = Math.max(48, (x2 - x1) * 0.5);
+      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      lx = (x1 + x2) / 2;
+      ly = (y1 + y2) / 2 - 8 + dupIdx * 14;
+    }
+    laidEdges.push({ ...e, d, lx, ly, key: `${pk}:${dupIdx}:${e.label || ''}` });
+  }
+
+  let maxX = 800;
+  let maxY = 520;
+  for (const n of positionedNodes) {
+    maxX = Math.max(maxX, n.x + n.width + PAD);
+    maxY = Math.max(maxY, n.y + n.height + PAD);
+  }
+  for (const e of laidEdges) {
+    maxY = Math.max(maxY, e.ly + 48);
+  }
+
+  return { nodes: positionedNodes, edges: laidEdges, width: maxX, height: maxY };
+}
+
+/**
+ * 便捷工具：向场景图追加一个新剧情节点，并可选从来源节点自动连出跳转或分支选项。
+ */
+export function sanitizeLabelId(rawName) {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/[^A-Za-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) return 'new_scene';
+  return /^\d/.test(cleaned) ? `scene_${cleaned}` : cleaned;
+}
+
+export function previewTextForNode(node) {
+  return stripRenpyTextTags(node?.preview_text || '');
+}
+
+export { resolveImageAsset };

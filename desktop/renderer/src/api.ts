@@ -34,6 +34,7 @@ import type {
   StudioAiAssistResponse,
   StudioAiMode,
   StudioAiPlatform,
+  StudioBlueprintResponse,
   StudioCreateScriptResponse,
   StudioDistributePackage,
   StudioDistributeResponse,
@@ -848,6 +849,49 @@ export function launchSdkProject(body?: {
 
 export function getStudioOverview(): Promise<StudioOverview> {
   return request<StudioOverview>('/api/studio/overview');
+}
+
+/** 创作工程自身素材地址（与汉化项目完全隔离）。 */
+export function studioAssetUrl(path: string): string {
+  return apiAssetUrl(`/api/studio/asset?path=${encodeURIComponent(path)}`);
+}
+
+export function openStudioProject(projectPath: string): Promise<StudioOverview> {
+  return request<StudioOverview>('/api/studio/project/open', {
+    method: 'POST',
+    body: JSON.stringify({ project_path: projectPath }),
+  });
+}
+
+export function closeStudioProject(): Promise<StudioOverview> {
+  return request<StudioOverview>('/api/studio/project/close', {
+    method: 'POST',
+  });
+}
+
+export function getStudioBlueprint(): Promise<StudioBlueprintResponse> {
+  return request<StudioBlueprintResponse>('/api/studio/blueprint');
+}
+
+export function playStudioProject(body?: {
+  warp?: string;
+  language?: string;
+  prefer_sdk?: boolean;
+}): Promise<SdkLaunchResponse> {
+  return request<SdkLaunchResponse>('/api/studio/play', {
+    method: 'POST',
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export function lintStudioProject(body?: {
+  prefer_sdk?: boolean;
+  timeout?: number;
+}): Promise<SdkLintResponse> {
+  return request<SdkLintResponse>('/api/studio/lint', {
+    method: 'POST',
+    body: JSON.stringify(body ?? {}),
+  });
 }
 
 export function readStudioScript(path: string): Promise<StudioScriptDetail> {

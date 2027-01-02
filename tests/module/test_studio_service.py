@@ -226,3 +226,49 @@ def test_import_asset_and_list_assets(tmp_path: Path) -> None:
     assert len(assets["images"]) == 1
     assert len(assets["audio"]) == 1
     assert assets["fonts"] == []
+
+
+def test_build_blueprint_extracts_nodes_edges_orphans_and_backgrounds(tmp_path: Path) -> None:
+    game_dir = tmp_path / "BpVN" / "game"
+    (game_dir / "images").mkdir(parents=True)
+    (game_dir / "images" / "bg_hall.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (game_dir / "script.rpy").write_text(
+        'define a = Character("爱丽丝")\n\n'
+        "label start:\n"
+        "    scene bg hall with fade\n"
+        '    a "请选择路线"\n'
+        "    menu:\n"
+        '        "去图书馆":\n'
+        "            jump library\n"
+        '        "回教室":\n'
+        "            call classroom\n\n"
+        "label library:\n"
+        '    a "好安静。"\n'
+        "    return\n\n"
+        "label classroom:\n"
+        '    "回到教室。"\n'
+        "    return\n\n"
+        "label unused_secret:\n"
+        '    "未连接的彩蛋"\n',
+        encoding="utf-8",
+    )
+
+    bp = StudioService.build_blueprint(game_dir)
+    node_map = {n["id"]: n for n in bp["nodes"]}
+    assert set(node_map) == {"start", "library", "classroom", "unused_secret"}
+    assert node_map["start"]["is_entry"] is True
+    assert node_map["start"]["is_orphan"] is False
+    assert node_map["start"]["background_image"] == "images/bg_hall.png"
+    assert node_map["start"]["dialogue_count"] == 1
+    assert node_map["start"]["choice_count"] == 2
+    assert node_map["library"]["has_return"] is True
+    assert node_map["library"]["is_orphan"] is False
+    assert node_map["classroom"]["is_orphan"] is False
+    assert node_map["unused_secret"]["is_orphan"] is True
+
+    edge_pairs = {(e["from"], e["to"], e["kind"], e["label"]) for e in bp["edges"]}
+    assert ("start", "library", "choice", "去图书馆") in edge_pairs
+    assert ("start", "classroom", "call", "回教室") in edge_pairs
+    assert bp["stats"]["orphan_count"] == 1
+    assert bp["stats"]["ending_count"] == 2
+

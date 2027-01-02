@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.jobs import Job
@@ -30,9 +31,31 @@ from module.Renpy.StudioService import (
     StudioConflictError,
     StudioPathError,
     StudioService,
+    resolve_safe_game_path,
 )
+from module.Tool.ErrorRepairer import ErrorRepairer
 
 router = APIRouter(prefix="/api/studio", tags=["studio"])
+
+MAX_RECENT_PROJECTS = 8
+
+
+class StudioOpenProjectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_path: str = Field(min_length=1)
+
+
+class StudioPlayBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    warp: str = ""
+    language: str = ""
+    prefer_sdk: bool = True
+
+
+class StudioLintBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    prefer_sdk: bool = True
+    timeout: float = Field(default=300.0, ge=5.0, le=3600.0)
 
 
 class StudioSaveScriptBody(BaseModel):
@@ -99,7 +122,7 @@ class StudioPrepareTlBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     language: str = Field(default="english", min_length=1, max_length=64)
     use_official: bool = True
-    bind_for_translation: bool = True
+    bind_for_translation: bool = False
 
 
 class StudioDistributeBody(BaseModel):
@@ -111,23 +134,66 @@ class StudioDistributeBody(BaseModel):
     sdk_path: str = ""
 
 
+def _resolve_studio_paths(config: Any) -> RenpyProjectPaths | None:
+    """只读取创作工作台独立的 ``studio_project_path``，绝不串用汉化工程。"""
+    raw = str(getattr(config, "studio_project_path", "") or "").strip()
+    if not raw:
+        return None
+    return RenpyProjectPaths.from_path(raw)
+
+
+def _record_recent_studio_project(config: Any, project_root: str) -> None:
+    norm = str(Path(project_root).expanduser().resolve())
+    existing = list(getattr(config, "studio_recent_projects", None) or [])
+    deduped = [norm]
+    for item in existing:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        try:
+            resolved = str(Path(text).expanduser().resolve())
+        except OSError:
+            resolved = text
+        if resolved != norm and resolved not in deduped:
+            deduped.append(resolved)
+    config.studio_recent_projects = deduped[:MAX_RECENT_PROJECTS]
+
+
+def _recent_projects_payload(config: Any) -> list[dict[str, Any]]:
+    raw_list = list(getattr(config, "studio_recent_projects", None) or [])
+    items: list[dict[str, Any]] = []
+    for raw in raw_list[:MAX_RECENT_PROJECTS]:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        p = Path(text)
+        exists = (p / "game").is_dir()
+        items.append({
+            "project_root": str(p),
+            "name": p.name or text,
+            "exists": exists,
+        })
+    return items
+
+
 def _require_project(request: Request) -> tuple[RenpyProjectPaths, str]:
     with CacheManager.LOCK:
         config = request.app.state.config
-        paths = RenpyProjectPaths.from_config(config)
+        paths = _resolve_studio_paths(config)
         sdk_path = str(getattr(config, "renpy_sdk_path", "") or "").strip()
     if paths is None or not paths.game_dir.is_dir():
-        raise HTTPException(status_code=409, detail="请先新建或打开一个有效的 Ren'Py 工程目录")
+        raise HTTPException(status_code=409, detail="请先在创作工作台新建或打开一个 Ren'Py 游戏工程")
     return paths, sdk_path
 
 
 @router.get("/overview")
 def read_studio_overview(request: Request) -> dict[str, Any]:
-    """返回当前工程的创作工作台总览：脚本树、角色列表、素材清单与 SDK 状态。"""
+    """返回创作工作台独立工程的总览：脚本树、角色列表、素材清单、最近工程与 SDK 状态。"""
     with CacheManager.LOCK:
         config = request.app.state.config
-        paths = RenpyProjectPaths.from_config(config)
+        paths = _resolve_studio_paths(config)
         sdk_path = str(getattr(config, "renpy_sdk_path", "") or "").strip()
+        recent = _recent_projects_payload(config)
 
     sdk_info = RenpySdkService.inspect_sdk(sdk_path)
     if paths is None or not paths.game_dir.is_dir():
@@ -135,6 +201,7 @@ def read_studio_overview(request: Request) -> dict[str, Any]:
             "ok": True,
             "bound": False,
             "project": None,
+            "recent_projects": recent,
             "sdk_path": sdk_path,
             "sdk": sdk_info.as_dict(),
             "runtime": None,
@@ -158,12 +225,103 @@ def read_studio_overview(request: Request) -> dict[str, Any]:
             "language": paths.language,
             "name": paths.project_root.name,
         },
+        "recent_projects": recent,
         "sdk_path": sdk_path,
         "sdk": sdk_info.as_dict(),
         "runtime": runtime.as_dict(),
         "scripts": scripts,
         "characters": characters,
         "assets": assets,
+    }
+
+
+@router.post("/project/open")
+def open_studio_project(request: Request, body: StudioOpenProjectBody) -> dict[str, Any]:
+    """打开一个独立的创作工程目录，不修改汉化模式的当前项目。"""
+    paths = RenpyProjectPaths.from_path(body.project_path)
+    if paths is None or not paths.game_dir.is_dir():
+        raise HTTPException(status_code=400, detail="所选目录不是有效的 Ren'Py 工程（缺少 game/ 子目录）")
+    with CacheManager.LOCK:
+        config = request.app.state.config
+        config.studio_project_path = str(paths.project_root)
+        _record_recent_studio_project(config, str(paths.project_root))
+        config.save()
+    return read_studio_overview(request)
+
+
+@router.post("/project/close")
+def close_studio_project(request: Request) -> dict[str, Any]:
+    """关闭当前创作工程（保留最近工程列表，完全不影响汉化项目）。"""
+    with CacheManager.LOCK:
+        config = request.app.state.config
+        config.studio_project_path = ""
+        config.save()
+    return read_studio_overview(request)
+
+
+@router.get("/asset")
+def read_studio_asset(
+    request: Request,
+    path: str = Query(min_length=1, max_length=600),
+) -> FileResponse:
+    """安全回源创作工程自身 ``game/`` 下的图片/音频/字体素材。"""
+    paths, _ = _require_project(request)
+    try:
+        target, _rel = resolve_safe_game_path(paths.game_dir, path)
+    except StudioPathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="素材文件不存在")
+    return FileResponse(target)
+
+
+@router.get("/blueprint")
+def read_studio_blueprint(request: Request) -> dict[str, Any]:
+    """返回创作工程自身源码的剧情蓝图节点与分支连线。"""
+    paths, _ = _require_project(request)
+    blueprint = StudioService.build_blueprint(paths.game_dir)
+    return {"ok": True, "project_name": paths.project_root.name, **blueprint}
+
+
+@router.post("/play")
+def play_studio_project(request: Request, body: StudioPlayBody) -> dict[str, Any]:
+    """仅针对创作工程自身启动试玩（支持 --warp 跳转到指定节点或行号）。"""
+    paths, sdk_path = _require_project(request)
+    try:
+        return RenpySdkService.launch_project(
+            paths.project_root,
+            sdk_root=sdk_path or None,
+            prefer_sdk=body.prefer_sdk,
+            warp=body.warp or None,
+            language=body.language or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/lint")
+async def lint_studio_project(request: Request, body: StudioLintBody) -> dict[str, Any]:
+    """仅针对创作工程自身执行官方 Ren'Py Lint 语法与资源体检。"""
+    paths, sdk_path = _require_project(request)
+    result = await asyncio.to_thread(
+        RenpySdkService.run_lint,
+        paths.project_root,
+        sdk_root=sdk_path or None,
+        prefer_sdk=body.prefer_sdk,
+        timeout=body.timeout,
+    )
+    parsed = ErrorRepairer().parse_lint_errors(result.output) if result.output else []
+    return {
+        "ok": result.ok,
+        "returncode": result.returncode,
+        "timed_out": result.timed_out,
+        "runtime_source": result.runtime_source,
+        "error": result.error,
+        "output": result.output,
+        "issues": parsed,
+        "issue_count": len(parsed),
     }
 
 
@@ -302,16 +460,11 @@ def create_studio_project(request: Request, body: StudioScaffoldBody) -> dict[st
         if paths is not None:
             with CacheManager.LOCK:
                 config = request.app.state.config
-                ProjectStore.get().apply_resolved(
-                    config,
-                    paths,
-                    mutate=lambda cfg: setattr(cfg, "target_language", resolve_target_language(cfg, paths)),
-                    persist=True,
-                )
-            ensure_output_folder(paths)
+                config.studio_project_path = str(paths.project_root)
+                _record_recent_studio_project(config, str(paths.project_root))
+                config.save()
             bound = True
 
-    invalidate_scan_cache()
     return {**created, "bound": bound}
 
 

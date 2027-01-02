@@ -532,3 +532,195 @@ class StudioService:
         else:
             result["snippet"] = f'define gui.text_font = {json.dumps(rel, ensure_ascii=False)}'
         return result
+
+    @classmethod
+    def build_blueprint(cls, game_dir: str | Path) -> dict[str, Any]:
+        """扫描创作工程源码，生成用于可视化剧情蓝图画布的节点与分支连线。"""
+        root = _ensure_game_dir(game_dir)
+        scripts = cls.list_scripts(root)
+        assets = cls.list_assets(root)
+        images = assets.get("images", [])
+
+        def _match_image(tag: str) -> str:
+            norm = re.sub(r"[\s_-]+", " ", tag.strip().lower())
+            if not norm:
+                return ""
+            for img in images:
+                itag = re.sub(r"[\s_-]+", " ", str(img.get("tag") or "").strip().lower())
+                if itag == norm:
+                    return str(img.get("path") or "")
+            first = norm.split(" ")[0]
+            for img in images:
+                itag = re.sub(r"[\s_-]+", " ", str(img.get("tag") or "").strip().lower())
+                if itag == first or itag.startswith(f"{first} "):
+                    return str(img.get("path") or "")
+            return ""
+
+        re_scene = re.compile(r"^[ \t]*scene[ \t]+(.+?)(?:[ \t]+with\b.*)?[ \t]*:?[ \t]*$")
+        re_jump = re.compile(r"^[ \t]*jump[ \t]+([A-Za-z_][A-Za-z0-9_.]*)\b")
+        re_call = re.compile(r"^[ \t]*call[ \t]+([A-Za-z_][A-Za-z0-9_.]*)\b")
+        re_menu = re.compile(r"^([ \t]*)menu(?:\s+[A-Za-z0-9_]+)?[ \t]*:")
+        re_choice = re.compile(r"""^([ \t]*)["']((?:\\.|[^"'\\])*)["'](?:\s+if\b[^:]*)?[ \t]*:""")
+        re_return = re.compile(r"^[ \t]*return\b")
+        re_say_speaker = re.compile(r"""^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]+"((?:\\.|[^"\\])*)"$""")
+        re_say_narrator = re.compile(r"""^[ \t]*"((?:\\.|[^"\\])*)"$""")
+        non_say = {
+            "label", "jump", "call", "return", "menu", "scene", "show", "hide",
+            "play", "stop", "queue", "pause", "with", "if", "elif", "else",
+            "pass", "define", "default", "init", "python", "screen", "image",
+        }
+
+        nodes: list[dict[str, Any]] = []
+        raw_edges: list[dict[str, Any]] = []
+
+        for script in scripts:
+            rel = script["path"]
+            if script["size"] > MAX_SCRIPT_BYTES:
+                continue
+            full = root / rel
+            try:
+                content = full.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            lines = content.splitlines()
+            label_entries = parse_script_labels(content)
+            for idx, entry in enumerate(label_entries):
+                label_id = entry["id"]
+                start_line = entry["line"]
+                end_line = (
+                    label_entries[idx + 1]["line"] - 1
+                    if idx + 1 < len(label_entries)
+                    else len(lines)
+                )
+                bg_tag = ""
+                bg_image = ""
+                first_text = ""
+                first_speaker = ""
+                dialogue_count = 0
+                choice_count = 0
+                has_return = False
+                menu_indent: int | None = None
+                choice_indent: int | None = None
+                active_choice_label = ""
+                active_choice_indent: int | None = None
+                seen_edge_keys: set[tuple[str, str, str]] = set()
+
+                for line_no in range(start_line + 1, end_line + 1):
+                    raw_line = lines[line_no - 1]
+                    trimmed = raw_line.strip()
+                    if not trimmed or trimmed.startswith("#"):
+                        continue
+                    indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+
+                    if menu_indent is not None and indent <= menu_indent:
+                        menu_indent = None
+                        choice_indent = None
+                        active_choice_label = ""
+                        active_choice_indent = None
+                    elif active_choice_indent is not None and indent <= active_choice_indent:
+                        active_choice_label = ""
+                        active_choice_indent = None
+
+                    if re_menu.match(raw_line):
+                        menu_indent = indent
+                        choice_indent = None
+                        continue
+
+                    if menu_indent is not None:
+                        cm = re_choice.match(raw_line)
+                        if cm:
+                            c_ind = len(cm.group(1))
+                            if choice_indent is None:
+                                choice_indent = c_ind
+                            if c_ind == choice_indent:
+                                active_choice_label = cm.group(2).replace('\\"', '"')
+                                active_choice_indent = c_ind
+                                choice_count += 1
+                                continue
+
+                    sm = re_scene.match(raw_line)
+                    if sm and not bg_tag:
+                        raw_clause = sm.group(1)
+                        bg_tag = re.split(r"\s+(?:at|as|behind|onlayer|zorder|with)\b", raw_clause, maxsplit=1)[0].strip()
+                        bg_image = _match_image(bg_tag)
+                        continue
+
+                    jm = re_jump.match(raw_line)
+                    if jm:
+                        target = jm.group(1)
+                        ek = (label_id, target, active_choice_label)
+                        if ek not in seen_edge_keys:
+                            seen_edge_keys.add(ek)
+                            raw_edges.append({
+                                "from": label_id,
+                                "to": target,
+                                "kind": "choice" if active_choice_label else "jump",
+                                "label": active_choice_label,
+                            })
+                        continue
+
+                    clm = re_call.match(raw_line)
+                    if clm:
+                        target = clm.group(1)
+                        ek = (label_id, target, active_choice_label)
+                        if ek not in seen_edge_keys:
+                            seen_edge_keys.add(ek)
+                            raw_edges.append({
+                                "from": label_id,
+                                "to": target,
+                                "kind": "call",
+                                "label": active_choice_label,
+                            })
+                        continue
+
+                    if re_return.match(raw_line):
+                        has_return = True
+                        continue
+
+                    sp = re_say_speaker.match(raw_line.rstrip())
+                    if sp and sp.group(1).lower() not in non_say:
+                        dialogue_count += 1
+                        if not first_text:
+                            first_speaker = sp.group(1)
+                            first_text = sp.group(2).replace('\\"', '"')
+                        continue
+
+                    ns = re_say_narrator.match(raw_line.rstrip())
+                    if ns:
+                        dialogue_count += 1
+                        if not first_text:
+                            first_text = ns.group(1).replace('\\"', '"')
+
+                nodes.append({
+                    "id": label_id,
+                    "file": rel,
+                    "line": start_line,
+                    "end_line": end_line,
+                    "background_tag": bg_tag,
+                    "background_image": bg_image,
+                    "preview_speaker": first_speaker,
+                    "preview_text": first_text[:80],
+                    "dialogue_count": dialogue_count,
+                    "choice_count": choice_count,
+                    "has_return": has_return,
+                    "is_entry": label_id == "start",
+                    "is_orphan": False,
+                })
+
+        node_ids = {n["id"] for n in nodes}
+        valid_edges = [e for e in raw_edges if e["to"] in node_ids]
+        incoming = {e["to"] for e in valid_edges}
+        for node in nodes:
+            node["is_orphan"] = node["id"] != "start" and node["id"] not in incoming
+
+        return {
+            "nodes": nodes,
+            "edges": valid_edges,
+            "stats": {
+                "node_count": len(nodes),
+                "edge_count": len(valid_edges),
+                "orphan_count": sum(1 for n in nodes if n["is_orphan"]),
+                "ending_count": sum(1 for n in nodes if n["has_return"]),
+            },
+        }
+

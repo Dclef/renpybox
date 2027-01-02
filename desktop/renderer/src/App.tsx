@@ -6,8 +6,8 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Tooltip } from 'antd';
-import { ChevronDown, FileText, Folder, Moon, Sun } from 'lucide-react';
+import { Alert, Segmented, Tooltip } from 'antd';
+import { ChevronDown, Clapperboard, FileText, Folder, Languages, Moon, Sun } from 'lucide-react';
 
 import {
   IconChromeClose,
@@ -175,6 +175,8 @@ function Toasts(props: { toasts: AppState['toasts']; onDismiss: (id: number) => 
 export function App(props: { state: AppState; link: 'connecting' | 'open' | 'closed' }) {
   const { state, link } = props;
   const [active, setActive] = useState<PageKey>('translation');
+  const lastTranslatePageRef = useRef<PageKey>('translation');
+  const [studioProjectName, setStudioProjectName] = useState('');
   const [maximized, setMaximized] = useState(false);
   const [desktopInfo, setDesktopInfo] = useState<DesktopAppInfo | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -189,6 +191,8 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
   const [incomingProjectFile, setIncomingProjectFile] = useState<string | null>(null);
   const closeRequestedRef = useRef<() => void>(() => {});
   const closeInFlight = useRef(false);
+
+  const appMode: 'translate' | 'studio' = active === 'studio' ? 'studio' : 'translate';
 
   const leaveRpyIfNeeded = async (): Promise<boolean> => {
     if (active !== 'rpy-extraction') return true;
@@ -211,6 +215,7 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
     // dirty=false 也必须走同一 RPY guard；失败留在本页
     void (async () => {
       if (!(await leaveRpyIfNeeded())) return;
+      if (page !== 'studio') lastTranslatePageRef.current = page;
       setActive(page);
     })();
   };
@@ -430,7 +435,14 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
       case 'story-blueprint':
         return <StoryBlueprintPage state={state} onNavigate={navigate} />;
       case 'studio':
-        return <StudioPage state={state} onDirtyChange={setDirty} onNavigate={navigate} />;
+        return (
+          <StudioPage
+            state={state}
+            onDirtyChange={setDirty}
+            onNavigate={navigate}
+            onProjectNameChange={setStudioProjectName}
+          />
+        );
       case 'agent':
         return <AgentPage state={state} onOpenPlatforms={() => navigate('platform')} />;
       case 'platform':
@@ -442,39 +454,78 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
 
   return (
     <I18nContext.Provider value={t}>
-    <div className="shell rb-shell">
+    <div className="shell rb-shell" data-mode={appMode}>
       <header className="rb-titlebar">
         <span className="rb-brand">RenpyBox</span>
         {version ? <span className="rb-version">{version}</span> : null}
-        <button
-          type="button"
-          className="workspace-project rb-project"
-          title={projectPath || t('app_project_unbound_hint')}
-          aria-label={`项目设置：${projectName}`}
-          disabled={!state.ready}
-          onClick={() => navigate('project')}
-        >
-          <Folder size={16} strokeWidth={1.75} />
-          <span>{projectName}</span>
-          <ChevronDown size={16} strokeWidth={1.75} />
-        </button>
-        {binding ? (
-          <button
-            type="button"
-            className="rb-project-file"
-            data-missing={binding.exists ? undefined : 'true'}
-            aria-label={`${t('project_file_path')}：${binding.path}`}
-            title={
-              binding.exists
-                ? binding.path
-                : t('project_file_binding_missing').replace('{path}', binding.path)
-            }
-            disabled={!state.ready}
-            onClick={() => navigate('project')}
-          >
-            <FileText size={14} strokeWidth={1.75} />
-            <span>{bindingName}</span>
-          </button>
+        <div className="rb-mode-switch" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+          <Segmented
+            size="small"
+            value={appMode}
+            onChange={(val) => {
+              if (val === 'studio') navigate('studio');
+              else navigate(lastTranslatePageRef.current || 'translation');
+            }}
+            options={[
+              {
+                label: (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Languages size={13} />
+                    <span>{t('app_mode_translate')}</span>
+                  </span>
+                ),
+                value: 'translate',
+              },
+              {
+                label: (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Clapperboard size={13} />
+                    <span>{t('app_mode_studio')}</span>
+                  </span>
+                ),
+                value: 'studio',
+              },
+            ]}
+          />
+        </div>
+        {appMode === 'translate' ? (
+          <>
+            <button
+              type="button"
+              className="workspace-project rb-project"
+              title={projectPath || t('app_project_unbound_hint')}
+              aria-label={`项目设置：${projectName}`}
+              disabled={!state.ready}
+              onClick={() => navigate('project')}
+            >
+              <Folder size={16} strokeWidth={1.75} />
+              <span>{projectName}</span>
+              <ChevronDown size={16} strokeWidth={1.75} />
+            </button>
+            {binding ? (
+              <button
+                type="button"
+                className="rb-project-file"
+                data-missing={binding.exists ? undefined : 'true'}
+                aria-label={`${t('project_file_path')}：${binding.path}`}
+                title={
+                  binding.exists
+                    ? binding.path
+                    : t('project_file_binding_missing').replace('{path}', binding.path)
+                }
+                disabled={!state.ready}
+                onClick={() => navigate('project')}
+              >
+                <FileText size={14} strokeWidth={1.75} />
+                <span>{bindingName}</span>
+              </button>
+            ) : null}
+          </>
+        ) : studioProjectName ? (
+          <span className="rb-studio-project-pill" title={studioProjectName}>
+            <Clapperboard size={13} />
+            <span>{studioProjectName}</span>
+          </span>
         ) : null}
         <span className="rb-titlebar-spacer" />
         <span className="workspace-link rb-link" role="status" aria-label={linkText[link]}>
@@ -494,6 +545,7 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
         </div>
       </header>
 
+      {appMode === 'translate' ? (
       <nav className="sidebar rb-sidebar" aria-label="主导航">
         <div className="sidebar-navigation rb-nav">
           {sections.map((section) => (
@@ -558,6 +610,7 @@ export function App(props: { state: AppState; link: 'connecting' | 'open' | 'clo
           </Tooltip> : null}
         </div>
       </nav>
+      ) : null}
 
       <main className="content rb-content" data-page={active}>
         {link === 'closed' ? <div className="backend-notice rb-notice" role="status">

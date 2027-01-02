@@ -573,10 +573,53 @@ export interface StudioProjectInfo {
   name: string;
 }
 
+export interface StudioRecentProject {
+  project_root: string;
+  name: string;
+  exists: boolean;
+}
+
+export interface StudioBlueprintNode {
+  id: string;
+  file: string;
+  line: number;
+  end_line: number;
+  background_tag: string;
+  background_image: string;
+  preview_speaker: string;
+  preview_text: string;
+  dialogue_count: number;
+  choice_count: number;
+  has_return: boolean;
+  is_entry: boolean;
+  is_orphan: boolean;
+}
+
+export interface StudioBlueprintEdge {
+  from: string;
+  to: string;
+  kind: 'jump' | 'call' | 'choice' | string;
+  label: string;
+}
+
+export interface StudioBlueprintResponse {
+  ok: boolean;
+  project_name: string;
+  nodes: StudioBlueprintNode[];
+  edges: StudioBlueprintEdge[];
+  stats: {
+    node_count: number;
+    edge_count: number;
+    orphan_count: number;
+    ending_count: number;
+  };
+}
+
 export interface StudioOverview {
   ok: boolean;
   bound: boolean;
   project: StudioProjectInfo | null;
+  recent_projects?: StudioRecentProject[];
   sdk_path: string;
   sdk: SdkInfo;
   runtime: ProjectRuntimeInfo | null;

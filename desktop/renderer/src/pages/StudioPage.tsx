@@ -1,7 +1,13 @@
 /**
- * Ren'Py 游戏创作工作台（Phase 1）：
- * 面向原生 Ren'Py 8 工程的三栏创作环境 —— 脚本树与实时 Label 大纲、角色与素材库、
- * 带行号与快速片段插入的剧本编辑器、官方 Lint 诊断定位以及一键试玩（含 --warp 跳转）。
+ * Ren'Py 游戏创作工作台（独立模式 · 蓝图优先 · 可视化积木编剧）：
+ *
+ * 与「汉化模式」彻底隔离 —— 所有读写、素材预览、剧情蓝图、试玩与 Lint 均只操作
+ * `config.studio_project_path`，不会覆盖正在翻译的游戏工程。
+ *
+ * 默认提供两层零代码可视化工作流：
+ * 1. 「剧情蓝图」：全局节点卡片与分支连线画布（支持拖拽排版、新建节点自动连线、双击进入编辑）
+ * 2. 「积木编剧」：角色对白、背景、立绘站位、配乐、玩家选项卡片流 + 右侧 16:9 互动舞台翻页预览
+ * 右上角保留「代码」视图供进阶用户微调底层原生 Ren'Py 8 `.rpy` 脚本。
  */
 
 import {
@@ -25,10 +31,12 @@ import {
   Tooltip,
 } from 'antd';
 import {
+  Blocks,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  Code2,
   Eye,
   FileCode2,
   FilePlus2,
@@ -36,6 +44,7 @@ import {
   FolderPlus,
   GitBranch,
   Image as ImageIcon,
+  LogOut,
   MessageSquareText,
   Music,
   Package,
@@ -54,9 +63,19 @@ import {
 } from 'lucide-react';
 
 import * as api from '../api';
-import { ApiError, blueprintAssetUrl } from '../api';
+import { ApiError, studioAssetUrl } from '../api';
 import { useT, type TextKey } from '../i18n';
 import type { PageKey } from '../nav';
+import {
+  computeStageFromBlocks,
+  createDefaultBlock,
+  makeBlockId,
+  parseScriptToSceneGraph,
+  serializeSceneGraphToScript,
+  type StudioBlock,
+  type StudioMenuChoice,
+  type StudioSceneGraph,
+} from '../studioBlocks.mjs';
 import {
   buildSnippet,
   computeStagePreviewState,
@@ -74,13 +93,18 @@ import type {
   SdkLintResponse,
   StudioAiMode,
   StudioAssetItem,
+  StudioBlueprintNode,
+  StudioBlueprintResponse,
   StudioCharacter,
   StudioOverview,
 } from '../types';
 import type { AppState } from '../useAppState';
 import { StagePreviewPanel } from './studio/StagePreviewPanel';
+import { StudioBlockEditor } from './studio/StudioBlockEditor';
+import { StudioBlueprintCanvas } from './studio/StudioBlueprintCanvas';
 import { StudioAiModal, StudioExportModal } from './studio/StudioModals';
 
+type ViewMode = 'blueprint' | 'blocks' | 'code';
 type LeftTab = 'scripts' | 'characters' | 'assets';
 type AssetCategory = 'images' | 'audio' | 'fonts';
 type ScriptTemplate = 'chapter' | 'characters' | 'blank';
@@ -110,22 +134,28 @@ export function StudioPage(props: {
   state: AppState;
   onDirtyChange?: (dirty: boolean) => void;
   onNavigate?: (page: PageKey) => void;
+  onProjectNameChange?: (name: string) => void;
 }) {
-  const { state, onDirtyChange, onNavigate } = props;
+  const { state, onDirtyChange, onNavigate, onProjectNameChange } = props;
   const t = useT();
   const tf = useCallback(
     (key: TextKey, vars: Record<string, string | number>) => formatMessage(t(key), vars),
     [t],
   );
+  const { pushToast, reloadSettings } = state;
 
-  // 总览数据
+  // 独立工程总览与蓝图状态
   const [overview, setOverview] = useState<StudioOverview | null>(null);
+  const [blueprint, setBlueprint] = useState<StudioBlueprintResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>('blueprint');
   const [leftTab, setLeftTab] = useState<LeftTab>('scripts');
   const [assetCategory, setAssetCategory] = useState<AssetCategory>('images');
 
-  // 编辑器状态
+  // 编辑器 & 双向同步积木状态
   const [selectedPath, setSelectedPath] = useState('');
+  const [selectedSceneId, setSelectedSceneId] = useState('');
+  const [activeBlockIndex, setActiveBlockIndex] = useState(0);
   const [scriptContent, setScriptContent] = useState('');
   const [savedContent, setSavedContent] = useState('');
   const [scriptMtime, setScriptMtime] = useState<number | null>(null);
@@ -137,63 +167,22 @@ export function StudioPage(props: {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const pendingJumpLineRef = useRef<number | null>(null);
+  const pendingSceneIdRef = useRef<string | null>(null);
   const selectedPathRef = useRef(selectedPath);
   selectedPathRef.current = selectedPath;
   const scriptContentRef = useRef(scriptContent);
   scriptContentRef.current = scriptContent;
-  const { pushToast, reloadProject, reloadSettings, setProjectPath, subscribe } = state;
 
-  // Lint & 试玩状态
+  // 试玩 & Lint
   const [launching, setLaunching] = useState(false);
   const [lintRunning, setLintRunning] = useState(false);
   const [lintResult, setLintResult] = useState<SdkLintResponse | null>(null);
   const [lintExpanded, setLintExpanded] = useState(true);
   const [showRawLint, setShowRawLint] = useState(false);
 
-  // 新建工程弹窗
-  const [scaffoldOpen, setScaffoldOpen] = useState(false);
-  const [scaffoldDir, setScaffoldDir] = useState('');
-  const [scaffoldTitle, setScaffoldTitle] = useState('');
-  const [scaffoldRes, setScaffoldRes] = useState('1920x1080');
-  const [scaffoldLang, setScaffoldLang] = useState('chinese');
-  const [scaffoldAccent, setScaffoldAccent] = useState('#6ea8fe');
-  const [scaffoldBusy, setScaffoldBusy] = useState(false);
-
-  // SDK 配置弹窗
-  const [sdkModalOpen, setSdkModalOpen] = useState(false);
-  const [sdkInput, setSdkInput] = useState('');
-  const [sdkBusy, setSdkBusy] = useState(false);
-
-  // 新建脚本弹窗
-  const [newScriptOpen, setNewScriptOpen] = useState(false);
-  const [newScriptPath, setNewScriptPath] = useState('');
-  const [newScriptTemplate, setNewScriptTemplate] = useState<ScriptTemplate>('chapter');
-  const [newScriptLabel, setNewScriptLabel] = useState('');
-  const [newScriptBusy, setNewScriptBusy] = useState(false);
-
-  // 新增角色弹窗
-  const [charModalOpen, setCharModalOpen] = useState(false);
-  const [charVar, setCharVar] = useState('');
-  const [charName, setCharName] = useState('');
-  const [charColor, setCharColor] = useState('#6ea8fe');
-  const [charImage, setCharImage] = useState('');
-  const [charBusy, setCharBusy] = useState(false);
-
-  // 导入素材弹窗
-  const [assetModalOpen, setAssetModalOpen] = useState(false);
-  const [assetSource, setAssetSource] = useState('');
-  const [assetTargetName, setAssetTargetName] = useState('');
-  const [assetOverwrite, setAssetOverwrite] = useState(false);
-  const [assetBusy, setAssetBusy] = useState(false);
-
-  // 确认弹窗（切文件丢弃改动 / 删除脚本）
-  const [pendingSwitch, setPendingSwitch] = useState<{ path: string; line?: number } | null>(null);
-  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-
-  // Phase 2：实时舞台预览、AI 编剧与多语言/打包弹窗
+  // 右侧舞台预览、AI 与多语言/打包弹窗
   const [showStage, setShowStage] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1180 : true,
+    typeof window !== 'undefined' ? window.innerWidth >= 1120 : true,
   );
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiInitialMode, setAiInitialMode] = useState<StudioAiMode>('continue');
@@ -203,6 +192,51 @@ export function StudioPage(props: {
     end: 0,
   });
 
+  // 弹窗：新建工程 / 手动打开工程 / SDK / 新建脚本 / 新增角色 / 导入素材 / 确认弹窗
+  const [scaffoldOpen, setScaffoldOpen] = useState(false);
+  const [scaffoldDir, setScaffoldDir] = useState('');
+  const [scaffoldTitle, setScaffoldTitle] = useState('');
+  const [scaffoldRes, setScaffoldRes] = useState('1920x1080');
+  const [scaffoldLang, setScaffoldLang] = useState('chinese');
+  const [scaffoldAccent, setScaffoldAccent] = useState('#6ea8fe');
+  const [scaffoldBusy, setScaffoldBusy] = useState(false);
+
+  const [openProjectModal, setOpenProjectModal] = useState(false);
+  const [openProjectInput, setOpenProjectInput] = useState('');
+  const [openProjectBusy, setOpenProjectBusy] = useState(false);
+
+  const [sdkModalOpen, setSdkModalOpen] = useState(false);
+  const [sdkInput, setSdkInput] = useState('');
+  const [sdkBusy, setSdkBusy] = useState(false);
+
+  const [newScriptOpen, setNewScriptOpen] = useState(false);
+  const [newScriptPath, setNewScriptPath] = useState('');
+  const [newScriptTemplate, setNewScriptTemplate] = useState<ScriptTemplate>('chapter');
+  const [newScriptLabel, setNewScriptLabel] = useState('');
+  const [newScriptBusy, setNewScriptBusy] = useState(false);
+
+  const [charModalOpen, setCharModalOpen] = useState(false);
+  const [charVar, setCharVar] = useState('');
+  const [charName, setCharName] = useState('');
+  const [charColor, setCharColor] = useState('#6ea8fe');
+  const [charImage, setCharImage] = useState('');
+  const [charBusy, setCharBusy] = useState(false);
+
+  const [assetModalOpen, setAssetModalOpen] = useState(false);
+  const [assetSource, setAssetSource] = useState('');
+  const [assetTargetName, setAssetTargetName] = useState('');
+  const [assetOverwrite, setAssetOverwrite] = useState(false);
+  const [assetBusy, setAssetBusy] = useState(false);
+
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    path: string;
+    line?: number;
+    sceneId?: string;
+    targetView?: ViewMode;
+  } | null>(null);
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
   const isDirty = Boolean(selectedPath) && scriptContent !== savedContent;
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -210,6 +244,24 @@ export function StudioPage(props: {
       onDirtyChange?.(false);
     };
   }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    const name = overview?.bound && overview.project ? overview.project.name : '';
+    onProjectNameChange?.(name);
+    return () => {
+      onProjectNameChange?.('');
+    };
+  }, [onProjectNameChange, overview?.bound, overview?.project]);
+
+  // 解析当前脚本为场景图（供「积木编剧」双向同步）
+  const sceneGraph: StudioSceneGraph = useMemo(
+    () => parseScriptToSceneGraph(scriptContent),
+    [scriptContent],
+  );
+  const activeScene = useMemo(() => {
+    if (sceneGraph.scenes.length === 0) return null;
+    return sceneGraph.scenes.find((s) => s.id === selectedSceneId) ?? sceneGraph.scenes[0];
+  }, [sceneGraph.scenes, selectedSceneId]);
 
   const liveLabels = useMemo(() => parseLabelsFromText(scriptContent), [scriptContent]);
   const activeLabel = useMemo(
@@ -226,10 +278,36 @@ export function StudioPage(props: {
     if (end <= start) return '';
     return scriptContent.slice(start, end);
   }, [scriptContent, selectionRange]);
-  const stagePreview = useMemo(
-    () => computeStagePreviewState(scriptContent, cursorLine, overview?.characters ?? [], overview?.assets ?? null),
-    [scriptContent, cursorLine, overview?.characters, overview?.assets],
-  );
+
+  const allNodeIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of blueprint?.nodes ?? []) set.add(n.id);
+    for (const s of sceneGraph.scenes) set.add(s.id);
+    return Array.from(set);
+  }, [blueprint?.nodes, sceneGraph.scenes]);
+
+  // 右侧 16:9 舞台预览：积木模式下跟随点击/翻页的积木卡片，代码模式下跟随光标行
+  const stagePreview = useMemo(() => {
+    if (viewMode === 'blocks' && activeScene) {
+      const clampedIdx = activeScene.blocks.length === 0
+        ? -1
+        : Math.max(0, Math.min(activeScene.blocks.length - 1, activeBlockIndex));
+      return computeStageFromBlocks(
+        activeScene.blocks,
+        clampedIdx,
+        overview?.characters ?? [],
+        overview?.assets ?? null,
+        activeScene.id,
+      );
+    }
+    return computeStagePreviewState(
+      scriptContent,
+      cursorLine,
+      overview?.characters ?? [],
+      overview?.assets ?? null,
+    );
+  }, [activeBlockIndex, activeScene, cursorLine, overview?.assets, overview?.characters, scriptContent, viewMode]);
+
   const defaultSpriteTag = useMemo(() => {
     const charImg = overview?.characters?.find((c) => c.image)?.image;
     if (charImg) return charImg;
@@ -255,83 +333,129 @@ export function StudioPage(props: {
     });
   }, []);
 
-  const loadScript = useCallback(async (relPath: string, jumpLine?: number) => {
+  const refreshBlueprint = useCallback(async () => {
+    try {
+      const bp = await api.getStudioBlueprint();
+      setBlueprint(bp);
+      setSelectedSceneId((prev) => {
+        if (prev && bp.nodes.some((n) => n.id === prev)) return prev;
+        return bp.nodes[0]?.id ?? '';
+      });
+    } catch {
+      // 未绑定时忽略
+    }
+  }, []);
+
+  const loadScript = useCallback(async (relPath: string, options?: { line?: number; sceneId?: string }) => {
     setScriptLoading(true);
     setConflictDetail('');
-    if (jumpLine) pendingJumpLineRef.current = jumpLine;
+    if (options?.line) pendingJumpLineRef.current = options.line;
+    if (options?.sceneId) pendingSceneIdRef.current = options.sceneId;
     try {
       const detail = await api.readStudioScript(relPath);
       setSelectedPath(detail.path);
       setScriptContent(detail.content);
       setSavedContent(detail.content);
       setScriptMtime(detail.mtime);
+      const parsed = parseScriptToSceneGraph(detail.content);
+      const wantedScene = pendingSceneIdRef.current;
+      pendingSceneIdRef.current = null;
+      if (wantedScene && parsed.scenes.some((s) => s.id === wantedScene)) {
+        setSelectedSceneId(wantedScene);
+        setActiveBlockIndex(0);
+      } else if (parsed.scenes.length > 0) {
+        setSelectedSceneId(parsed.scenes[0].id);
+        setActiveBlockIndex(0);
+      }
       const targetLine = pendingJumpLineRef.current ?? 1;
       pendingJumpLineRef.current = null;
       jumpToLine(targetLine, detail.content);
     } catch (err) {
       pendingJumpLineRef.current = null;
+      pendingSceneIdRef.current = null;
       pushToast('error', String(err instanceof Error ? err.message : err));
     } finally {
       setScriptLoading(false);
     }
   }, [jumpToLine, pushToast]);
 
-  const loadOverview = useCallback(async (options?: { selectScript?: string; silent?: boolean }) => {
+  const applyOverview = useCallback(async (data: StudioOverview, options?: { selectScript?: string; selectScene?: string }) => {
+    setOverview(data);
+    setSdkInput(data.sdk_path || data.sdk.sdk_root || '');
+    if (!data.bound) {
+      setBlueprint(null);
+      setSelectedPath('');
+      setSelectedSceneId('');
+      setScriptContent('');
+      setSavedContent('');
+      setScriptMtime(null);
+      setConflictDetail('');
+      return;
+    }
+    const scripts = data.scripts;
+    const preferred = options?.selectScript ?? selectedPathRef.current;
+    const stillExists = preferred && scripts.some((item) => item.path === preferred);
+    const bpPromise = api.getStudioBlueprint().catch(() => null);
+
+    if (options?.selectScript && stillExists) {
+      await loadScript(options.selectScript, { sceneId: options.selectScene });
+    } else if (!stillExists && scripts.length > 0) {
+      await loadScript(scripts[0].path, { sceneId: options?.selectScene });
+    } else if (scripts.length === 0) {
+      setSelectedPath('');
+      setSelectedSceneId('');
+      setScriptContent('');
+      setSavedContent('');
+      setScriptMtime(null);
+    }
+
+    const bp = await bpPromise;
+    if (bp) {
+      setBlueprint(bp);
+      if (options?.selectScene) {
+        setSelectedSceneId(options.selectScene);
+      } else {
+        setSelectedSceneId((prev) => (prev && bp.nodes.some((n) => n.id === prev) ? prev : bp.nodes[0]?.id ?? ''));
+      }
+    }
+  }, [loadScript]);
+
+  const loadOverview = useCallback(async (options?: { selectScript?: string; selectScene?: string; silent?: boolean }) => {
     if (!options?.silent) setLoading(true);
     try {
       const data = await api.getStudioOverview();
-      setOverview(data);
-      setSdkInput(data.sdk_path || data.sdk.sdk_root || '');
-      if (!data.bound) {
-        setSelectedPath('');
-        setScriptContent('');
-        setSavedContent('');
-        setScriptMtime(null);
-        setConflictDetail('');
-        return;
-      }
-      const scripts = data.scripts;
-      const preferred = options?.selectScript ?? selectedPathRef.current;
-      const stillExists = preferred && scripts.some((item) => item.path === preferred);
-      if (options?.selectScript && stillExists) {
-        await loadScript(options.selectScript);
-      } else if (!stillExists && scripts.length > 0) {
-        await loadScript(scripts[0].path);
-      } else if (scripts.length === 0) {
-        setSelectedPath('');
-        setScriptContent('');
-        setSavedContent('');
-        setScriptMtime(null);
-      }
+      await applyOverview(data, options);
     } catch (err) {
       pushToast('error', String(err instanceof Error ? err.message : err));
     } finally {
       if (!options?.silent) setLoading(false);
     }
-  }, [loadScript, pushToast]);
+  }, [applyOverview, pushToast]);
 
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview, state.project?.renpy_project_path]);
+  }, [loadOverview]);
 
-  useEffect(() => {
-    return subscribe((event) => {
-      if (event.event === 'PROJECT_CHANGED') {
-        void loadOverview({ silent: true });
-      }
-    });
-  }, [loadOverview, subscribe]);
-
-  const requestOpenScript = useCallback((relPath: string, line?: number) => {
+  const requestOpenScript = useCallback((
+    relPath: string,
+    options?: { line?: number; sceneId?: string; targetView?: ViewMode },
+  ) => {
     if (relPath === selectedPath) {
-      if (line) jumpToLine(line);
+      if (options?.sceneId) {
+        setSelectedSceneId(options.sceneId);
+        setActiveBlockIndex(0);
+      }
+      if (options?.line) jumpToLine(options.line);
+      if (options?.targetView) setViewMode(options.targetView);
       return;
     }
     if (isDirty) {
-      setPendingSwitch({ path: relPath, line });
+      setPendingSwitch({ path: relPath, ...options });
       return;
     }
-    void loadScript(relPath, line);
+    void loadScript(relPath, options).then(() => {
+      if (options?.targetView) setViewMode(options.targetView);
+    });
   }, [isDirty, jumpToLine, loadScript, selectedPath]);
 
   const handleSaveScript = useCallback(async (forceOverwrite = false): Promise<boolean> => {
@@ -347,9 +471,12 @@ export function StudioPage(props: {
       setSavedContent(scriptContent);
       setScriptMtime(saved.mtime);
       pushToast('success', tf('studio_saved', { path: saved.path }));
-      // 同步刷新左侧脚本大纲与角色列表（静默）
-      const nextOverview = await api.getStudioOverview();
+      const [nextOverview, nextBp] = await Promise.all([
+        api.getStudioOverview(),
+        api.getStudioBlueprint().catch(() => null),
+      ]);
       setOverview(nextOverview);
+      if (nextBp) setBlueprint(nextBp);
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -363,8 +490,150 @@ export function StudioPage(props: {
     }
   }, [pushToast, scriptContent, scriptMtime, selectedPath, t, tf]);
 
+  // Ctrl+S 全局保存（可视化积木与代码模式通用）
+  useEffect(() => {
+    const onGlobalSave = (event: globalThis.KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        if (!selectedPath || !isDirty || savingScript) return;
+        event.preventDefault();
+        void handleSaveScript(false);
+      }
+    };
+    window.addEventListener('keydown', onGlobalSave);
+    return () => window.removeEventListener('keydown', onGlobalSave);
+  }, [handleSaveScript, isDirty, savingScript, selectedPath]);
+
+  // ---------- 积木编辑器 ↔ 脚本双向同步 ----------
+  const handleChangeSceneBlocks = useCallback((nextBlocks: StudioBlock[], nextActiveIndex?: number) => {
+    if (!activeScene) return;
+    const updatedGraph: StudioSceneGraph = {
+      ...sceneGraph,
+      scenes: sceneGraph.scenes.map((scene) =>
+        scene.id === activeScene.id ? { ...scene, blocks: nextBlocks } : scene,
+      ),
+    };
+    setScriptContent(serializeSceneGraphToScript(updatedGraph));
+    if (typeof nextActiveIndex === 'number') {
+      setActiveBlockIndex(Math.max(0, Math.min(nextBlocks.length - 1, nextActiveIndex)));
+    }
+  }, [activeScene, sceneGraph]);
+
+  const appendBlockToActiveScene = useCallback((block: StudioBlock) => {
+    if (!activeScene) return;
+    const insertAt = activeScene.blocks.length === 0
+      ? 0
+      : Math.min(activeScene.blocks.length, Math.max(0, activeBlockIndex + 1));
+    const nextBlocks = [...activeScene.blocks];
+    nextBlocks.splice(insertAt, 0, block);
+    handleChangeSceneBlocks(nextBlocks, insertAt);
+  }, [activeBlockIndex, activeScene, handleChangeSceneBlocks]);
+
+  // ---------- 蓝图画布交互：新建节点并可选自动连线 ----------
+  const handleCreateBlueprintNode = async (opts: {
+    nodeId: string;
+    filePath: string;
+    connectFrom: string;
+    connectKind: 'jump' | 'choice';
+    choiceText: string;
+  }) => {
+    const cleanTargetFile = opts.filePath || selectedPath || 'script.rpy';
+    // 先保存当前未保存修改，防止跨文件连线丢失
+    if (isDirty) {
+      const ok = await handleSaveScript(false);
+      if (!ok) return;
+    }
+
+    try {
+      // 1. 如需连线，先更新来源节点所在文件
+      if (opts.connectFrom) {
+        const srcNode = blueprint?.nodes.find((n) => n.id === opts.connectFrom);
+        const srcFile = srcNode?.file || cleanTargetFile;
+        const srcDetail = srcFile === selectedPath
+          ? { content: scriptContent, mtime: scriptMtime }
+          : await api.readStudioScript(srcFile);
+        const srcGraph = parseScriptToSceneGraph(srcDetail.content);
+        const targetScene = srcGraph.scenes.find((s) => s.id === opts.connectFrom);
+        if (targetScene) {
+          const nextBlocks = [...targetScene.blocks];
+          if (opts.connectKind === 'jump') {
+            nextBlocks.push(createDefaultBlock('jump', { target: opts.nodeId }));
+          } else {
+            const newChoice: StudioMenuChoice = {
+              id: makeBlockId('ch'),
+              text: opts.choiceText || opts.nodeId,
+              action: 'jump',
+              target: opts.nodeId,
+              replyText: '',
+              rawLines: [],
+            };
+            const lastMenuIdx = [...nextBlocks].reverse().findIndex((b) => b.type === 'menu');
+            if (lastMenuIdx !== -1) {
+              const realIdx = nextBlocks.length - 1 - lastMenuIdx;
+              const existingMenu = nextBlocks[realIdx];
+              if (existingMenu.type === 'menu') {
+                nextBlocks[realIdx] = { ...existingMenu, choices: [...existingMenu.choices, newChoice] };
+              }
+            } else {
+              nextBlocks.push({ id: makeBlockId('menu'), type: 'menu', choices: [newChoice] });
+            }
+          }
+          const updatedSrc = serializeSceneGraphToScript({
+            ...srcGraph,
+            scenes: srcGraph.scenes.map((s) =>
+              s.id === opts.connectFrom ? { ...s, blocks: nextBlocks } : s,
+            ),
+          });
+          await api.saveStudioScript({ path: srcFile, content: updatedSrc, expected_mtime: null });
+        }
+      }
+
+      // 2. 在目标文件追加新节点 label
+      const dstDetail = await api.readStudioScript(cleanTargetFile);
+      const dstGraph = parseScriptToSceneGraph(dstDetail.content);
+      if (dstGraph.scenes.some((s) => s.id === opts.nodeId)) {
+        pushToast('warning', `节点 ${opts.nodeId} 已存在于 game/${cleanTargetFile}`);
+        return;
+      }
+      const newScene = {
+        id: opts.nodeId,
+        params: '',
+        line: 1,
+        blocks: [
+          createDefaultBlock('dialogue', {
+            speaker: overview?.characters?.[0]?.var || '',
+            text: `这里是「${opts.nodeId}」的新剧情。`,
+          }),
+          createDefaultBlock('return'),
+        ],
+        trailingLines: [],
+      };
+      const updatedDst = serializeSceneGraphToScript({
+        ...dstGraph,
+        scenes: [...dstGraph.scenes, newScene],
+      });
+      await api.saveStudioScript({ path: cleanTargetFile, content: updatedDst, expected_mtime: null });
+
+      pushToast('success', tf('studio_bp_node_created', { id: opts.nodeId }));
+      await loadOverview({ selectScript: cleanTargetFile, selectScene: opts.nodeId, silent: true });
+    } catch (err) {
+      pushToast('error', String(err instanceof Error ? err.message : err));
+    }
+  };
+
+  // ---------- 代码编辑器插入 / 快捷键 ----------
   const insertSnippetIntoEditor = useCallback((snippet: string) => {
     if (!selectedPath || !snippet) return;
+    if (viewMode === 'blocks' && activeScene) {
+      const parsed = parseScriptToSceneGraph(`label ${activeScene.id}:\n${snippet.split('\n').map((l) => `    ${l}`).join('\n')}\n`);
+      const parsedBlocks = parsed.scenes[0]?.blocks ?? [];
+      if (parsedBlocks.length > 0) {
+        const insertAt = activeScene.blocks.length === 0 ? 0 : Math.min(activeScene.blocks.length, activeBlockIndex + 1);
+        const nextBlocks = [...activeScene.blocks];
+        nextBlocks.splice(insertAt, 0, ...parsedBlocks);
+        handleChangeSceneBlocks(nextBlocks, insertAt + parsedBlocks.length - 1);
+      }
+      return;
+    }
     const el = textareaRef.current;
     const start = el ? el.selectionStart : scriptContent.length;
     const end = el ? el.selectionEnd : scriptContent.length;
@@ -376,7 +645,7 @@ export function StudioPage(props: {
       textareaRef.current.focus();
       textareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
     });
-  }, [scriptContent, selectedPath]);
+  }, [activeBlockIndex, activeScene, handleChangeSceneBlocks, scriptContent, selectedPath, viewMode]);
 
   const handleInsertKind = useCallback((kind: StudioSnippetKind, opts?: StudioSnippetOptions) => {
     const speaker = kind === 'dialogue'
@@ -386,12 +655,23 @@ export function StudioPage(props: {
     insertSnippetIntoEditor(snippet);
   }, [insertSnippetIntoEditor, overview?.characters]);
 
-  const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-      event.preventDefault();
-      if (!savingScript) void handleSaveScript(false);
+  const handleQuickStagePosition = (position: 'left' | 'center' | 'right', spriteTag: string) => {
+    if (viewMode === 'blocks' && activeScene) {
+      const current = activeScene.blocks[activeBlockIndex];
+      if (current && current.type === 'show') {
+        const next = activeScene.blocks.map((b, i) =>
+          i === activeBlockIndex ? { ...b, position } : b,
+        );
+        handleChangeSceneBlocks(next, activeBlockIndex);
+        return;
+      }
+      appendBlockToActiveScene(createDefaultBlock('show', { tag: spriteTag, position }));
       return;
     }
+    insertSnippetIntoEditor(`show ${spriteTag} at ${position}`);
+  };
+
+  const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Tab') {
       event.preventDefault();
       const el = event.currentTarget;
@@ -420,7 +700,7 @@ export function StudioPage(props: {
 
   const openAiModal = (mode: StudioAiMode) => {
     const el = textareaRef.current;
-    if (el) {
+    if (el && viewMode === 'code') {
       setSelectionRange({ start: el.selectionStart, end: el.selectionEnd });
       setCursorLine(lineNumberAtOffset(el.value, el.selectionStart));
     }
@@ -431,7 +711,7 @@ export function StudioPage(props: {
   const handleApplyReplaceSelection = (code: string) => {
     if (!code) return;
     const { start, end } = selectionRange;
-    if (end > start) {
+    if (end > start && viewMode === 'code') {
       const next = `${scriptContent.slice(0, start)}${code}${scriptContent.slice(end)}`;
       setScriptContent(next);
       const caret = start + code.length;
@@ -454,7 +734,7 @@ export function StudioPage(props: {
     setSelectionRange({ start: 0, end: 0 });
   };
 
-  // ---------- 启动试玩 / 跳转试玩 / Lint ----------
+  // ---------- 试玩 / Lint（严格针对创作工程自身） ----------
   const ensureSavedBeforeRun = useCallback(async (): Promise<boolean> => {
     if (!isDirty) return true;
     return handleSaveScript(false);
@@ -464,10 +744,7 @@ export function StudioPage(props: {
     if (!(await ensureSavedBeforeRun())) return;
     setLaunching(true);
     try {
-      const res = await api.launchSdkProject({
-        prefer_sdk: true,
-        warp: warpTarget || '',
-      });
+      const res = await api.playStudioProject({ prefer_sdk: true, warp: warpTarget || '' });
       pushToast('success', tf('studio_play_launched', { pid: res.pid }));
     } catch (err) {
       pushToast('error', String(err instanceof Error ? err.message : err));
@@ -483,7 +760,7 @@ export function StudioPage(props: {
     if (!(await ensureSavedBeforeRun())) return;
     setLintRunning(true);
     try {
-      const res = await api.runSdkLint({ prefer_sdk: false });
+      const res = await api.lintStudioProject({ prefer_sdk: true });
       setLintResult(res);
       setLintExpanded(true);
       setShowRawLint(false);
@@ -501,15 +778,40 @@ export function StudioPage(props: {
     }
   };
 
-  // ---------- 打开已有工程 / 新建工程 ----------
-  const handleOpenExistingProject = async () => {
+  // ---------- 独立工程开关 / 新建（零污染汉化项目） ----------
+  const handleOpenProjectPath = async (folder: string) => {
+    const clean = folder.trim();
+    if (!clean) return;
+    setOpenProjectBusy(true);
+    try {
+      const next = await api.openStudioProject(clean);
+      setOpenProjectModal(false);
+      setOpenProjectInput('');
+      setViewMode('blueprint');
+      await applyOverview(next);
+    } catch (err) {
+      pushToast('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      setOpenProjectBusy(false);
+    }
+  };
+
+  const handlePickExistingProject = async () => {
     if (window.renpy?.pickFolder) {
       const folder = await window.renpy.pickFolder();
       if (!folder) return;
-      await setProjectPath(folder);
-      await loadOverview();
+      await handleOpenProjectPath(folder);
     } else {
-      onNavigate?.('project');
+      setOpenProjectModal(true);
+    }
+  };
+
+  const handleCloseProject = async () => {
+    try {
+      const next = await api.closeStudioProject();
+      await applyOverview(next);
+    } catch (err) {
+      pushToast('error', String(err instanceof Error ? err.message : err));
     }
   };
 
@@ -532,9 +834,9 @@ export function StudioPage(props: {
       setScaffoldOpen(false);
       setScaffoldDir('');
       setScaffoldTitle('');
+      setViewMode('blueprint');
       pushToast('success', tf('studio_scaffold_created', { title }));
-      await reloadProject();
-      await loadOverview({ selectScript: 'script.rpy' });
+      await loadOverview({ selectScript: 'script.rpy', selectScene: 'start' });
     } catch (err) {
       pushToast('error', String(err instanceof Error ? err.message : err));
     } finally {
@@ -542,7 +844,7 @@ export function StudioPage(props: {
     }
   };
 
-  // ---------- SDK 检测与保存 ----------
+  // ---------- SDK ----------
   const handleAutoDetectSdk = async () => {
     setSdkBusy(true);
     try {
@@ -582,7 +884,7 @@ export function StudioPage(props: {
     }
   };
 
-  // ---------- 脚本增删 ----------
+  // ---------- 脚本 / 角色 / 素材 ----------
   const handleCreateScript = async () => {
     const path = newScriptPath.trim();
     if (!path) return;
@@ -626,7 +928,6 @@ export function StudioPage(props: {
     }
   };
 
-  // ---------- 角色维护 ----------
   const handleSaveCharacter = async () => {
     if (!charVar.trim() || !charName.trim()) return;
     setCharBusy(true);
@@ -656,7 +957,6 @@ export function StudioPage(props: {
     }
   };
 
-  // ---------- 素材导入 ----------
   const handleImportAsset = async () => {
     if (!assetSource.trim()) return;
     setAssetBusy(true);
@@ -681,13 +981,23 @@ export function StudioPage(props: {
   };
 
   const handleClickAsset = (item: StudioAssetItem, category: AssetCategory) => {
+    if (viewMode === 'blocks' && activeScene) {
+      if (category === 'images') {
+        const tag = item.tag || item.name.replace(/\.[^.]+$/, '');
+        appendBlockToActiveScene(
+          tag.startsWith('bg')
+            ? createDefaultBlock('scene', { tag })
+            : createDefaultBlock('show', { tag, position: 'center' }),
+        );
+      } else if (category === 'audio') {
+        appendBlockToActiveScene(createDefaultBlock('music', { path: item.path }));
+      }
+      return;
+    }
     if (category === 'images') {
       const tag = item.tag || item.name.replace(/\.[^.]+$/, '');
-      if (tag.startsWith('bg')) {
-        handleInsertKind('scene', { tag });
-      } else {
-        handleInsertKind('show', { tag });
-      }
+      if (tag.startsWith('bg')) handleInsertKind('scene', { tag });
+      else handleInsertKind('show', { tag });
     } else if (category === 'audio') {
       handleInsertKind('music', { path: item.path });
     } else {
@@ -696,7 +1006,15 @@ export function StudioPage(props: {
   };
 
   const handleClickCharacter = (item: StudioCharacter) => {
+    if (viewMode === 'blocks' && activeScene) {
+      appendBlockToActiveScene(createDefaultBlock('dialogue', { speaker: item.var, text: '' }));
+      return;
+    }
     handleInsertKind('dialogue', { speaker: item.var });
+  };
+
+  const handleOpenBlueprintNodeEditor = (node: StudioBlueprintNode) => {
+    requestOpenScript(node.file, { line: node.line, sceneId: node.id, targetView: 'blocks' });
   };
 
   const runtimeReady = Boolean(overview?.sdk.valid || overview?.runtime?.runnable);
@@ -707,19 +1025,64 @@ export function StudioPage(props: {
       : t('studio_sdk_unset');
 
   const warpTarget = selectedPath
-    ? `${selectedPath}:${activeLabel ? activeLabel.line : cursorLine}`
+    ? `${selectedPath}:${activeScene ? (liveLabels.find((l) => l.id === activeScene.id)?.line ?? cursorLine) : cursorLine}`
     : '';
   const assetItems = overview?.assets?.[assetCategory] ?? [];
+  const recentProjects = overview?.recent_projects ?? [];
+
+  const stepInfo = viewMode === 'blocks' && activeScene && activeScene.blocks.length > 0
+    ? {
+      current: Math.min(activeScene.blocks.length, Math.max(1, activeBlockIndex + 1)),
+      total: activeScene.blocks.length,
+      onPrev: () => setActiveBlockIndex((i) => Math.max(0, i - 1)),
+      onNext: () => setActiveBlockIndex((i) => Math.min(activeScene.blocks.length - 1, i + 1)),
+    }
+    : null;
 
   return (
     <div className="rb-studio-page">
       {/* 顶栏 */}
       <header className="rb-studio-header">
         <div className="rb-studio-header-left">
-          <h1 className="rb-studio-title">{t('app_studio_page')}</h1>
-          {overview?.bound && overview.project ? (
-            <Tag>{overview.project.name}</Tag>
+          <h1 className="rb-studio-title">{t('app_mode_studio')}</h1>
+
+          {overview?.bound ? (
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(val) => setViewMode(val as ViewMode)}
+              options={[
+                {
+                  value: 'blueprint',
+                  label: (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Waypoints size={13} />
+                      <span>{t('studio_view_blueprint')}</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: 'blocks',
+                  label: (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Blocks size={13} />
+                      <span>{t('studio_view_blocks')}</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: 'code',
+                  label: (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Code2 size={13} />
+                      <span>{t('studio_view_code')}</span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
           ) : null}
+
           <button
             type="button"
             className="rb-studio-sdk-pill"
@@ -732,36 +1095,31 @@ export function StudioPage(props: {
         </div>
 
         <div className="rb-studio-actions">
-          <Button
-            icon={<FolderPlus size={14} />}
-            onClick={() => setScaffoldOpen(true)}
-          >
-            {t('studio_new_project')}
-          </Button>
-
           {overview?.bound ? (
             <>
+              {isDirty ? (
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<Save size={13} />}
+                  loading={savingScript}
+                  onClick={() => void handleSaveScript(false)}
+                >
+                  {t('studio_save')} (Ctrl+S)
+                </Button>
+              ) : null}
               <Button
-                type="primary"
-                icon={<Play size={14} />}
+                type={isDirty ? 'default' : 'primary'}
+                size="small"
+                icon={<Play size={13} />}
                 loading={launching}
                 onClick={() => void handleLaunch()}
               >
                 {t('studio_play')}
               </Button>
-              {selectedPath ? (
-                <Tooltip title={tf('studio_play_warp_tip', { target: warpTarget })}>
-                  <Button
-                    icon={<Sparkles size={14} />}
-                    loading={launching}
-                    onClick={() => void handleLaunch(warpTarget)}
-                  >
-                    {t('studio_play_warp')}
-                  </Button>
-                </Tooltip>
-              ) : null}
               <Button
-                icon={<ShieldCheck size={14} />}
+                size="small"
+                icon={<ShieldCheck size={13} />}
                 loading={lintRunning}
                 onClick={() => void handleRunLint()}
               >
@@ -769,51 +1127,65 @@ export function StudioPage(props: {
               </Button>
               {selectedPath ? (
                 <Button
-                  icon={<Wand2 size={14} />}
+                  size="small"
+                  icon={<Wand2 size={13} />}
                   onClick={() => openAiModal(selectedSnippet.trim() ? 'polish' : 'continue')}
                 >
                   {t('studio_ai_button')}
                 </Button>
               ) : null}
               <Button
-                icon={<Package size={14} />}
+                size="small"
+                icon={<Package size={13} />}
                 onClick={() => setExportModalOpen(true)}
               >
                 {t('studio_export_button')}
               </Button>
-              <Button
-                icon={<Eye size={14} />}
-                type={showStage ? 'default' : 'dashed'}
-                onClick={() => setShowStage((prev) => !prev)}
-              >
-                {t('studio_stage_toggle')}
-              </Button>
-              <Button
-                icon={<Waypoints size={14} />}
-                onClick={() => onNavigate?.('story-blueprint')}
-              >
-                {t('studio_blueprint_jump')}
-              </Button>
-              {window.renpy?.openPath && overview.project?.game_dir ? (
-                <Tooltip title={t('studio_open_folder')}>
-                  <Button
-                    icon={<FolderOpen size={14} />}
-                    onClick={() => void window.renpy?.openPath(overview.project!.game_dir)}
-                  />
-                </Tooltip>
+              {viewMode !== 'blueprint' ? (
+                <Button
+                  size="small"
+                  icon={<Eye size={13} />}
+                  type={showStage ? 'default' : 'dashed'}
+                  onClick={() => setShowStage((prev) => !prev)}
+                >
+                  {t('studio_stage_toggle')}
+                </Button>
               ) : null}
+              <Tooltip title={t('studio_switch_project')}>
+                <Button
+                  size="small"
+                  icon={<FolderOpen size={13} />}
+                  onClick={() => void handlePickExistingProject()}
+                />
+              </Tooltip>
+              <Tooltip title={t('studio_close_project')}>
+                <Button
+                  size="small"
+                  icon={<LogOut size={13} />}
+                  onClick={() => void handleCloseProject()}
+                />
+              </Tooltip>
               <Tooltip title={t('studio_refresh')}>
                 <Button
-                  icon={<RefreshCw size={14} />}
+                  size="small"
+                  icon={<RefreshCw size={13} />}
                   onClick={() => void loadOverview()}
                 />
               </Tooltip>
             </>
-          ) : null}
+          ) : (
+            <Button
+              size="small"
+              icon={<FolderPlus size={13} />}
+              onClick={() => setScaffoldOpen(true)}
+            >
+              {t('studio_new_project')}
+            </Button>
+          )}
         </div>
       </header>
 
-      {/* 主区：加载态 / 未绑定引导 / 三栏工作区 */}
+      {/* 主区 */}
       {loading && !overview ? (
         <div className="rb-studio-empty-wrap">
           <Spin />
@@ -826,6 +1198,9 @@ export function StudioPage(props: {
             </div>
             <h2>{t('studio_empty_title')}</h2>
             <p>{t('studio_empty_desc')}</p>
+            <div className="rb-studio-isolated-banner">
+              {t('studio_isolated_hint')}
+            </div>
             <div className="rb-studio-empty-actions">
               <Button
                 type="primary"
@@ -838,16 +1213,53 @@ export function StudioPage(props: {
               <Button
                 size="middle"
                 icon={<FolderOpen size={15} />}
-                onClick={() => void handleOpenExistingProject()}
+                onClick={() => void handlePickExistingProject()}
               >
                 {t('studio_open_project')}
               </Button>
             </div>
+
+            {recentProjects.length > 0 ? (
+              <div className="rb-studio-recent-box">
+                <div className="rb-studio-recent-title">{t('studio_recent_projects')}</div>
+                <div className="rb-studio-recent-list">
+                  {recentProjects.map((item) => (
+                    <button
+                      key={item.project_root}
+                      type="button"
+                      className="rb-studio-recent-item"
+                      disabled={!item.exists || openProjectBusy}
+                      onClick={() => void handleOpenProjectPath(item.project_root)}
+                    >
+                      <div className="rb-studio-recent-info">
+                        <strong>{item.name}</strong>
+                        <small>{item.project_root}</small>
+                      </div>
+                      {!item.exists ? <Tag color="error">{t('studio_recent_missing')}</Tag> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </section>
         </div>
+      ) : viewMode === 'blueprint' ? (
+        /* 视图 1：全局可视化剧情蓝图画布（默认） */
+        <StudioBlueprintCanvas
+          projectRoot={overview.project?.project_root || ''}
+          nodes={blueprint?.nodes ?? []}
+          edges={blueprint?.edges ?? []}
+          scripts={overview.scripts}
+          selectedNodeId={selectedSceneId}
+          onSelectNode={(node) => setSelectedSceneId(node.id)}
+          onOpenNodeEditor={handleOpenBlueprintNodeEditor}
+          onPlayNode={(node) => void handleLaunch(`${node.file}:${node.line}`)}
+          onCreateNode={handleCreateBlueprintNode}
+        />
       ) : (
+        /* 视图 2 & 3：积木编剧（零代码）/ 代码视图 + 右侧互动舞台 */
         <div className="rb-studio-workspace" data-stage={showStage ? 'true' : 'false'}>
-          {/* 左栏：脚本 + 大纲 / 角色 / 素材 */}
+          {/* 左栏：脚本段落 / 角色 / 素材 */}
           <aside className="rb-studio-sidebar">
             <div className="rb-studio-sidebar-head">
               <Segmented
@@ -966,14 +1378,18 @@ export function StudioPage(props: {
                         {labels.length > 0 ? (
                           <div className="rb-studio-label-list">
                             {labels.map((lbl) => {
-                              const isActiveLbl = isCurrent && activeLabel?.id === lbl.id && activeLabel?.line === lbl.line;
+                              const isActiveLbl = isCurrent && (
+                                viewMode === 'blocks'
+                                  ? activeScene?.id === lbl.id
+                                  : activeLabel?.id === lbl.id && activeLabel?.line === lbl.line
+                              );
                               return (
                                 <button
                                   key={`${script.path}:${lbl.id}:${lbl.line}`}
                                   type="button"
                                   className="rb-studio-label-btn"
                                   data-active={isActiveLbl ? 'true' : 'false'}
-                                  onClick={() => requestOpenScript(script.path, lbl.line)}
+                                  onClick={() => requestOpenScript(script.path, { line: lbl.line, sceneId: lbl.id })}
                                 >
                                   <span className="rb-studio-label-id">{lbl.id}</span>
                                   <span className="rb-studio-label-line">L{lbl.line}</span>
@@ -1024,7 +1440,7 @@ export function StudioPage(props: {
                       >
                         <img
                           className="rb-studio-asset-thumb"
-                          src={blueprintAssetUrl(item.path)}
+                          src={studioAssetUrl(item.path)}
                           alt={item.name}
                           loading="lazy"
                         />
@@ -1060,164 +1476,154 @@ export function StudioPage(props: {
             </div>
           </aside>
 
-          {/* 右主栏：脚本编辑器 + Lint 诊断面板 */}
+          {/* 中央主区：积木编剧 或 代码编辑 + Lint 诊断栏 */}
           <section className="rb-studio-main">
-            <div className="rb-studio-editor-shell">
-              <div className="rb-studio-editor-bar">
-                <div className="rb-studio-editor-file">
-                  <span className="rb-studio-file-path">
-                    {selectedPath ? `game/${selectedPath}` : '—'}
-                  </span>
-                  {isDirty ? (
-                    <Tooltip title={t('studio_unsaved')}>
-                      <span className="rb-studio-dirty-dot" />
-                    </Tooltip>
-                  ) : null}
-                  {activeLabel ? (
-                    <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                      label {activeLabel.id}
-                    </Tag>
-                  ) : null}
-                </div>
-
+            {conflictDetail ? (
+              <div className="rb-studio-conflict-bar" style={{ borderRadius: 6, border: '1px solid var(--rb-border)' }}>
+                <span>{conflictDetail}</span>
                 <div className="rb-studio-editor-controls">
-                  {selectedPath ? (
-                    <>
-                      <Button
-                        size="small"
-                        onClick={() => void loadScript(selectedPath, cursorLine)}
-                        disabled={scriptLoading}
-                      >
-                        {t('studio_reload')}
-                      </Button>
-                      <Button
-                        type="primary"
-                        size="small"
-                        icon={<Save size={13} />}
-                        loading={savingScript}
-                        disabled={!isDirty}
-                        onClick={() => void handleSaveScript(false)}
-                      >
-                        {t('studio_save')} (Ctrl+S)
-                      </Button>
-                    </>
-                  ) : null}
+                  <Button size="small" onClick={() => void loadScript(selectedPath, { line: cursorLine })}>
+                    {t('studio_reload')}
+                  </Button>
+                  <Button size="small" danger onClick={() => void handleSaveScript(true)}>
+                    {t('studio_force_save')}
+                  </Button>
                 </div>
               </div>
+            ) : null}
 
-              {selectedPath ? (
-                <div className="rb-studio-snippet-bar">
-                  <button
-                    type="button"
-                    className="rb-studio-snippet-btn"
-                    onClick={() => handleInsertKind('dialogue')}
-                  >
-                    <MessageSquareText size={12} />
-                    <span>{t('studio_snippet_dialogue')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rb-studio-snippet-btn"
-                    onClick={() => handleInsertKind('menu')}
-                  >
-                    <GitBranch size={12} />
-                    <span>{t('studio_snippet_menu')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rb-studio-snippet-btn"
-                    onClick={() => handleInsertKind('scene')}
-                  >
-                    <ImageIcon size={12} />
-                    <span>{t('studio_snippet_scene')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rb-studio-snippet-btn"
-                    onClick={() => handleInsertKind('show')}
-                  >
-                    <Sparkles size={12} />
-                    <span>{t('studio_snippet_show')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rb-studio-snippet-btn"
-                    onClick={() => handleInsertKind('label')}
-                  >
-                    <FileCode2 size={12} />
-                    <span>{t('studio_snippet_label')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rb-studio-snippet-btn"
-                    onClick={() => handleInsertKind('music')}
-                  >
-                    <Music size={12} />
-                    <span>{t('studio_snippet_music')}</span>
-                  </button>
-                  <span className="rb-studio-snippet-spacer" />
-                  <span className="rb-studio-cursor-meta">
-                    {tf('studio_line_col', { line: cursorLine, total: totalLines })}
-                  </span>
+            {viewMode === 'blocks' ? (
+              scriptLoading ? (
+                <div className="rb-studio-editor-shell">
+                  <div className="rb-studio-editor-placeholder"><Spin /></div>
                 </div>
-              ) : null}
-
-              {conflictDetail ? (
-                <div className="rb-studio-conflict-bar">
-                  <span>{conflictDetail}</span>
-                  <div className="rb-studio-editor-controls">
-                    <Button size="small" onClick={() => void loadScript(selectedPath, cursorLine)}>
-                      {t('studio_reload')}
-                    </Button>
-                    <Button size="small" danger onClick={() => void handleSaveScript(true)}>
-                      {t('studio_force_save')}
-                    </Button>
+              ) : !activeScene ? (
+                <div className="rb-studio-editor-shell">
+                  <div className="rb-studio-editor-placeholder">
+                    {t('studio_bp_empty')}
                   </div>
-                </div>
-              ) : null}
-
-              {scriptLoading ? (
-                <div className="rb-studio-editor-placeholder">
-                  <Spin />
-                </div>
-              ) : !selectedPath ? (
-                <div className="rb-studio-editor-placeholder">
-                  {t('studio_no_script_selected')}
                 </div>
               ) : (
-                <div className="rb-studio-code-wrap">
-                  <div ref={gutterRef} className="rb-studio-gutter" aria-hidden="true">
-                    {lineNumbers.map((num) => (
-                      <div
-                        key={num}
-                        className="rb-studio-gutter-line"
-                        data-current={num === cursorLine ? 'true' : 'false'}
-                      >
-                        {num}
-                      </div>
-                    ))}
+                <StudioBlockEditor
+                  sceneId={activeScene.id}
+                  scriptPath={selectedPath}
+                  blocks={activeScene.blocks}
+                  activeIndex={activeBlockIndex}
+                  characters={overview.characters}
+                  assets={overview.assets}
+                  allNodeIds={allNodeIds}
+                  onSelectIndex={setActiveBlockIndex}
+                  onChangeBlocks={handleChangeSceneBlocks}
+                  onBackToBlueprint={() => {
+                    void refreshBlueprint();
+                    setViewMode('blueprint');
+                  }}
+                />
+              )
+            ) : (
+              <div className="rb-studio-editor-shell">
+                <div className="rb-studio-editor-bar">
+                  <div className="rb-studio-editor-file">
+                    <span className="rb-studio-file-path">
+                      {selectedPath ? `game/${selectedPath}` : '—'}
+                    </span>
+                    {isDirty ? (
+                      <Tooltip title={t('studio_unsaved')}>
+                        <span className="rb-studio-dirty-dot" />
+                      </Tooltip>
+                    ) : null}
+                    {activeLabel ? (
+                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                        label {activeLabel.id}
+                      </Tag>
+                    ) : null}
                   </div>
-                  <textarea
-                    ref={textareaRef}
-                    className="rb-studio-textarea"
-                    value={scriptContent}
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    aria-label={selectedPath}
-                    onChange={(event) => {
-                      setScriptContent(event.target.value);
-                      setCursorLine(lineNumberAtOffset(event.target.value, event.target.selectionStart));
-                    }}
-                    onKeyDown={handleEditorKeyDown}
-                    onClick={syncCursorLine}
-                    onKeyUp={syncCursorLine}
-                    onSelect={syncCursorLine}
-                    onScroll={handleEditorScroll}
-                  />
+                  <div className="rb-studio-editor-controls">
+                    {selectedPath ? (
+                      <>
+                        <Tooltip title={tf('studio_play_warp_tip', { target: warpTarget })}>
+                          <Button size="small" icon={<Play size={12} />} onClick={() => void handleLaunch(warpTarget)}>
+                            {t('studio_play_warp')}
+                          </Button>
+                        </Tooltip>
+                        <Button
+                          size="small"
+                          onClick={() => void loadScript(selectedPath, { line: cursorLine })}
+                          disabled={scriptLoading}
+                        >
+                          {t('studio_reload')}
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
-              )}
-            </div>
+
+                {selectedPath ? (
+                  <div className="rb-studio-snippet-bar">
+                    <button type="button" className="rb-studio-snippet-btn" onClick={() => handleInsertKind('dialogue')}>
+                      <MessageSquareText size={12} /> <span>{t('studio_snippet_dialogue')}</span>
+                    </button>
+                    <button type="button" className="rb-studio-snippet-btn" onClick={() => handleInsertKind('menu')}>
+                      <GitBranch size={12} /> <span>{t('studio_snippet_menu')}</span>
+                    </button>
+                    <button type="button" className="rb-studio-snippet-btn" onClick={() => handleInsertKind('scene')}>
+                      <ImageIcon size={12} /> <span>{t('studio_snippet_scene')}</span>
+                    </button>
+                    <button type="button" className="rb-studio-snippet-btn" onClick={() => handleInsertKind('show')}>
+                      <Sparkles size={12} /> <span>{t('studio_snippet_show')}</span>
+                    </button>
+                    <button type="button" className="rb-studio-snippet-btn" onClick={() => handleInsertKind('label')}>
+                      <FileCode2 size={12} /> <span>{t('studio_snippet_label')}</span>
+                    </button>
+                    <button type="button" className="rb-studio-snippet-btn" onClick={() => handleInsertKind('music')}>
+                      <Music size={12} /> <span>{t('studio_snippet_music')}</span>
+                    </button>
+                    <span className="rb-studio-snippet-spacer" />
+                    <span className="rb-studio-cursor-meta">
+                      {tf('studio_line_col', { line: cursorLine, total: totalLines })}
+                    </span>
+                  </div>
+                ) : null}
+
+                {scriptLoading ? (
+                  <div className="rb-studio-editor-placeholder"><Spin /></div>
+                ) : !selectedPath ? (
+                  <div className="rb-studio-editor-placeholder">{t('studio_no_script_selected')}</div>
+                ) : (
+                  <div className="rb-studio-code-wrap">
+                    <div ref={gutterRef} className="rb-studio-gutter" aria-hidden="true">
+                      {lineNumbers.map((num) => (
+                        <div
+                          key={num}
+                          className="rb-studio-gutter-line"
+                          data-current={num === cursorLine ? 'true' : 'false'}
+                        >
+                          {num}
+                        </div>
+                      ))}
+                    </div>
+                    <textarea
+                      ref={textareaRef}
+                      className="rb-studio-textarea"
+                      value={scriptContent}
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      aria-label={selectedPath}
+                      onChange={(event) => {
+                        setScriptContent(event.target.value);
+                        setCursorLine(lineNumberAtOffset(event.target.value, event.target.selectionStart));
+                      }}
+                      onKeyDown={handleEditorKeyDown}
+                      onClick={syncCursorLine}
+                      onKeyUp={syncCursorLine}
+                      onSelect={syncCursorLine}
+                      onScroll={handleEditorScroll}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 底部 Lint 诊断抽屉 */}
             {lintResult ? (
@@ -1235,9 +1641,7 @@ export function StudioPage(props: {
                         ? 'OK'
                         : tf('studio_lint_issues_count', { count: lintResult.issue_count })}
                     </Tag>
-                    {lintResult.runtime_source ? (
-                      <Tag>{lintResult.runtime_source}</Tag>
-                    ) : null}
+                    {lintResult.runtime_source ? <Tag>{lintResult.runtime_source}</Tag> : null}
                   </div>
                   <div className="rb-studio-editor-controls">
                     {lintResult.issues.length > 0 && selectedPath ? (
@@ -1252,11 +1656,7 @@ export function StudioPage(props: {
                       </Button>
                     ) : null}
                     {lintResult.output ? (
-                      <Button
-                        size="small"
-                        type="text"
-                        onClick={() => setShowRawLint((prev) => !prev)}
-                      >
+                      <Button size="small" type="text" onClick={() => setShowRawLint((prev) => !prev)}>
                         {t('studio_lint_raw_output')}
                       </Button>
                     ) : null}
@@ -1294,7 +1694,7 @@ export function StudioPage(props: {
                             disabled={!clickable}
                             onClick={() => {
                               if (relPath) {
-                                requestOpenScript(relPath, issue.line || 1);
+                                requestOpenScript(relPath, { line: issue.line || 1, targetView: 'code' });
                               }
                             }}
                           >
@@ -1317,18 +1717,20 @@ export function StudioPage(props: {
             ) : null}
           </section>
 
-          {/* 右栏：实时舞台预览 */}
+          {/* 右栏：互动舞台预览 */}
           {showStage ? (
             <StagePreviewPanel
               stage={stagePreview}
               defaultSpriteTag={defaultSpriteTag}
+              stepInfo={stepInfo}
+              onQuickPosition={handleQuickStagePosition}
               onInsertSnippet={insertSnippetIntoEditor}
             />
           ) : null}
         </div>
       )}
 
-      {/* 弹窗 1：新建 Ren'Py 8 工程 */}
+      {/* 弹窗：新建 Ren'Py 8 工程 */}
       <Modal
         open={scaffoldOpen}
         title={t('studio_scaffold_title')}
@@ -1340,6 +1742,7 @@ export function StudioPage(props: {
         onOk={() => void handleCreateScaffold()}
       >
         <div className="rb-studio-form">
+          <div className="rb-studio-isolated-banner">{t('studio_isolated_hint')}</div>
           <div className="rb-studio-field">
             <label htmlFor="studio-scaffold-dir">{t('studio_scaffold_dir')}</label>
             <div className="rb-studio-field-row">
@@ -1361,7 +1764,6 @@ export function StudioPage(props: {
               ) : null}
             </div>
           </div>
-
           <div className="rb-studio-field">
             <label htmlFor="studio-scaffold-title">{t('studio_scaffold_name')}</label>
             <Input
@@ -1371,20 +1773,15 @@ export function StudioPage(props: {
               onChange={(e) => setScaffoldTitle(e.target.value)}
             />
           </div>
-
           <div className="rb-studio-field-grid">
             <div className="rb-studio-field">
               <label>{t('studio_scaffold_resolution')}</label>
               <Select
                 value={scaffoldRes}
                 onChange={setScaffoldRes}
-                options={RESOLUTION_PRESETS.map((item) => ({
-                  label: item.label,
-                  value: item.value,
-                }))}
+                options={RESOLUTION_PRESETS.map((item) => ({ label: item.label, value: item.value }))}
               />
             </div>
-
             <div className="rb-studio-field">
               <label htmlFor="studio-scaffold-lang">{t('studio_scaffold_language')}</label>
               <Input
@@ -1394,7 +1791,6 @@ export function StudioPage(props: {
               />
             </div>
           </div>
-
           <div className="rb-studio-field">
             <label htmlFor="studio-scaffold-accent">{t('studio_scaffold_accent')}</label>
             <div className="rb-studio-field-row">
@@ -1414,7 +1810,28 @@ export function StudioPage(props: {
         </div>
       </Modal>
 
-      {/* 弹窗 2：Ren'Py SDK 配置与检测 */}
+      {/* 弹窗：手动输入打开已有工程（Web 端兜底） */}
+      <Modal
+        open={openProjectModal}
+        title={t('studio_open_project')}
+        okText={t('studio_open_project')}
+        cancelText={t('studio_cancel')}
+        confirmLoading={openProjectBusy}
+        okButtonProps={{ disabled: !openProjectInput.trim() }}
+        onCancel={() => setOpenProjectModal(false)}
+        onOk={() => void handleOpenProjectPath(openProjectInput)}
+      >
+        <div className="rb-studio-form">
+          <div className="rb-studio-isolated-banner">{t('studio_isolated_hint')}</div>
+          <Input
+            value={openProjectInput}
+            placeholder={t('studio_scaffold_dir_placeholder')}
+            onChange={(e) => setOpenProjectInput(e.target.value)}
+          />
+        </div>
+      </Modal>
+
+      {/* 弹窗：SDK 配置 */}
       <Modal
         open={sdkModalOpen}
         title={t('studio_sdk_modal_title')}
@@ -1449,17 +1866,11 @@ export function StudioPage(props: {
               ) : null}
             </div>
           </div>
-
           <div>
-            <Button
-              icon={<Search size={14} />}
-              loading={sdkBusy}
-              onClick={() => void handleAutoDetectSdk()}
-            >
+            <Button icon={<Search size={14} />} loading={sdkBusy} onClick={() => void handleAutoDetectSdk()}>
               {t('studio_sdk_auto_detect')}
             </Button>
           </div>
-
           {overview?.sdk ? (
             <div className="rb-studio-sdk-meta">
               <div>
@@ -1468,22 +1879,16 @@ export function StudioPage(props: {
                   ? `${overview.sdk.version || 'Ren\'Py'} (${overview.sdk.sdk_root})`
                   : t('studio_sdk_unset')}
               </div>
-              {overview.sdk.python_exe ? (
-                <div>
-                  <strong>Python:</strong> {overview.sdk.python_exe}
-                </div>
-              ) : null}
+              {overview.sdk.python_exe ? <div><strong>Python:</strong> {overview.sdk.python_exe}</div> : null}
               {overview.sdk.errors.length > 0 && !overview.sdk.valid ? (
-                <div style={{ color: 'var(--rb-warning)' }}>
-                  {overview.sdk.errors.join('；')}
-                </div>
+                <div style={{ color: 'var(--rb-warning)' }}>{overview.sdk.errors.join('；')}</div>
               ) : null}
             </div>
           ) : null}
         </div>
       </Modal>
 
-      {/* 弹窗 3：新建脚本 */}
+      {/* 弹窗：新建脚本 */}
       <Modal
         open={newScriptOpen}
         title={t('studio_new_script_title')}
@@ -1530,7 +1935,7 @@ export function StudioPage(props: {
         </div>
       </Modal>
 
-      {/* 弹窗 4：新增角色 */}
+      {/* 弹窗：新增角色 */}
       <Modal
         open={charModalOpen}
         title={t('studio_add_character')}
@@ -1545,24 +1950,13 @@ export function StudioPage(props: {
           <div className="rb-studio-field-grid">
             <div className="rb-studio-field">
               <label htmlFor="studio-char-var">{t('studio_character_var')}</label>
-              <Input
-                id="studio-char-var"
-                value={charVar}
-                placeholder="e.g. alice"
-                onChange={(e) => setCharVar(e.target.value)}
-              />
+              <Input id="studio-char-var" value={charVar} placeholder="e.g. alice" onChange={(e) => setCharVar(e.target.value)} />
             </div>
             <div className="rb-studio-field">
               <label htmlFor="studio-char-name">{t('studio_character_name')}</label>
-              <Input
-                id="studio-char-name"
-                value={charName}
-                placeholder="e.g. 爱丽丝"
-                onChange={(e) => setCharName(e.target.value)}
-              />
+              <Input id="studio-char-name" value={charName} placeholder="e.g. 爱丽丝" onChange={(e) => setCharName(e.target.value)} />
             </div>
           </div>
-
           <div className="rb-studio-field-grid">
             <div className="rb-studio-field">
               <label htmlFor="studio-char-color">{t('studio_character_color')}</label>
@@ -1573,27 +1967,18 @@ export function StudioPage(props: {
                   value={/^#[0-9a-fA-F]{6}$/.test(charColor) ? charColor : '#6ea8fe'}
                   onChange={(e) => setCharColor(e.target.value)}
                 />
-                <Input
-                  id="studio-char-color"
-                  value={charColor}
-                  onChange={(e) => setCharColor(e.target.value)}
-                />
+                <Input id="studio-char-color" value={charColor} onChange={(e) => setCharColor(e.target.value)} />
               </div>
             </div>
             <div className="rb-studio-field">
               <label htmlFor="studio-char-image">{t('studio_character_image')}</label>
-              <Input
-                id="studio-char-image"
-                value={charImage}
-                placeholder="e.g. alice"
-                onChange={(e) => setCharImage(e.target.value)}
-              />
+              <Input id="studio-char-image" value={charImage} placeholder="e.g. alice" onChange={(e) => setCharImage(e.target.value)} />
             </div>
           </div>
         </div>
       </Modal>
 
-      {/* 弹窗 5：导入素材 */}
+      {/* 弹窗：导入素材 */}
       <Modal
         open={assetModalOpen}
         title={tf('studio_import_asset_title', { category: assetCategory })}
@@ -1608,17 +1993,11 @@ export function StudioPage(props: {
           <div className="rb-studio-field">
             <label htmlFor="studio-asset-src">{t('studio_import_asset_source')}</label>
             <div className="rb-studio-field-row">
-              <Input
-                id="studio-asset-src"
-                value={assetSource}
-                onChange={(e) => setAssetSource(e.target.value)}
-              />
+              <Input id="studio-asset-src" value={assetSource} onChange={(e) => setAssetSource(e.target.value)} />
               {window.renpy?.pickFile ? (
                 <Button
                   onClick={async () => {
-                    const picked = await window.renpy?.pickFile({
-                      filters: ASSET_PICKER_FILTERS[assetCategory],
-                    });
+                    const picked = await window.renpy?.pickFile({ filters: ASSET_PICKER_FILTERS[assetCategory] });
                     if (picked) setAssetSource(picked);
                   }}
                 >
@@ -1627,7 +2006,6 @@ export function StudioPage(props: {
               ) : null}
             </div>
           </div>
-
           <div className="rb-studio-field">
             <label htmlFor="studio-asset-name">{t('studio_import_asset_name')}</label>
             <Input
@@ -1637,17 +2015,13 @@ export function StudioPage(props: {
               onChange={(e) => setAssetTargetName(e.target.value)}
             />
           </div>
-
-          <Checkbox
-            checked={assetOverwrite}
-            onChange={(e) => setAssetOverwrite(e.target.checked)}
-          >
+          <Checkbox checked={assetOverwrite} onChange={(e) => setAssetOverwrite(e.target.checked)}>
             {t('studio_import_asset_overwrite')}
           </Checkbox>
         </div>
       </Modal>
 
-      {/* 确认弹窗：切换脚本前存在未保存改动 */}
+      {/* 确认弹窗：切换脚本丢弃未保存改动 */}
       <Modal
         open={Boolean(pendingSwitch)}
         title={t('studio_unsaved')}
@@ -1658,7 +2032,11 @@ export function StudioPage(props: {
         onOk={() => {
           const target = pendingSwitch;
           setPendingSwitch(null);
-          if (target) void loadScript(target.path, target.line);
+          if (target) {
+            void loadScript(target.path, { line: target.line, sceneId: target.sceneId }).then(() => {
+              if (target.targetView) setViewMode(target.targetView);
+            });
+          }
         }}
       >
         <p style={{ margin: 0 }}>{t('studio_unsaved_switch_confirm')}</p>
@@ -1676,13 +2054,11 @@ export function StudioPage(props: {
         onOk={() => void handleConfirmDeleteScript()}
       >
         <p style={{ margin: 0 }}>
-          {pendingDeletePath
-            ? tf('studio_delete_script_confirm', { path: pendingDeletePath })
-            : ''}
+          {pendingDeletePath ? tf('studio_delete_script_confirm', { path: pendingDeletePath }) : ''}
         </p>
       </Modal>
 
-      {/* Phase 2：AI 剧本与分支助手 */}
+      {/* AI 编剧助手 */}
       <StudioAiModal
         open={aiModalOpen}
         initialMode={aiInitialMode}
@@ -1699,7 +2075,7 @@ export function StudioPage(props: {
         onApplyReplaceAll={handleApplyReplaceAll}
       />
 
-      {/* Phase 2：多语言本地化（tl/）与分发打包 */}
+      {/* 多语言本地化 & 分发打包 */}
       <StudioExportModal
         open={exportModalOpen}
         state={state}

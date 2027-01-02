@@ -348,7 +348,7 @@ app.whenReady().then(async () => {
   await setProgress({ progress: { line: 65, total_line: 100 } });
   await assert("document.querySelector('.rb-progress-percent').textContent.includes('65%')", '兼容分区进度事件');
   await setProgress({line:64,total_line:100});
-  await assert("document.querySelectorAll('.rb-nav-section').length===4 && document.querySelectorAll('.rb-nav .nav-item').length===10", '导航工作流分组');
+  await assert("document.querySelectorAll('.rb-nav-section').length===4 && document.querySelectorAll('.rb-nav .nav-item').length===9", '导航工作流分组');
   await js("__uiFixture.sockets.at(-1).onmessage({ data: JSON.stringify({ type: 'job', job: { id: 'smoke', kind: 'demo', status: 'running', total: 1, done: 0, progress: 0, error: null, created_at: 0, updated_at: 0 } }) });");
   await pause(120);
   await assert("!!document.querySelector('.rb-nav') && !!document.querySelector('.task-state')", 'job 消息不误入事件通道');
